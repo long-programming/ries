@@ -11935,12 +11935,7 @@ int main(int nargs, char *argv[])
   ries_val tgt_to_print;
   stats_count lim_gentotal;
   stats_count lim_prune;
-  int ml_going;
-
-#ifdef OLD_EXHAUSTION_TESTS
-  s16 timeout;
-  timeout = 0;
-#endif
+  int ml_going, lhs_done = 0, rhs_done = 0;
 
   validate_types();
   ieee_paranoia();
@@ -12303,12 +12298,7 @@ int main(int nargs, char *argv[])
     */
 
     g_ne = 0; insert_count = 0; prune_count = 0;
-    if (
-         (g_one_sided && (lhs_insert >= 1))   /* We're in RHS-only mode and
-                                                 we have our 'x' */
-      || (lhs_insert > rhs_insert))         /* Or normal mode and LHS
-                                               outnumbers RHS */
-    {
+    if (lhs_done || (!rhs_done && lhs_insert > rhs_insert)) {
       rmin = (s16)(rmin + PASS_GRAN);
       rmax = (s16)(rmax + PASS_GRAN);
 
@@ -12323,6 +12313,7 @@ int main(int nargs, char *argv[])
       rhs_gen += g_ne;
       rhs_insert += insert_count;
       rhs_prune += prune_count;
+      rhs_done = rmax >= g_exhaust_cpx;
     } else {
       lmin = (s16)(lmin + PASS_GRAN);
       lmax = (s16)(lmax + PASS_GRAN);
@@ -12339,33 +12330,11 @@ int main(int nargs, char *argv[])
       lhs_gen += g_ne;
       lhs_insert += insert_count;
       lhs_prune += prune_count;
+      lhs_done = lmax >= g_exhaust_cpx || (g_one_sided && lhs_insert > 0);
     }
     gen_total += g_ne;
 
-#ifdef OLD_EXHAUSTION_TESTS
-    /* Test the number of new expressions found. Reset the timeout if we
-       found new expressions. If we go too many passes and find nothing, the
-       search will terminate.
-         This test prevents an infinite loop in the case where the
-       searchmax is so big (or the symbolset so small) that all possible
-       expressions of size MAX_ELEN are generated becore searchmax is
-       reached. (If this actually happens, it probably means MAX_ELEN should
-       be increased.) */
-    if (g_ne > 0) {
-      timeout = 0;
-    } else {
-      timeout++;
-    }
-    /* %%% with -i and/or -S it's not very reliable. Instead of timing
-     * out we should use an explicit test: is complexity minimum
-     * larger than max complexity possible in length MAX_ELEN? */
-    if (timeout > 40) { }
-#endif
-
-    /* Detect exhaustion */
-    if ((lmax > g_exhaust_cpx)
-       && (g_one_sided || (rmax > g_exhaust_cpx)))
-    {
+    if (lhs_done && rhs_done) {
       /* If no actual results have been given, report some reasons why this
          might happen. Otherwise, we'll assume they know what they're doing.
          For example, "ries 17 '-S+*-/' --numeric-anagram 4444 -Ox" prints
@@ -12373,7 +12342,7 @@ int main(int nargs, char *argv[])
          searchlevel is complete. */
       if (g_num_matches == 0) {
         printf(
-          "exhaustion timeout (complexity LHS {%d}, RHS {%d}). Possible causes:\n"
+          "Search space exhausted (complexity LHS {%d}, RHS {%d}). Possible causes:\n"
           "  MAX_ELEN %d too small\n",
           lmax, rmax, MAX_ELEN);
 
@@ -12386,9 +12355,9 @@ int main(int nargs, char *argv[])
         if (k_derivative_margin == 0) {
           printf("  target too big or small for k_vanished_dx (use --derivative-margin)\n");
         }
-        g_reported_exhaustion = B_TRUE;
       }
-      gen_total = lim_gentotal;
+      g_reported_exhaustion = B_TRUE;
+      ml_going = 0;
     }
 
     if (debug_y || debug_0) {
@@ -12430,15 +12399,14 @@ int main(int nargs, char *argv[])
   } /* End of if(ml_going) */
 
   if (debug_y) {
-    printf("Level %.g search complete (gen_total exceeded lim_gentotal).\n",
+    printf("Level %.g search complete.\n",
                                                               g_levadj);
   }
 
   /* Given appropriate advice about how to get more results */
   if (g_enable_output) {
     if (g_reported_exhaustion) {
-      /* If the exhaustion timeout error was reported, increasing the
-         searchlevel will not help. */
+      /* Both sides are exhausted. Raising the search level will not help. */
     } else if (g_num_matches == 0) {
       printf("No solution was found (try using -l%d",
                                                 ((int) floor(g_levadj+1.0)));
