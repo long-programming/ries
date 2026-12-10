@@ -131,15 +131,54 @@ fn gaussian_refinements_improve_verified_accuracy() {
 }
 
 #[test]
-#[ignore = "C baseline skips an available opposite-side pair at level -3"]
 fn shallow_search_recovers_the_closer_root() {
-    // tan(pi/x) = pi-2 on the branch nearest 3.688.
     let pi = Float::with_val(256, Constant::Pi);
-    let witness = pi.clone() / (pi - 2u32).atan();
-    let bound = (witness - oracle::decimal(NEIGHBORS.target).unwrap()).abs();
-    let text = search(&binary(), &NEIGHBORS);
-    let found = candidates(&text, NEIGHBORS.target).unwrap();
-    assert!(found.iter().any(|m| m.error <= bound.clone() + 1e-60));
+    // tan(pi/x) = pi-2, x+7 = -1/5, and x-9 = sqrt(5), respectively.
+    for (target, root) in [
+        ("3.688", pi.clone() / (pi - 2u32).atan()),
+        ("-7.1865", Float::with_val(256, -36) / 5u32),
+        ("11.2431", Float::with_val(256, 5).sqrt() + 9u32),
+    ] {
+        let bound = (root - oracle::decimal(target).unwrap()).abs() + 1e-60;
+        for bin in [binary(), double_binary()] {
+            let text = search(
+                &bin,
+                &Case {
+                    target,
+                    ..NEIGHBORS
+                },
+            );
+            let found = candidates(&text, target).unwrap();
+            assert!(
+                found.iter().any(|m| m.error <= bound),
+                "{} missed witness for {target}",
+                bin.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn search_respects_small_reservation_limits() {
+    let eval = run(
+        &binary(),
+        &["--max-memory", "0", "1.25", "--eval-expression", "2r"],
+    );
+    assert!(search_text(&eval).unwrap().contains("[2r] = 0.5"));
+    for limit in [0, 40000, 100000, 250000] {
+        let out = run(
+            &binary(),
+            &["-F0", "3.688", "-l2", "--max-memory", &limit.to_string()],
+        );
+        let text = search_text(&out).unwrap();
+        let reserved = text
+            .lines()
+            .find_map(|s| s.strip_suffix(" bytes reserved.)"))
+            .and_then(|s| s.split_whitespace().last())
+            .and_then(|s| s.parse::<usize>().ok())
+            .expect("expected a memory limit stop");
+        assert!(reserved <= limit, "{reserved} > {limit}");
+    }
 }
 
 #[test]

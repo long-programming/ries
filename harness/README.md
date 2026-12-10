@@ -25,11 +25,7 @@ After the timed run, the harness parses every reported equation and evaluates bo
 
 ## Regression cases
 
-All five cases below failed on the original C build. The Gaussian ranking, double-precision rounding, malformed-target, and exit-status checks run in the default suite. The closer-neighbor case remains open. Run the ignored check explicitly with the following command after `make test`.
-
-```sh
-cargo test --locked --manifest-path harness/Cargo.toml --test search -- --ignored
-```
+All five cases below failed on the original C build and now run in the default suite.
 
 | Test | Original C baseline |
 | --- | --- |
@@ -38,6 +34,39 @@ cargo test --locked --manifest-path harness/Cargo.toml --test search -- --ignore
 | `malformed_decimal_is_rejected_before_search` | `./ries -p 12x -n1` searches for 120. |
 | `requested_match_limit_exits_successfully` | `./ries -p 3.688 -n1` finds the requested match and exits with status 242 on Linux. The harness accepts 242 for searches carrying the successful early-stop message and records the actual status. |
 | `double_build_does_not_report_a_false_exact_match` | The double build reports 15 usable digits and labels `sqrt(pi/2)` an exact match to the Gaussian target. Its verified error is 1.20788264241e−18. |
+
+## Expression index
+
+The Rust B+ tree retains the first expression at each native value. It compares binary64 projections first and calls C to resolve ties at the configured precision. After an insertion, RIES examines the two nearest retained values on each side, including across leaf boundaries. Only opposite-side equations go through the matcher. This reaches the three shallow regression witnesses while keeping the neighborhood bounded as the database grows.
+
+The summary and benchmark CSV report actual pair comparisons, including opposite-side exact-value collisions. The product of retained LHS and RHS counts is labeled `Possible retained pairs`. The ordered `-Dy0` dump prints the retained expressions and tree depth in pages.
+
+The `--max-memory` budget covers the expression arena, index handle, requested page and directory capacities, and optional match-history buffers. RIES checks each reservation before growing and reports the bytes already reserved when it stops. The process RSS also includes allocator overhead, executable pages, stack, and verifier storage. The automatic thrashing monitor remains available with `-DM` and `--min-memory`.
+
+### Index benchmarks
+
+Six trials per build and workload ran on the Ryzen 9 5950X, pinned to logical CPU 8. Each block used a different one of the six possible build orders. The C executable came from `d30dc06`, the verified pre-index solver from `95c4740`, and the indexed solver from `6035e41`. Both modern builds include the negative-exponent and scaled-atan2 fixes. Compiler options and workloads follow the C baseline above. Wall times and peak RSS are medians. [All 54 trials](baselines/2026-12-10-index.csv)
+
+| Search | Original C | Before index | Rust index | Peak RSS, C / before / index (KiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Gaussian | 47.509 ms | 83.970 ms | 88.007 ms | 6,862 / 9,136 / 8,626 |
+| Neighbors | 1.624 ms | 1.885 ms | 1.854 ms | 2,774 / 4,054 / 4,058 |
+| Deep | 6.623 s | 6.824 s | 5.530 s | 210,636 / 214,034 / 197,632 |
+
+The indexed deep search took 19.0% less wall time and 7.7% less peak memory than the verified pre-index build. Both generated 8,425,880 expressions and reached a verified root error of 7.71144621458e−12. On the shallow neighbors case the best error fell from 0.00404714379026 to 0.00183729435364. On Gaussian, checking the wider neighborhood increased verification calls from 1,306 to 1,789, and median time increased by 4.8%. Both verified builds found the same best Gaussian root. The original C build stopped early on that input.
+
+The indexed searches checked 122,342, 502, and 5,066,266 opposite-side pairs on Gaussian, neighbors, and deep. Separate counter-only builds measured 48,128 / 258 / 2,440,016 for original C and 60,123 / 258 / 2,458,710 before the index. The historical counter runs were outside the timings. Blank CSV counters identify executables without that instrumentation.
+
+### Index source size
+
+| Production scope | Before lines / bytes | After lines / bytes |
+| --- | ---: | ---: |
+| Expression index, arena, and match-history allocation | 440 / 12,933 | 534 / 16,405 |
+| Entire solver | 12,856 / 471,706 | 12,944 / 475,061 |
+
+The first row includes native expression storage, index traversal and insertion, allocation and cleanup, index-related declarations and calls, the Rust index module, and its C header. It charges the wider neighborhood, memory cap and comparison counter to the replacement. The source ranges below use the same index before the independent CLI and atan2 fixes, which changed no lines in this component. The component grew 21% in lines and 27% in bytes with those features included. The complete solver grew 0.7% by either measure in this change. The original C solver contained 12,589 lines and 462,229 bytes. These totals use the production-source convention in the candidate-verification section.
+
+For the component count, the C ranges at `196fff5` were 2961–2976, 3217–3222, 3591–3593, 3650–3654, 3656, 4841–4931, 8391–8558, 8619–8723, 10233, 10335, and 10698–10740. At `a508025` they were 2655–2658, 2965–2970, 3211–3220, 3645, 4830–4867, 8324–8396, 8457–8505, and 12000, plus `verify/index.h`, the production part of `verify/src/index.rs`, and its module declaration.
 
 ## Candidate verification
 
@@ -68,7 +97,7 @@ Five trials per build and workload ran on the same Ryzen 9 5950X workstation, pi
 
 On the Gaussian input, the C baseline stops on a roundoff-only improvement after 99,379 generated expressions. With verified promotion the search uses its full level-1 budget of 130,766 expressions. Both return `sqrt(pi/2)` with verified absolute error 1.20788264241e−18. The verified build prints its correct offset once in the default infix output.
 
-On the deep workload, both builds generated 8,323,873 expressions and found the same best root error of 7.71144621458e−12. Their measured wall-time ranges overlap (C 6.553–6.933 s, verified 6.528–6.767 s). The neighbors workload still has the known missed pair. The best error on each of the three workloads was also checked against its closed form at 90 decimal digits.
+On the deep workload, both builds generated 8,323,873 expressions and found the same best root error of 7.71144621458e−12. Their measured wall-time ranges overlap (C 6.553–6.933 s, verified 6.528–6.767 s). The pre-index binaries both missed the closer pair on the neighbors workload. The best error on each of the three workloads was also checked against its closed form at 90 decimal digits.
 
 To reproduce individual runs, build both executables and use the same allowed CPU for both commands. Repeat five times and alternate execution order to reproduce the paired protocol.
 

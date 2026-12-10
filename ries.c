@@ -2652,6 +2652,10 @@ all three have to be within 10^-6 of each other.
 #include <stdlib.h>
 #include <string.h>
 #include "verify/verify.h"
+#include "verify/index.h"
+#include <float.h>
+#include <stdint.h>
+#include <limits.h>
 
 #ifdef RIES_USE_SA_M64
 # include "msal_math64.c"
@@ -2958,22 +2962,12 @@ typedef s16 ries_tgs; /* tgs-manip */
 */
 
 
-/* this struct is used for expressions that have been inserted into
-/  the binary tree. (LHS and RHS expressions are both put in the same tree) */
+/* Payload stored by the ordered index. Its arena address stays stable. */
 typedef struct expr {
-  ries_val val;           /* The expression's floating-point value */
-  ries_dif der;           /* The derivative (for LHS expressions only: if
-                             RHS, this will be 0.) */
-  ries_tgs tags;          /* The numerical attribute tags, e.g. TYPE_RAT */
-                          /* tgs-manip */
-  struct expr *left;      /* left child tree or 0 if none */
-  struct expr *up;        /* parent node, or 0 if we're the head */
-  struct expr *right;     /* right child tree or 0 if none */
-  s16    elen;            /* number of symbols in the expression, e.g. 8 */
-  symbol sym[EXPR_ALLOC]; /* The expression in symbolic form, e.g. "p6*1-qe-"
-                             this field is last to allow for a possible
-                             future with variable length allocation */
-} expr; /* 8+8+4+4+4+2+21+1=52 bytes, or 64 if using 64-bit pointers */
+  ries_val val;
+  ries_dif der;
+  symbol sym[EXPR_ALLOC];
+} expr;
 
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
        Obfuscated Binary Trees (An idea that seemed hackish at the time)
@@ -3214,12 +3208,16 @@ char * g_argv0;    /* Set to argv[0] by main for use by sudden death errors */
 
 double g_levadj;   /* -l option or default DEFAULT_LEV_ADJ */
 
-char *block_base;  /* pointer to current alloc block */
-char *freepool;    /*   ... and the beginning of the free portion therein */
-size_t freesize;   /*   ... and # of bytes left in the free portion */
-
-expr *lhs_root;    /* binary tree for LHS list */
-/* expr *rhs_root;    binary tree for RHS list (not currently used) */
+struct expr_block {
+  struct expr_block *previous;
+  expr items[];
+};
+static struct expr_block *expr_blocks;
+static size_t block_used;
+static unsigned long long pair_comparisons;
+static struct ries_index *value_index;
+static size_t index_reserved, search_reserved, search_limit = SIZE_MAX;
+static expr *pending_expr;
 
 s16 lmax;          /* current complexity maximum limit for LHS */
 s16 rmax;          /* current complexity maximum limit for RHS */
@@ -3483,7 +3481,6 @@ stats_count g_ne;
 long insert_count;
 stats_count prune_count, lhs_prune, rhs_prune;
 long mem_used_KiB;
-unsigned long mem_used_bytes;
 int out_expr_format;
 #define OF_POSTFIX 0
 #define OF_CONDENSED 1
@@ -3588,9 +3585,6 @@ time_flt gettime(void);
 void inittime(void);
 int bitcount(unsigned long x);
 void thrash_check(long alloced);
-void init_mem(void);
-void * my_alloc(size_t size);
-void purgeall_mem(void);
 
 void ms_init(metastack *ms);
 void ms_push(metastack *ms, ries_val x, ries_dif dx, ries_tgs tags);
@@ -3647,13 +3641,8 @@ void check_exit(int is_exact);
 int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton);
 int check_match(expr * lhs, expr * rhs);
 
-expr * bt_first(expr * tree);
-int bt_depth(expr * it);
-expr * bt_prev(expr *it);
-expr * bt_next(expr *it);
-void check_sides(expr * it);
 void check_exact_match(expr * it, ries_dif new_dx, pe *ex);
-s16 bt_insert(ries_val x, ries_dif dx, ries_tgs tg, pe *ex, s16 * res1);
+s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 * res1);
 s16 canonval(pe * bpe, metastack * ms, ries_val *p_x, ries_dif *p_dx,
   ries_tgs *p_tg, s16 * muc_ptr, s16 using_x);
 void decanon(metastack * ms, s16 muc);
@@ -4838,96 +4827,43 @@ void thrash_check(long alloced)
   tc_alloced = 0;
 } /* End of thrash.check */
 
-void init_mem(void)
+static void memory_limit_reached(void)
 {
-  freepool = 0;
-  freesize = 0;
-  block_base = 0;
-  mem_used_KiB = 0;
-  mem_used_bytes = 0;
+  printf("(Stopping now because the next search allocation would exceed "
+         "the %zu-byte limit, with %zu bytes reserved.)\n", search_limit, search_reserved);
+  print_end(EXIT_SUCCESS);
 }
 
-/* All allocation is done in fixed-size blocks, and nothing is ever
- * deallocated, so it's very easy to manage. This is your typical
- * cached blocked allocate funtion */
-void * my_alloc(size_t size)
+static void record_reservation(size_t bytes)
 {
-  s16 do_alloc;
-  char * rv;
+  search_reserved += bytes;
+  mem_used_KiB = (long)(search_reserved / 1024 + (search_reserved % 1024 != 0));
+  if (debug_M) { thrash_check((long)bytes); }
+}
 
-  /* assume the worst */
-  rv = 0;
-
-  /* first, see if there's a block with enough space */
-  do_alloc = 0;
-  if (freepool) {
-    if (freesize >= size) {
-      /* we're okay */
-    } else {
-      do_alloc = 1;
-    }
-  } else {
-    do_alloc = 1;
-  }
-
-  /* if we need to allocate, do so */
-  if (do_alloc) {
-    freesize = 0;
-    freepool = (char *) malloc(ALLOC_SIZE);
-
-    /* did we get any? */
-    if (freepool) {
-      freesize = ALLOC_SIZE;
-      mem_used_KiB += (ALLOC_SIZE / 1024L);
-    }
-
-    thrash_check(ALLOC_SIZE);
-
-    if (((time_flt)mem_used_KiB) * 1024.0 > g_max_memory) {
-      printf("Stopping now because %g bytes of memory have been used.\n",
-        ((time_flt)mem_used_KiB) * 1024.0);
-      print_end(EXIT_SUCCESS);
-    }
-
-    /* Immediately make our new block point to the previous block, if there
-       was any. This is to support purgeall_mem(). */
-    if (freepool) {
-      *((char * *)freepool) = block_base; /* Store backlink ptr */
-      block_base = freepool; /* This is the new base ptr */
-      freepool += sizeof(char *); /* This is where the user's data will
-                                     be allocated */
-      freesize -= sizeof(char *); /* We used up some space */
-      /* Carefully track memory usage */
-      mem_used_bytes += sizeof(char *);
-    }
-  }
-
-  /* if we have a block now, we can allocate from it */
-  if (freepool) {
-    rv = freepool;
-    freepool += size;  /* %%% how do I find out the alignment
-                          requirement for pointers to structs? */
-    freesize -= size;
-    /* Carefully track memory usage */
-    mem_used_bytes += size;
-  }
-
-  return((void *) rv);
-} /* End of my.alloc() */
-
-/* I said above that "nothing is ever deallocated", but here you can
-   deallocate everything all at once if you wish.
-   %%% NOTE: As of 20160131, this is still not used; the plan is to facilitate
-   running searches against multiple targets and avoid some of the duplicated
-   recalculation. */
-void purgeall_mem(void)
+static void *search_alloc(size_t bytes)
 {
-  char * prev_block;
-  while(block_base) {
-    prev_block = *((char * *) block_base);
-    free((void *) block_base);
-    block_base = prev_block;
+  void *p;
+  if (bytes > search_limit - search_reserved) { memory_limit_reached(); }
+  p = malloc(bytes);
+  if (p) { record_reservation(bytes); }
+  return p;
+}
+
+/* Fixed-size blocks keep expression addresses stable across index splits.
+   The flexible array gives each native value its required alignment. */
+static expr *allocate_expr(void)
+{
+  const size_t header = offsetof(struct expr_block, items);
+  const size_t bytes = ALLOC_SIZE > header + sizeof(expr) ? ALLOC_SIZE : header + sizeof(expr);
+  if (!expr_blocks || block_used == (bytes - header) / sizeof(expr)) {
+    struct expr_block *block = search_alloc(bytes);
+    if (!block) { return NULL; }
+    block->previous = expr_blocks;
+    expr_blocks = block;
+    block_used = 0;
   }
+  return &expr_blocks->items[block_used++];
 }
 
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -7641,7 +7577,7 @@ void print_end(int exit_code)
     if (mem_used_KiB > 1024L) {
       printf("  Memory: %ldKiB\n", mem_used_KiB);
     } else {
-      printf("  Memory: %ld B\n", mem_used_bytes);
+      printf("  Memory: %zu B\n", search_reserved);
     }
 
     printf("     verification calls: %lu\n", g_verifications);
@@ -7649,7 +7585,8 @@ void print_end(int exit_code)
     /* tell them how much work we did. */
     printf("\n");
     combos = ((stats_count) lhs_insert) * ((stats_count) rhs_insert);
-    printf("        Total equations tested:    %20s",
+    printf("        Pair comparisons: %llu\n", pair_comparisons);
+    printf("        Possible retained pairs:   %20s",
                                                  pf_intfloat_wid(combos, 20));
     if (combos > 9999) {
       printf(" (%.4g)", (stats_count) combos);
@@ -7889,8 +7826,6 @@ int unique_eqn(symbol * lhs, symbol * rhs, int addit)
   }
   if (addit) {
     symstrncat(g_matches, te+1, (long) g_mtch_alloc);
-    /* Carefully track memory usage */
-    mem_used_bytes += (sizeof(symbol) * (symstrlen(te+1)+1));
     /* printf("unique.eqn: added '%s', result '%s'\n",
        (char *) te+1, (char *) g_matches); */
   }
@@ -7984,8 +7919,6 @@ int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton)
     /  deltas of results that actually get reported. */
     *closeness = delta;
 
-    /* Carefully track memory usage */
-    mem_used_bytes += sizeof(ries_val);
   }
 
   /* If we are not doing refinement, then we should prune duplicate eqns */
@@ -8395,174 +8328,79 @@ int check_match(expr * lhs, expr * rhs)
 } /* End of check_match */
 
 
-/* bt_first gives a pointer to the first node in the tree. Pass in the
-   tree's root pointer. */
-expr * bt_first(expr * it)
+static int compare_values(expr *a, expr *b)
 {
-  while (it && it->left) {
-    it = it->left;
-  }
-  return it;
+  return (a->val > b->val) - (a->val < b->val);
 }
 
-/* bt_depth returns the depth (number of links down from root) of an item. */
-int bt_depth(expr * it)
+static void free_index(void)
 {
-  int rv;
-
-  /* Start at zero */
-  rv = 0;
-
-  while(it) {
-    rv++;
-    it = it->up;
+  ries_index_free(value_index);
+  free(g_nr_deltas);
+  free(g_matches);
+  while (expr_blocks) {
+    struct expr_block *prev = expr_blocks->previous;
+    free(expr_blocks);
+    expr_blocks = prev;
   }
-
-  return(rv);
 }
 
-void bt_stats(void);
-void bt_stats(void)
+static void init_search_storage(void)
 {
-  long n;
-  int tdepth;
+  if (g_max_memory < (time_flt)SIZE_MAX) { search_limit = (size_t)g_max_memory; }
+  value_index = ries_index_new(compare_values, search_limit, &index_reserved);
+  if (!value_index) { memory_limit_reached(); }
+  record_reservation(index_reserved);
+  atexit(free_index);
 
-  expr * it;
-  it = bt_first(lhs_root);
-  n = 0; tdepth = 0;
-  while(it) {
-    if (debug_0) {
-      printf("%8ld %10s {%3d} = ", n, it->sym, complexity(it->sym));
-      spff(k_nominal_digits, it->val); /* printf(fmt_g_nom_fixed, it->val); */
-      if (it->der) {
-        printf(", dx = ");
-        printf(fmt_g_diff, it->der); /* printf(fmt_g_nominal, it->der); */
-      }
-      printf("\n");
+  if (!g_refinement) {
+    /* Keep one delta and the formatted equations for each reported match. */
+    size_t forms = 1 + !!g_solve_for_x;
+    size_t bytes_per_match, count;
+    if (out_expr_format == OF_CONDENSED || out_expr_format == OF_NORMAL) { forms += 4; }
+    bytes_per_match = forms * (MAX_ELEN + 1) * sizeof(symbol);
+    if (ceil(g_max_matches) >= (stats_count)(LONG_MAX / bytes_per_match) ||
+        ceil(g_max_matches) >= (stats_count)(SIZE_MAX / sizeof(ries_val))) {
+      fprintf(stderr, "%s: match limit exceeds addressable storage.\n", g_argv0);
+      exit(-1);
     }
-
-    /* Accumulate stats */
-    tdepth += bt_depth(it);
-
-    it = bt_next(it);
-    n++;
+    count = (size_t)ceil(g_max_matches);
+    g_nr_deltas = (ries_val *) search_alloc(count * sizeof(ries_val));
+    if (!g_nr_deltas) {
+      fprintf(stderr, "%s: Could not allocate match deltas.\n", g_argv0);
+      exit(-1);
+    }
+    g_mtch_alloc = count * bytes_per_match / sizeof(symbol);
+    g_matches = (symbol *) search_alloc(g_mtch_alloc * sizeof(symbol));
+    if (g_matches == 0) {
+      fprintf(stderr, "%s: Could not allocate %ld bytes for %ld matches.\n"
+               "\n\n", g_argv0, (long)(g_mtch_alloc * sizeof(symbol)),
+               (long)g_max_matches);
+      exit(-1);
+    }
+    g_matches[0] = 0;
+    symstrncat(g_matches, ((symbol *) " "), 2);
   }
+}
 
+static void print_index_value(expr *it, size_t ordinal)
+{
+  printf("%8zu %10s {%3d} = ", ordinal, it->sym, complexity(it->sym));
+  spff(k_nominal_digits, it->val);
+  if (it->der) {
+    printf(", dx = ");
+    printf(fmt_g_diff, it->der);
+  }
+  printf("\n");
+}
+
+static void bt_stats(void)
+{
+  unsigned int depth = ries_index_visit(value_index, debug_0 ? print_index_value : NULL);
   printf("Current tree stats:\n");
-  printf("       Nodes: %ld\n", n);
-  printf("  Avg. Depth: %f\n", ((stats_count) tdepth) / ((stats_count) n));
+  printf("       Nodes: %ld\n", lhs_insert + rhs_insert);
+  printf("  Page depth: %u\n", depth);
 }
-
-/* bt_prev traverses the list "backwards" to the next-smaller expression. */
-expr * bt_prev(expr *it)
-{
-  expr *old;
-
-  /* if it has a left child it's relatively easy */
-  if (it->left) {
-    /* go down left, then down right to dead end */
-    it = it->left;
-    while (it->right) {
-      it = it->right;
-    }
-  } else {
-    /* here we have to traverse up until we get to a node from which we
-       were the right. We also need to worry about going all the way off
-       the top, which would mean we're done. */
-    old = 0;
-    while(it && (old == it->left)) {
-      old = it;
-      it = it->up;
-    }
-  }
-
-  return it;
-}
-
-/* bt_next traverses the list to the next-greater expression. */
-expr * bt_next(expr *it)
-{
-  expr *old;
-
-  /* if it has a right child it's relatively easy */
-  if (it->right) {
-    /* go down right, then down left to dead end */
-    it = it->right;
-    while (it->left) {
-      it = it->left;
-    }
-  } else {
-    /* here we have to traverse up until we get to a node from which we
-       were the left. We also need to worry about going all the way off
-       the top, which would mean we're done. */
-    old = 0;
-    while(it && (old == it->right)) {
-      old = it;
-      it = it->up;
-    }
-  }
-
-  return it;
-}
-
-/*
-check.sides looks for a match for a given expression. It checks
-expressions of the opposite type (LHS or RHS) on either side (lower-
-and higher-valued) of the supplied expression, and for each, calls
-check.match.
- */
-void check_sides(expr *it)
-{
-  expr * other;
-  int cm_result;
-
-  /* "it" is the expression that is just now being added to the database.
-     Check if it is an RHS or an LHS. */
-
-  if (it->der == k_0) {
-    /* New way */
-    /* we've got a RHS. Look on both sides for an LHS. If we find another
-       RHS, we can stop because that RHS, by definition, will be a
-       closer match to any LHS that lies beyond. */
-    other = bt_prev(it);
-    if (other && (other->der != k_0)) {
-      /* "other" is an LHS, test it. */
-      cm_result = check_match(other, it);
-      if (cm_result && debug_q) {
-        printf("(1st) LHS (left) = New RHS\n");
-      }
-    }
-
-    /* Now we do the same thing again, to the right this time. */
-    other = bt_next(it);
-    if (other && (other->der != k_0)) {
-      cm_result = check_match(other, it);
-      if (cm_result && debug_q) {
-        printf("(1st) LHS (left) = New RHS\n");
-      }
-    }
-
-  } else {
-    /* we've got an LHS */
-    other = bt_prev(it);
-    /* Check for an RHS, which always has a zero derivative term */
-    if (other && (other->der == k_0)) {
-      /* We have an RHS, check it */
-      cm_result = check_match(it, other);
-      if (cm_result && debug_q) {
-        printf("New LHS = first RHS (left)\n");
-      }
-    }
-    /* do the same thing again, to the right this time. */
-    other = bt_next(it);
-    if (other && (other->der == k_0)) {
-      cm_result = check_match(it, other);
-      if (cm_result && debug_q) {
-        printf("New LHS = first RHS (right)\n");
-      }
-    }
-  }
-} /* end of check.sides */
 
 void check_exact_match(expr * it, ries_dif new_dx, pe *ex)
 {
@@ -8623,109 +8461,53 @@ void check_exact_match(expr * it, ries_dif new_dx, pe *ex)
   report_match(lhs, rhs, (ries_dif) k_0, 0);
 }
 
-/* bt.insert adds an expression to the tree. The dx parameter
-   is used to determine if it's an RHS or an LHS expression. */
-s16 bt_insert(ries_val x, ries_dif dx, ries_tgs tg, pe *ex, s16 * res1)
+/* A duplicate leaves the candidate in the reusable pending arena slot. */
+s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 *res1)
 {
-  expr * it;
-  s16  going, insert, fillin, i;
+  struct ries_neighbors result;
+  int i, inserted;
+  expr *it;
+  double hint;
 
-  fillin = 0; going = 0; insert = 0; *res1 = 0;
-  it = lhs_root;
-  /* If there's a tree to descend, descend it. */
-  if (it) {
-    going = 1;
-    insert = 1;
-  } else {
-    /* insert and copy first node */
-    lhs_root = (expr *) my_alloc(sizeof(expr));
-    if (lhs_root == 0) {
-      return 1;
-    }
-    *res1 = 1;
-    insert_count++;
-    it = lhs_root;
-    it->up = 0;
-    going = 0; /* no descending to do */
-    insert = 0;  /* and we just inserted */
-    fillin = 1; /* but we need to fill it in */
+  *res1 = 0;
+  if (isnan(x)) { return 0; }
+  if (!pending_expr) {
+    pending_expr = allocate_expr();
+    if (!pending_expr) { return 1; }
   }
-  while(going) {
-    if (it->val == x) {
-      /* Exact match: there is already a node with the exact same value.
-         We never insert another node with the same value, because by
-         definition (due to the way we generate simpler expressions first)
-         any equation made with the newly inserted node would be more complex
-         than the existing equation we can get with the existing, simpler
-         node.
-           However, we do take the opportunity to report an exact match,
-         checking the derivative of the side that contains X to avoid
-         reporting a tautology. */
-      going = 0;
-      insert = 0;
+  it = pending_expr;
+  it->val = x;
+  it->der = dx;
+  memcpy(it->sym, ex->sym, ex->elen + 1);
+  hint = x > DBL_MAX ? HUGE_VAL : (x < -DBL_MAX ? -HUGE_VAL : (double)x);
+  inserted = ries_index_insert(value_index, hint, it, search_limit - search_reserved, &result);
+  if (result.reserved != index_reserved) {
+    record_reservation(result.reserved - index_reserved);
+    index_reserved = result.reserved;
+  }
+  if (inserted == -2) { memory_limit_reached(); }
+  if (inserted < 0) { return 1; }
+  if (!inserted) {
+    if ((dx == 0) != (result.near[0]->der == 0)) {
+      pair_comparisons++;
+      check_exact_match(result.near[0], dx, ex);
+    }
+    return 0;
+  }
 
-      check_exact_match(it, dx, ex); /* BT_CODE_MATCH */
-    } else {
-      /* no match yet: descend. */
-      if (x < it->val) { /* BT_CODE_CMP */
-        /* go to left child */
-        if (it->left) {
-          it = it->left;
-        } else {
-          /* no left: that means we insert here. */
-          insert = -1;
-          going = 0;
-        }
-      } else {
-        /* go to right child */
-        if (it->right) {
-          it = it->right;
-        } else {
-          /* no right: that means we insert here. */
-          insert = 1;
-          going = 0;
-        }
+  pending_expr = NULL;
+  *res1 = 1;
+  insert_count++;
+  for (i = 0; i < 2 * RIES_INDEX_NEAR; i++) {
+    expr *other = result.near[i];
+    if (other && ((dx == 0) != (other->der == 0))) {
+      pair_comparisons++;
+      if (check_match(dx == 0 ? other : it, dx == 0 ? it : other) && debug_q) {
+        printf("Matched neighbor %d on the %s\n", i % RIES_INDEX_NEAR + 1,
+               i < RIES_INDEX_NEAR ? "left" : "right");
       }
     }
   }
-
-  if (insert) {
-    expr *n;
-
-    n = (expr *) my_alloc(sizeof(expr));
-    if (n == 0) {
-      return 1;
-    }
-    *res1 = 1;
-    insert_count++;
-    if (insert > 0) {
-      it->right = n;
-      n->up = it;
-    } else {
-      it->left = n;
-      n->up = it;
-    }
-    it = n;
-    fillin = 1;
-  }
-  if (fillin) {
-    /* copy the expression into the new node (BT_CODE_FILLIN) */
-    it->val = x;
-    it->der = dx;
-    it->tags = tg;
-    it->left = 0;
-    it->right = 0;
-    it->elen = ex->elen;
-    for(i=0; i<=it->elen; i++) {
-      it->sym[i] = ex->sym[i];
-    }
-  }
-
-  /* Last thing to do is to check for a new match. */
-  if (insert) {
-    check_sides(it); /* BT_CODE_INSERTED */
-  }
-
   return 0;
 }
 
@@ -8776,7 +8558,7 @@ s16 canonval(
   ries_dif dx;
   ries_tgs tg;
 
-  g_cv_calls++;
+  if (debug_M) { g_cv_calls++; }
   if (g_canon_ops == 0) {
     *muc_ptr = muc;
     return 0;
@@ -8946,7 +8728,7 @@ stats_count ge_2(
    ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " */
 
   if (ip > 0) {
-    g_exec_calls++;
+    if (debug_M) { g_exec_calls++; }
     /* if there are errors like [0/] or [1nq], we'll return right away,
        thereby pruning */
     err = exec(ms, bpe->sym[ip-1], &muc, using_x);
@@ -9158,7 +8940,7 @@ stats_count ge_2(
       }
       /* Looks good so far, now try to insert in tree */
       bpe->sym[bpe->elen] = 0; /* Needed by bt.insert */
-      if (bt_insert(curtop, ctdx, cttg, bpe, &res1)) { /* this is in ge_2 */
+      if (bt_insert(curtop, ctdx, bpe, &res1)) { /* this is in ge_2 */
         fprintf(stderr, "%s: Out of memory\n", g_argv0);
         print_end(1);
       }
@@ -10237,7 +10019,6 @@ void init1(void)
   s16 i;
 
   inittime();
-  init_mem();
 
   g_enable_output = 1;
 
@@ -10339,8 +10120,6 @@ void init2(void)
   init_numerics();
 
   max_flen = 0;
-  lhs_root = 0;
-
   /* Prohibit -Nx (act as if -Sx was given unless they specified -Ox) */
   if (sym_attrs['x'].sa_alwd == 1) {
     x_lhs_only = B_TRUE;
@@ -10701,50 +10480,6 @@ void init2(void)
   /* calculate "overflow" (really roundoff error) limits */
   p_ovr = fabs((ries_dif)g_target) / k_prune_deriv;
   n_ovr = - p_ovr;
-
-  g_matches = 0;
-  if(!(g_refinement)) {
-    size_t n_exprs_space; /* Number of symbols for g_max_matches eqns */
-
-    /* Allocate a block to hold the "delta" values of all reported eqns */
-    g_mtch_alloc = ((size_t)g_max_matches) * sizeof(ries_val);
-    g_nr_deltas = (ries_val *) malloc(g_mtch_alloc);
-    if (g_nr_deltas == 0) {
-      fprintf(stderr, "%s: Could not allocate %ld bytes for %ld matches.\n"
-               "\n\n", g_argv0, (long)g_mtch_alloc, (long)g_max_matches);
-      exit(-1);
-    }
-    /* g_nr_deltas never gets reallocated, because we never store more
-       than g_max_matches into it. This global defaults to DEFAULT_MAX_MATCHES
-       and can be altered by the --max-matches or -n option. */
-
-    /* Allocate a block to hold a list of all matched equations. */
-    n_exprs_space = ((size_t)g_max_matches) * ((size_t) (MAX_ELEN+1));
-    /* Figure out how many symbols worth of space we want */
-    g_mtch_alloc = n_exprs_space;
-    if (g_solve_for_x) {
-      /* We need to store every match twice, once to prune before doing
-         newton, and again to prune after doing try.solve */
-      g_mtch_alloc += n_exprs_space;
-    }
-    if ((out_expr_format == OF_CONDENSED) || (out_expr_format == OF_NORMAL)) {
-      /* In this situation we also add every match in infix.1 format, which
-         can be 4 times as long as internal format */
-      g_mtch_alloc += (n_exprs_space * 4);
-    }
-
-    g_matches = (symbol *) malloc(g_mtch_alloc * sizeof(symbol));
-    if (g_matches == 0) {
-      fprintf(stderr, "%s: Could not allocate %ld bytes for %ld matches.\n"
-               "\n\n", g_argv0, (long)(g_mtch_alloc * sizeof(symbol)),
-               (long)g_max_matches);
-      exit(-1);
-    }
-    symstrncat(g_matches, ((symbol *) " "), 2);
-    mem_used_KiB = mem_used_KiB + (long)((g_mtch_alloc * sizeof(symbol))>>10);
-    /* Carefully track memory usage */
-    mem_used_bytes += (2 * sizeof(symbol));
-  }
 
   if (g_target == 0) {
     fprintf(stderr, "%s: Target number cannot be zero.\n", g_argv0);
@@ -12272,6 +12007,7 @@ int main(int nargs, char *argv[])
 #endif
 
   /* generate and print solutions */
+  init_search_storage();
   lmin = rmin = 1;
   lmax = rmax = PASS_GRAN;
   rhs_gen = lhs_gen = 0;
