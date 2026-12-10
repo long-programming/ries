@@ -314,3 +314,48 @@ fn a_profile_target_can_be_replaced_by_a_later_argument() {
         );
     }
 }
+
+#[test]
+fn output_formats_render_the_same_equation() {
+    for (option, equation) in [
+        (None, "2 x = pi"),
+        (Some("-F0"), "x2* = p"),
+        (Some("-F1"), "2.x = p"),
+        (Some("-F2"), "2 x = pi"),
+        (Some("-F3"), "x 2 * = pi"),
+        (Some("-F"), "x 2 * = pi"),
+        (Some("-F +002 "), "2 x = pi"),
+        (Some("-F-0"), "x2* = p"),
+    ] {
+        let out = command(&binary())
+            .args(["1.57", "-Sx2p*", "-l-2"])
+            .args(option)
+            .output()
+            .unwrap();
+        assert!(
+            search_text(&out).unwrap().lines().any(|line| {
+                line.split_once("for x")
+                    .is_some_and(|(lhs_rhs, _)| lhs_rhs.trim() == equation)
+            }),
+            "{option:?}"
+        );
+    }
+}
+
+#[test]
+fn invalid_output_formats_fail_before_search() {
+    for option in [
+        "-F9",
+        "-F-1",
+        "-F2xyz",
+        "-Fxyz",
+        "-F ",
+        "-F999999999999999999999",
+    ] {
+        let out = run(&binary(), &[option, "1.57", "-l-2"]);
+        assert!(out.status.code().is_some_and(|code| code != 0), "{option}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains("-F requires an output format"), "{option}");
+        assert!(!text.contains("Your target value:"), "{option}");
+    }
+}

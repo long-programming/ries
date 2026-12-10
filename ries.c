@@ -10932,6 +10932,7 @@ char * pa_defaults_path(void)
       if (f = fopen(pdp+2,"r"), f) {
         fclose(f); return pdp;
       }
+      free(pdp);
     }
   }
   return 0;
@@ -11724,13 +11725,15 @@ void parse_args(size_t nargs, char *argv[])
       if (*pa_this_arg == 0) {
         out_expr_format = OF_FORTH; /* default */
       } else {
-        nv = sscanf(pa_this_arg, "%d", &out_expr_format);
-        if (nv == 0) {
-          printf("%s: -F parameter requires a number, e.g. '-F0'\n"
-              "\n", g_argv0);
+        char *end;
+        long format = strtol(pa_this_arg, &end, 10);
+        if (end == pa_this_arg || format < OF_POSTFIX || format > OF_FORTH ||
+            end[strspn(end, " \t\r\n\v\f")] != '\0') {
+          printf("%s: -F requires an output format from 0 to 3.\n\n", g_argv0);
           brief_help();
           print_end(-1);
         }
+        out_expr_format = (int)format;
       }
 
     } else if ((strncmp(pa_this_arg, "-i", 2) == 0)
