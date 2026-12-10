@@ -24,6 +24,33 @@ fn double_binary() -> std::path::PathBuf {
 }
 
 #[test]
+fn exponential_handles_negative_inputs_and_checks_significance() {
+    for bin in [binary(), double_binary()] {
+        let out = run(&bin, &["1", "--eval-expression", "1nE", "xnE"]);
+        let text = search_text(&out).unwrap();
+        for (expr, derivative) in [("1nE", "0 "), ("xnE", "-0.3678794")] {
+            assert!(
+                text.lines().any(
+                    |line| line.starts_with(&format!("[{expr}] = 0.36787944117"))
+                        && line.contains(&format!("d/dx = {derivative}"))
+                ),
+                "{text}"
+            );
+        }
+        for (x, expr, error) in [
+            ("1e-6", "xE", "Loss of significance"),
+            ("-1e-6", "xE", "Loss of significance"),
+            ("-20000", "xE", "Loss of significance"),
+            ("1e250", "xlnE", "Underflow in derivative"),
+        ] {
+            let out = run(&bin, &[x, "--eval-expression", expr]);
+            let text = search_text(&out).unwrap();
+            assert!(text.contains(error), "{text}");
+        }
+    }
+}
+
+#[test]
 fn gaussian_search_recovers_the_known_root() {
     let text = search(&binary(), &GAUSSIAN);
     let found = candidates(&text, GAUSSIAN.target).unwrap();
