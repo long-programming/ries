@@ -1,0 +1,10 @@
+case,trial,exit_code,elapsed_ms,peak_rss_kib,generated,matches,best_lhs_postfix,best_rhs_postfix,best_verified_abs_error
+gaussian,1,242,47.840,6384,99379,4,x,2p/rq,1.20788264241e-18
+neighbors,1,0,1.732,2704,269,4,xrT,pl,4.04714379026e-3
+deep,1,0,7431.508,209680,8323873,23,xp-TEE,31p7^+*,7.71144621458e-12
+gaussian,2,242,52.277,5608,99379,4,x,2p/rq,1.20788264241e-18
+neighbors,2,0,2.169,2812,269,4,xrT,pl,4.04714379026e-3
+deep,2,0,6993.406,208640,8323873,23,xp-TEE,31p7^+*,7.71144621458e-12
+gaussian,3,242,51.651,5904,99379,4,x,2p/rq,1.20788264241e-18
+neighbors,3,0,2.032,2856,269,4,xrT,pl,4.04714379026e-3
+deep,3,0,7393.981,208900,8323873,23,xp-TEE,31p7^+*,7.71144621458e-12

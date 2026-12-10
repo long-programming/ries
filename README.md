@@ -15,6 +15,12 @@ The example searches at level 1 and asks RIES to isolate `x` where possible. Amo
 
 The build requests `long double` precision where available. Run `./ries --version` to see the precision on your system. On Linux, this release can exit with status 242 when it stops after reaching its match threshold.
 
+## Test and benchmark
+
+Run `make test` for the Rust regression suite. It builds both C precision modes and checks search results with MPFR. To record three trials of each benchmark on Linux, run `make -s bench > results.csv`. Set `REPEATS` to change the trial count.
+
+The harness guide includes prerequisites, instructions for testing another executable, and the five known issues you can run individually. [Harness guide and baseline](harness/README.md)
+
 ## License
 
 RIES is copyright Robert P. Munafo and is distributed under the GNU General Public License, version 3 or later. [License text](COPYING)
