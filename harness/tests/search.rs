@@ -54,7 +54,6 @@ fn double_build_exercises_the_precision_fixture() {
 }
 
 #[test]
-#[ignore = "C baseline can report a roundoff-only improvement"]
 fn gaussian_refinements_improve_verified_accuracy() {
     let text = search(&binary(), &GAUSSIAN);
     let found = candidates(&text, GAUSSIAN.target).unwrap();
@@ -84,7 +83,6 @@ fn shallow_search_recovers_the_closer_root() {
 }
 
 #[test]
-#[ignore = "C baseline interprets 12x as 120"]
 fn malformed_decimal_is_rejected_before_search() {
     let out = run(&binary(), &["12x", "-n1"]);
     assert!(out.status.code().is_some_and(|s| s != 0));
@@ -105,7 +103,6 @@ fn requested_match_limit_exits_successfully() {
 }
 
 #[test]
-#[ignore = "C double build labels a rounded match exact"]
 fn double_build_does_not_report_a_false_exact_match() {
     let text = search(&double_binary(), &GAUSSIAN);
     for m in candidates(&text, GAUSSIAN.target).unwrap() {
@@ -117,4 +114,65 @@ fn double_build_does_not_report_a_false_exact_match() {
             m.error
         );
     }
+}
+
+#[test]
+fn exact_only_mode_distinguishes_decimal_roundoff_from_an_integer_root() {
+    let double = double_binary();
+    let near = run(
+        &double,
+        &[
+            "-F0",
+            "1.00000000000000001",
+            "-l-3",
+            "--max-match-distance",
+            "0",
+        ],
+    );
+    let text = search_text(&near).unwrap();
+    assert!(!text.contains("('exact' match)"), "{text}");
+    assert!(text.contains("No solution"), "{text}");
+
+    let integer = run(&binary(), &["-F0", "1729", "-ie"]);
+    let text = search_text(&integer).unwrap();
+    let records = candidates(text, "1729").unwrap();
+    assert!(records.last().unwrap().error.is_zero());
+    assert!(text.contains("Stopping now because -ie"));
+}
+
+#[test]
+fn no_refinement_keeps_multiple_verified_matches_in_range() {
+    let out = run(
+        &binary(),
+        &[
+            "-F0",
+            "3.688",
+            "--no-refinement",
+            "--max-match-distance",
+            "0.04",
+            "-n3",
+        ],
+    );
+    let text = search_text(&out).unwrap();
+    let records = candidates(text, "3.688").unwrap();
+    assert_eq!(records.len(), 3);
+    assert!(records.iter().all(|m| m.error <= 0.04));
+}
+
+#[test]
+fn positive_minimum_excludes_exact_matches() {
+    let out = run(
+        &binary(),
+        &[
+            "-F0",
+            "1",
+            "--min-match-distance",
+            "0.005",
+            "--max-match-distance",
+            "0.01",
+            "-l-3",
+        ],
+    );
+    let records = candidates(search_text(&out).unwrap(), "1").unwrap();
+    assert!(records.iter().all(|m| m.error >= 0.005 && m.error <= 0.01));
 }

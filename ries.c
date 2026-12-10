@@ -2,7 +2,8 @@
 
     RIES -- Find Algebraic Equations, Given Their Solution
     Copyright (C) 2000-2026 Robert P. Munafo
-    This is the 2026 May 06 version of "ries.c"
+    Based on the 2026 May 06 version of "ries.c".
+    Modified 2026 Dec 10 in long-programming/ries for Rust candidate verification.
 
 
     This program is free software: you can redistribute it and/or modify
@@ -26,6 +27,9 @@
     REVISION HISTORY.
 
 HOW TO BUILD:
+
+  For the long-programming fork, run make to link the Rust verifier.
+  The standalone instructions below describe the original upstream source.
 
   1. Boot your favorite UNIX-compatible computer (Step 0: install Linux,
      because Linux rules!  :-)
@@ -2646,6 +2650,7 @@ all three have to be within 10^-6 of each other.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "verify/verify.h"
 
 #ifdef RIES_USE_SA_M64
 # include "msal_math64.c"
@@ -3221,6 +3226,17 @@ s16 rmin;          /* current complexity minimum limit for RHS */
 double tlevel;     /* The maximum level (depth) of the search. The search
                       ends when LHS + RHS > tlevel */
 
+static const char *g_target_text;
+static const char *g_trig_scale_text;
+static struct ries_verifier *g_verifier;
+static unsigned long g_verifications;
+
+
+static void free_verifier(void)
+{
+  ries_verifier_free(g_verifier);
+}
+
 ries_val g_target; /* The value for which we are searching */
 ries_tgs g_targ_tags; /* The tags for the target value */
 ries_dif g_mag_ulp;/* Magnitude of one base-10 unit in the last place (ulp),
@@ -3625,8 +3641,7 @@ void describe_symbols(void);
 char * pf_intfloat_wid(stats_count x, int width);
 void print_end(int exit_code);
 void check_exit(int is_exact);
-void report_match(symbol * lhs, symbol * rhs, symbol * exm,
-  ries_val root, ries_dif delta, int did_newton);
+int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton);
 int check_match(expr * lhs, expr * rhs);
 
 expr * bt_first(expr * tree);
@@ -3733,6 +3748,7 @@ void show_version(void)
 #endif
   );
 
+  printf("  candidate verification: Rust/MPFR (at least 256 bits)\n");
   printf("  MAX_ELEN == %d\n", MAX_ELEN);
 
   if (pa_def_path) {
@@ -7615,6 +7631,8 @@ void print_end(int exit_code)
       printf("  Memory: %ld B\n", mem_used_bytes);
     }
 
+    printf("     verification calls: %lu\n", g_verifications);
+
     /* tell them how much work we did. */
     printf("\n");
     combos = ((stats_count) lhs_insert) * ((stats_count) rhs_insert);
@@ -7815,14 +7833,11 @@ void check_exit(int is_exact)
     printf(
 "  (Stopping now because --min-match-distance 0 or --max-match-distance 0\n"
 "  was given.)\n");
-  } else if (best_match < g_min_matchsize) {
-    /* Decide what number to print in the following message. If the
-       --min.match-distance option was not given then g_min.matchsize will
-       be zero; but k_min_best.match is positive in all cases.
-       g_min.matchsize is zero then we're exiting because of
-       subtracting k_min_best.match above. */
-    ries_dif t = (k_min_best_match > g_min_matchsize) ?
-                  k_min_best_match : g_min_matchsize;
+  } else if (g_refinement && !is_exact &&
+             best_match * 0.999 < g_min_matchsize + k_min_best_match) {
+    /* Keep the native search's precision stopping margin, using only the
+       verified incumbent to decide whether the search can stop. */
+    ries_dif t = (ries_dif) best_match;
     printf(
       "  (Stopping now because best match is within %7.3g of target value.)\n",
       t);
@@ -7879,12 +7894,7 @@ int unique_eqn(symbol * lhs, symbol * rhs, int addit)
 /* Must be big enough for largest value of k_usable_digits */
 #define FROOT_SIZE 40
 
-/* report.match does the formatting to print out a match. You can either
-   supply an LHS and RHS that are already in the tree, or just one tree
-   member and a pe (which you would do if reporting an exact match and
-   don't want to insert the item) */
-void report_match(symbol * lhs, symbol * rhs, symbol * exm,
-       ries_val root, ries_dif delta, int did_newton)
+int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton)
 {
   symbol * le;
   symbol * re;
@@ -7909,10 +7919,37 @@ void report_match(symbol * lhs, symbol * rhs, symbol * exm,
   ries_dif l_dx, r_dx;   /* debug messages, so we could just pass 0's */
   ries_tgs l_tg, r_tg;   /* to eval() */
 
-  /* ignore second and subsequent exact matches. */
-  if ((delta == k_0) && got_exact) {
-    return;
+  int cost, decision;
+  struct ries_match_limits limits;
+  ries_val root;
+  ries_dif score;
+  static char best_l_fmt[sizeof(l_fscratch) + sizeof(l_gscratch)];
+  static char best_r_fmt[sizeof(r_fscratch) + sizeof(r_gscratch)];
+
+  /* Verify the equation the user will actually see, including its branch
+     after -s. Reject it before updating duplicate lists, limits or output. */
+  le = lhs;
+  re = rhs;
+  if (g_solve_for_x) {
+    try_solve(lhs, rhs, l_solved, TS_ALLOC_L, r_solved, TS_ALLOC_R);
+    le = l_solved;
+    re = r_solved;
   }
+  cost = complexity(le) + complexity(re);
+  limits.minimum = g_min_matchsize;
+  limits.maximum = g_init_match_dist;
+  limits.complexity = cost;
+  limits.refine = g_refinement;
+  g_verifications++;
+  decision = ries_verify_candidate(g_verifier, le, re, &limits, &delta);
+  if (decision == RIES_REJECT) {
+    return 0;
+  }
+  score = fabs(delta);
+  if (!g_refinement && score == 0 && got_exact) {
+    return 0;
+  }
+  root = g_target + (ries_val) delta;
 
   /* If not doing refinement, prune based on the delta */
   if (!(g_refinement)) {
@@ -7925,7 +7962,7 @@ void report_match(symbol * lhs, symbol * rhs, symbol * exm,
           printf("reject4 [%s]=[%s], duplicte delta value\n",
                                                    (char *)lhs, (char *)rhs);
         }
-        return;
+        return 0;
       }
       closeness++;
     }
@@ -7947,21 +7984,8 @@ void report_match(symbol * lhs, symbol * rhs, symbol * exm,
         printf("reject1 [%s]=[%s], already reported\n",
                                                    (char *)lhs, (char *)rhs);
       }
-      return;
+      return 0;
     }
-  }
-
-  /* Set up le and re to point to the two parts of the equation. */
-  if (lhs) {
-    le = lhs;
-  } else {
-    le = exm;
-  }
-
-  if (rhs) {
-    re = rhs;
-  } else {
-    re = exm;
   }
 
   if (g_solve_for_x) {
@@ -7978,15 +8002,15 @@ void report_match(symbol * lhs, symbol * rhs, symbol * exm,
   }
   /* These calls to eval() use the target value, thus displaying the
      discrepancy that existed before newton solving. */
-  eval(le, &l_val, &l_dx, &l_tg, 0, debug_s); /* In report.match() */
-  eval(re, &r_val, &r_dx, &r_tg, 0, debug_s);
+  eval(lhs, &l_val, &l_dx, &l_tg, 0, debug_s); /* In report.match() */
+  eval(rhs, &r_val, &r_dx, &r_tg, 0, debug_s);
  /* %%% is re_has_x used? */
 
   if (debug_s) {
     printf("then equating ");
-    expr_print_infix(le, 0);
+    expr_print_infix(lhs, 0);
     printf(" to ");
-    expr_print_infix(re, 0);
+    expr_print_infix(rhs, 0);
     printf(",\n");
     printf("  ");
     if (did_newton) {
@@ -8004,10 +8028,6 @@ void report_match(symbol * lhs, symbol * rhs, symbol * exm,
   }
 
   if (g_solve_for_x) {
-    /* Solve for X and point to resulting expressions */
-    try_solve(le, re, l_solved, TS_ALLOC_L, r_solved, TS_ALLOC_R);
-    le = l_solved; re = r_solved;
-
     /* If not doing refinement, do the duplicate pruning again. This catches
        duplicates that were not duplicates in their pre-solved state. */
     if(!(g_refinement)) {
@@ -8018,7 +8038,7 @@ void report_match(symbol * lhs, symbol * rhs, symbol * exm,
         } else if (debug_s) {
           printf("result rejected by unique_eqn() test.\n");
         }
-        return;
+        return 0;
       }
     }
   }
@@ -8066,7 +8086,7 @@ void report_match(symbol * lhs, symbol * rhs, symbol * exm,
         } else if (debug_s) {
           printf("result rejected by unique_eqn() test.\n");
         }
-        return;
+        return 0;
       }
     }
 
@@ -8082,6 +8102,24 @@ void report_match(symbol * lhs, symbol * rhs, symbol * exm,
   }
   if (err) {
     r_fmt[0] = 0;
+  }
+
+  /* Keep the least expensive representation of a tie without counting it
+     as another refinement or consuming a requested match. Different
+     postfix expressions can print identically in infix notation. */
+  if (g_refinement) {
+    if (decision == RIES_SIMPLER && g_enable_output &&
+        (strcmp(l_fmt, best_l_fmt) || strcmp(r_fmt, best_r_fmt))) {
+      printf("     Simpler match at the same distance: %s = %s (complexity %d)\n",
+             l_fmt, r_fmt, cost);
+    }
+    snprintf(best_l_fmt, sizeof(best_l_fmt), "%s", l_fmt);
+    snprintf(best_r_fmt, sizeof(best_r_fmt), "%s", r_fmt);
+    if (decision == RIES_SIMPLER) {
+      defsym_used(le);
+      defsym_used(re);
+      return 0;
+    }
   }
 
   if (debug_s) {
@@ -8223,7 +8261,7 @@ void report_match(symbol * lhs, symbol * rhs, symbol * exm,
       printf("%-22s", temp);
     }
 
-    printf(" {%d}\n", complexity(le) + complexity(re));
+    printf(" {%d}\n", cost);
   }
 
   g_num_matches++;
@@ -8231,7 +8269,11 @@ void report_match(symbol * lhs, symbol * rhs, symbol * exm,
   defsym_used(le);
   defsym_used(re);
 
-  check_exit(delta==k_0);
+  if (g_refinement) {
+    best_match = score;
+  }
+  check_exit(score == 0);
+  return 1;
 } /* End of report.match() */
 
 /* matchscore = diff / dx */
@@ -8266,7 +8308,9 @@ int check_match(expr * lhs, expr * rhs)
       score, dbl(best_match), g_min_matchsize);
   }
 
-  if ((score > best_match) || (score < g_min_matchsize)) {
+  /* The native estimate can straddle a rounding boundary. Leave a small
+     margin here and apply the actual bounds to the verified offset. */
+  if (score > best_match + k_min_best_match) {
     if (debug_o) {
       printf("            first score %g not good enough\n", score);
     }
@@ -8332,36 +8376,8 @@ int check_match(expr * lhs, expr * rhs)
     }
     score = fabs(delta);
 
-    if (score == k_0) {
-      /* Newton's method revealed that we have an exact match. We'll
-         report it (in case it's our first exact match) but not adjust our
-         report threshold. */
-      if (debug_q) {
-        printf("            exact match\n");
-      }
-
-      report_match(lexpr, rexpr, 0, root, delta, 1);
-      return 1;
-    } else if (score < best_match) {
-      if (debug_q) {
-        printf("            new record %g\n", score);
-      }
-      report_match(lexpr, rexpr, 0, root, delta, 1);
-      if(g_refinement) {
-        /* The minus k_min_best.match is to avoid having lots of matches
-           that beat each other only because of roundoff in the score
-           calculation. This happens if you invoke e.g.
-           "ries 0.434294481903252" */
-        best_match = (score * 0.999) - k_min_best_match;
-        if (debug_q) {
-          printf("            lowering match threshold to %g\n",
-                   dbl(best_match));
-        }
-      }
-      check_exit(0);
-      return 1;
-    } else if (debug_q) {
-      printf("            post-newton score %g not good enough\n", score);
+    if (score <= best_match + k_min_best_match) {
+      return report_match(lexpr, rexpr, delta, 1);
     }
   }
   return 0;
@@ -8541,8 +8557,6 @@ void check_exact_match(expr * it, ries_dif new_dx, pe *ex)
 {
   symbol * lhs;
   symbol * rhs;
-  ries_val x, xpe;
-  ries_dif eps, total_deriv, delta, score;
 
   lhs = rhs = 0;
 
@@ -8561,7 +8575,6 @@ void check_exact_match(expr * it, ries_dif new_dx, pe *ex)
       } else {
         lhs = it->sym;
         rhs = ex->sym;
-        total_deriv = it->der;
       }
     }
   } else {
@@ -8576,7 +8589,6 @@ void check_exact_match(expr * it, ries_dif new_dx, pe *ex)
       } else {
         lhs = ex->sym;
         rhs = it->sym;
-        total_deriv = 0 - new_dx;
       }
     } else {
       /* Tree item is LHS too, discard. */
@@ -8591,29 +8603,13 @@ void check_exact_match(expr * it, ries_dif new_dx, pe *ex)
     }
   }
 
-  x = it->val; eps = ((ries_dif)x) * 1.0e-14; xpe = x + eps;
-  if (x == xpe) {
-    /* Answer is so small that we underflowed trying to compute epsilon */
-    return;
-  }
-  if (total_deriv == 0) {
-    return;
-  }
-  delta = eps / total_deriv;
-  score = fabs(delta);
-  if ((best_match > 0) && (score > best_match)) {
-    return;
-  }
-  if (score < g_min_matchsize) {
-    return;
-  }
   if(!(g_refinement)) {
     if (!(unique_eqn(lhs, rhs, 0))) {
       return;
     }
   }
 
-  report_match(lhs, rhs, ex->sym, g_target, (ries_dif) k_0, 0);
+  report_match(lhs, rhs, (ries_dif) k_0, 0);
 }
 
 /* bt.insert adds an expression to the tree. The dx parameter
@@ -10319,7 +10315,8 @@ void init2(void)
   if (debug_z) {
     printf("Struct sizes:\n");
     printf("  ALLOC_SIZE == %ld\n", ((long) ALLOC_SIZE));
-    printf("  MAX_ELEN == %d, TS_ALLOC_L == %d, TS_ALLOC_R == %d\n",
+    printf("  candidate verification: Rust/MPFR (at least 256 bits)\n");
+  printf("  MAX_ELEN == %d, TS_ALLOC_L == %d, TS_ALLOC_R == %d\n",
       ((int) MAX_ELEN), ((int) TS_ALLOC_L), ((int) TS_ALLOC_R));
     printf("  sizeof(sym_attr_block) == %d\n", (int) sizeof(sym_attr_block));
     printf("  sizeof(form) == %d\n", (int) sizeof(form));
@@ -11735,6 +11732,7 @@ void parse_args(size_t nargs, char *argv[])
       if (pa_this_arg && sscanf(pa_this_arg, RV_SS_FMT, &t)) {
         if ((t >= 0.0) && (t < 100.0)) {
           k_sincos_arg_scale = (ries_val) t;
+          g_trig_scale_text = pa_this_arg;
           g_trig_scale_default = (k_sincos_arg_scale == k_pi);
           printf("Argument of trig functions will be scaled by ");
           spfg(k_usable_digits, k_sincos_arg_scale); /* printf(fmt_g_usable, k_sincos_arg_scale); */
@@ -11948,6 +11946,7 @@ void parse_args(size_t nargs, char *argv[])
       nv = parse_target(pa_this_arg);
       if (nv == 1) {
         g_got_target = 1;
+        g_target_text = pa_this_arg;
       } else {
         printf("%s: Unknown option '%s'\n\n", g_argv0, pa_this_arg);
         brief_help();
@@ -12314,6 +12313,18 @@ int main(int nargs, char *argv[])
         printf("Small target, setting kmbm=%g\n", k_min_best_match);
       }
     }
+  }
+  /* Match-all-digits searches around a shifted center. Retain the decimal
+     target supplied by the user for all high-precision comparisons. */
+  {
+    g_verifier = ries_verifier_new(g_target_text, g_match_all_digits && g_mag_ulp > 0,
+                    (k_sincos_arg_scale == k_pi) ? NULL : g_trig_scale_text);
+    if (!g_verifier) {
+      fprintf(stderr, "%s: invalid decimal target for verification: %s\n",
+              g_argv0, g_target_text);
+      return 1;
+    }
+    atexit(free_verifier);
   }
   exec_x = g_target;
 

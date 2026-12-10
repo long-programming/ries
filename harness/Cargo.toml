@@ -5,4 +5,5 @@ edition = "2021"
 publish = false
 
 [dependencies]
-rug = { version = "1.30", default-features = false, features = ["float", "std"] }
+rug.workspace = true
+ries-verify = { path = "../verify" }

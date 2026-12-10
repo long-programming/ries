@@ -1,0 +1,6 @@
+[workspace]
+members = ["harness", "verify"]
+resolver = "2"
+
+[workspace.dependencies]
+rug = { version = "1.30", default-features = false, features = ["float", "std"] }

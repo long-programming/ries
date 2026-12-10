@@ -12,7 +12,7 @@ fn trial(bin: &Path, case: &Case, index: usize) -> Result<(), String> {
     // GNU time waits for the individual child, including very short searches.
     let mut cmd = Command::new("/usr/bin/time");
     cmd.env("LC_ALL", "C")
-        .args(["-q", "-f", "peak_rss_kib=%M", "--"])
+        .args(["-q", "-f", "peak_rss_kib=%M\ncpu_seconds=%U %S", "--"])
         .arg(bin)
         .arg("-p")
         .args(search_args(case));
@@ -21,13 +21,28 @@ fn trial(bin: &Path, case: &Case, index: usize) -> Result<(), String> {
     let elapsed = start.elapsed();
 
     let text = search_text(&output)?;
-    let rss = std::str::from_utf8(&output.stderr)
-        .map_err(|e| e.to_string())?
+    let usage = std::str::from_utf8(&output.stderr).map_err(|e| e.to_string())?;
+    let cpu = usage
+        .lines()
+        .find_map(|s| s.strip_prefix("cpu_seconds="))
+        .and_then(|s| s.split_once(' '))
+        .ok_or("missing CPU times")?;
+    let cpu = cpu.0.parse::<f64>().map_err(|e| e.to_string())?
+        + cpu.1.parse::<f64>().map_err(|e| e.to_string())?;
+    let rss = usage
         .lines()
         .find_map(|line| line.strip_prefix("peak_rss_kib="))
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|n| *n > 0)
         .ok_or("missing peak RSS")?;
+    // An empty field identifies binaries predating verifier instrumentation.
+    let calls = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("verification calls: "))
+        .map(str::parse::<u64>)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let calls = calls.map(|n| n.to_string()).unwrap_or_default();
     let count = generated(text)?;
     let matches = candidates(text, case.target)?;
     let best = matches
@@ -35,7 +50,7 @@ fn trial(bin: &Path, case: &Case, index: usize) -> Result<(), String> {
         .min_by(|a, b| a.error.partial_cmp(&b.error).unwrap())
         .unwrap();
     println!(
-        "{},{index},{},{:.3},{rss},{count},{},{},{},{:.12e}",
+        "{},{index},{},{:.3},{rss},{count},{},{},{},{:.12e},{calls},{cpu:.2}",
         case.name,
         output.status.code().unwrap(),
         elapsed.as_secs_f64() * 1000.0,
@@ -61,7 +76,7 @@ fn bench() -> Result<(), String> {
     let bin = binary()
         .canonicalize()
         .map_err(|e| format!("locating RIES executable: {e}"))?;
-    println!("case,trial,exit_code,elapsed_ms,peak_rss_kib,generated,matches,best_lhs_postfix,best_rhs_postfix,best_verified_abs_error");
+    println!("case,trial,exit_code,elapsed_ms,peak_rss_kib,generated,matches,best_lhs_postfix,best_rhs_postfix,best_verified_abs_error,verification_calls,cpu_seconds");
     for i in 1..=repeats {
         for case in [&GAUSSIAN, &NEIGHBORS, &DEEP] {
             trial(&bin, case, i).map_err(|e| format!("{} trial {i}: {e}", case.name))?;
