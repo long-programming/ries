@@ -62,6 +62,39 @@ fn gaussian_search_recovers_the_known_root() {
 }
 
 #[test]
+fn atan2_evaluates_scaled_arguments_and_axes() {
+    for bin in [binary(), double_binary()] {
+        // For any positive k, atan2(k*x,k) at x=1 has angle pi/4 and slope 1/2.
+        for (expr, value, slope) in [
+            ("x99^sssss*99^sssssA", std::f64::consts::FRAC_PI_4, "0.5"),
+            ("x99^sssssr*99^sssssrA", std::f64::consts::FRAC_PI_4, "0.5"),
+            ("x7*x94+*A", 7.0_f64.atan2(13.0), "0"),
+            ("x1-2A", 0.0, "0.5"),
+            ("2x1-A", std::f64::consts::FRAC_PI_2, "-0.5"),
+            ("11-11-A", 0.0, "0"),
+        ] {
+            let out = run(&bin, &["1", "--eval-expression", expr]);
+            let text = search_text(&out).unwrap();
+            let line = text.lines().find(|l| l.starts_with('[')).expect(text);
+            let reported = line.split_once(" = ").unwrap().1.split(';').next().unwrap();
+            assert!(
+                (reported.parse::<f64>().unwrap() - value).abs() < 1e-14,
+                "{line}"
+            );
+            assert!(line.contains(&format!("d/dx = {slope} ")), "{line}");
+        }
+        for (target, expr, error) in [
+            ("1", "x1-11-A", "Overflow or NaN in derivative"),
+            ("1", "x1-1nA", "Overflow or NaN in derivative"),
+            ("1e200", "x1A", "Underflow in derivative"),
+        ] {
+            let out = run(&bin, &[target, "--eval-expression", expr]);
+            assert!(search_text(&out).unwrap().contains(error), "{expr}");
+        }
+    }
+}
+
+#[test]
 fn shallow_search_reaches_the_reference_accuracy() {
     let text = search(&binary(), &NEIGHBORS);
     assert!(generated(&text).unwrap() > 0);
@@ -315,5 +348,50 @@ fn a_profile_target_can_be_replaced_by_a_later_argument() {
                 .any(|s| s.contains(&format!("x = {midpoint} ")) && s.contains("('exact' match)")),
             "{text}"
         );
+    }
+}
+
+#[test]
+fn output_formats_render_the_same_equation() {
+    for (option, equation) in [
+        (None, "2 x = pi"),
+        (Some("-F0"), "x2* = p"),
+        (Some("-F1"), "2.x = p"),
+        (Some("-F2"), "2 x = pi"),
+        (Some("-F3"), "x 2 * = pi"),
+        (Some("-F"), "x 2 * = pi"),
+        (Some("-F +002 "), "2 x = pi"),
+        (Some("-F-0"), "x2* = p"),
+    ] {
+        let out = command(&binary())
+            .args(["1.57", "-Sx2p*", "-l-2"])
+            .args(option)
+            .output()
+            .unwrap();
+        assert!(
+            search_text(&out).unwrap().lines().any(|line| {
+                line.split_once("for x")
+                    .is_some_and(|(lhs_rhs, _)| lhs_rhs.trim() == equation)
+            }),
+            "{option:?}"
+        );
+    }
+}
+
+#[test]
+fn invalid_output_formats_fail_before_search() {
+    for option in [
+        "-F9",
+        "-F-1",
+        "-F2xyz",
+        "-Fxyz",
+        "-F ",
+        "-F999999999999999999999",
+    ] {
+        let out = run(&binary(), &[option, "1.57", "-l-2"]);
+        assert!(out.status.code().is_some_and(|code| code != 0), "{option}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains("-F requires an output format"), "{option}");
+        assert!(!text.contains("Your target value:"), "{option}");
     }
 }

@@ -5852,15 +5852,22 @@ s16 exec(metastack *ms, symbol op, s16 *undo_count, s16 do_dx)
 
   case 'A' :       /* atan2 function (quadrant-correct arctangent) */
     b = ms_pop(ms, &db, 0);
-    a = ms_pop(ms, &da, 0);
+    a = ms_pop(ms, &da, 0); *undo_count = 2;
     rv = ARCTAN2(a,b);
     if (do_dx) {
-      /* %%% I need to verify this. It also needs to be transformed into
-         a form that won't lose accuracy when computed (consider b near 0)
-         probably need to use two forms: one for when fabs(a) > fabs(b),
-         and one for the other case.
-            (b * da - a * db) / (k_1 + (a*a / b*b)) * b*b);  */
-      drv = (((ries_dif)b)*da - ((ries_dif)a)*db) / ((ries_dif)(b*b + a*a));
+      long double scale = fmaxl(FABS(a), FABS(b));
+      if (!isfinite(scale) || scale == 0 || (a == 0 && b < 0 && da != 0)) {
+        /* The principal angle has no derivative at the origin or across its cut. */
+        return ERR_EXEC_ILLEGAL_DERIV;
+      }
+      /* A power-of-two rescaling preserves cancellation in b*da - a*db. */
+      int exponent;
+      frexpl(scale, &exponent);
+      long double y = scalbnl(a, -exponent), x = scalbnl(b, -exponent);
+      long double cross = x * da - y * db;
+      drv = (ries_dif) scalbnl(cross / (x*x + y*y), -exponent);
+      if (!isfinite(drv)) { return ERR_EXEC_ILLEGAL_DERIV; }
+      if (cross != 0 && drv == 0) { return ERR_EXEC_ZERO_DERIV; }
     }
     trv = TYPE_NONE; /* tgs-manip */
     ms_push(ms, rv, drv, trv); *undo_count = 3;
@@ -10660,6 +10667,7 @@ char * pa_defaults_path(void)
       if (f = fopen(pdp+2,"r"), f) {
         fclose(f); return pdp;
       }
+      free(pdp);
     }
   }
   return 0;
@@ -11452,13 +11460,15 @@ void parse_args(size_t nargs, char *argv[])
       if (*pa_this_arg == 0) {
         out_expr_format = OF_FORTH; /* default */
       } else {
-        nv = sscanf(pa_this_arg, "%d", &out_expr_format);
-        if (nv == 0) {
-          printf("%s: -F parameter requires a number, e.g. '-F0'\n"
-              "\n", g_argv0);
+        char *end;
+        long format = strtol(pa_this_arg, &end, 10);
+        if (end == pa_this_arg || format < OF_POSTFIX || format > OF_FORTH ||
+            end[strspn(end, " \t\r\n\v\f")] != '\0') {
+          printf("%s: -F requires an output format from 0 to 3.\n\n", g_argv0);
           brief_help();
           print_end(-1);
         }
+        out_expr_format = (int)format;
       }
 
     } else if ((strncmp(pa_this_arg, "-i", 2) == 0)
