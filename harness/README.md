@@ -79,3 +79,13 @@ git show d30dc06:ries.c | cc -O2 -DRIES_WANT_LDBL -x c - -o "$bench_dir/ries-c" 
 RIES_BIN="$bench_dir/ries-c" taskset -c 8 make -s bench REPEATS=1
 RIES_BIN="$PWD/ries" taskset -c 8 make -s bench REPEATS=1
 ```
+
+## Decimal-target parser
+
+The parser delegates native rounding to a small C adapter. A narrow build can therefore disable `--match-all-digits` when adjacent decimal inputs round together, while an extended-precision build can distinguish the same inputs.
+
+| Component | Before lines / bytes | After lines / bytes |
+| --- | ---: | ---: |
+| Decimal grammar, native conversion, and verifier initialization | 178 / 5,806 | 110 / 3,644 |
+
+The comparison starts at `77357d2` and counts the complete `parse_target` or `read_native_target` definition, production lines in the Rust decimal module, and `Verifier::new` in both revisions. A differential check compared 18 targets with and without `--mad` under both C precision modes. All 72 searches produced the same output and process status after excluding elapsed time.

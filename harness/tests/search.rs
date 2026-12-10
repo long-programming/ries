@@ -176,3 +176,81 @@ fn positive_minimum_excludes_exact_matches() {
     let records = candidates(search_text(&out).unwrap(), "1").unwrap();
     assert!(records.iter().all(|m| m.error >= 0.005 && m.error <= 0.01));
 }
+
+#[test]
+fn decimal_aliases_and_trailing_zeros_set_the_match_window() {
+    for bin in [binary(), double_binary()] {
+        for (target, midpoint) in [(" +1,2 E-1 ", "8r"), ("-,12", "8rn"), (",12", "8r")] {
+            let out = run(&bin, &["--mad", "-s", "-F0", "-l-2", target]);
+            let text = search_text(&out).unwrap();
+            assert!(
+                text.lines().any(
+                    |row| row.trim_start().starts_with(&format!("x = {midpoint} "))
+                        && row.contains("('exact' match)")
+                ),
+                "{text}"
+            );
+        }
+        let out = run(&bin, &["--mad", "-s", "-F0", "-l-2", "0.120"]);
+        assert!(!search_text(&out).unwrap().contains("x = 8r "));
+    }
+}
+
+#[test]
+fn last_digit_beyond_double_precision_uses_native_resolution() {
+    let target = "1.00000000000000001";
+    let double = run(&double_binary(), &["--mad", "-l-4", target]);
+    assert!(search_text(&double)
+        .unwrap()
+        .contains("Ignoring --match-all-digits"));
+    let bin = binary();
+    let version = run(&bin, &["--version"]);
+    let version = String::from_utf8(version.stdout).unwrap();
+    let usable_digits: usize = version
+        .lines()
+        .find_map(|s| s.strip_suffix(" usable)"))
+        .unwrap()
+        .split_whitespace()
+        .last()
+        .unwrap()
+        .parse()
+        .unwrap();
+    if usable_digits >= 18 {
+        let out = run(&bin, &["--mad", "-l-4", target]);
+        let text = search_text(&out).unwrap();
+        assert!(text.contains(target), "{text}");
+        assert!(!text.contains("Ignoring --match-all-digits"), "{text}");
+    }
+}
+
+#[test]
+fn every_target_is_validated_before_later_arguments_can_replace_it() {
+    for target in ["12x", "1e", "1e5000", "1e-5000", "2.3.4"] {
+        let out = run(&binary(), &[target, "3.688", "-n1"]);
+        assert!(out.status.code().is_some_and(|s| s != 0));
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("Invalid decimal target"),
+            "{target}"
+        );
+    }
+}
+
+#[test]
+fn a_profile_target_can_be_replaced_by_a_later_argument() {
+    let profile = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/decimal-target.ries"
+    );
+    for (args, midpoint) in [
+        (vec!["--include", profile], "8r"),
+        (vec!["--include", profile, "-.12"], "8rn"),
+    ] {
+        let out = run(&binary(), &args);
+        let text = search_text(&out).unwrap();
+        assert!(
+            text.lines()
+                .any(|s| s.contains(&format!("x = {midpoint} ")) && s.contains("('exact' match)")),
+            "{text}"
+        );
+    }
+}

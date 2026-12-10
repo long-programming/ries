@@ -1,5 +1,7 @@
 //! High-precision verification at the C search engine's promotion boundary.
+mod decimal;
 mod eval;
+use decimal::Decimal;
 pub use eval::eval;
 use rug::Float;
 use std::{
@@ -16,7 +18,8 @@ pub struct Verifier {
 
 impl Verifier {
     fn new(text: &str, match_digits: bool, scale: Option<&str>) -> Option<Self> {
-        let text = text.replace(' ', "").replace(',', ".");
+        let input = Decimal::parse(text)?;
+        let text = &input.text;
         // Keep guard bits even for targets containing more than 77 decimal digits.
         let bits = u32::try_from(text.len().max(scale.map_or(0, str::len)))
             .ok()?
@@ -27,18 +30,11 @@ impl Verifier {
             let f = Float::with_val(bits, Float::parse(s).ok()?);
             f.is_finite().then_some(f)
         };
-        let mut target = parse(&text)?;
+        let mut target = parse(text)?;
         let match_radius = if match_digits {
             // --match-all-digits treats the input as a truncated decimal.
             // Construct the center shift in decimal before rounding to MPFR.
-            let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((&text, "0"));
-            let places =
-                i64::try_from(mantissa.split_once('.').map_or(0, |(_, frac)| frac.len())).ok()?;
-            let shift_exp = exponent
-                .parse::<i64>()
-                .ok()?
-                .checked_sub(places)?
-                .checked_sub(1)?;
+            let shift_exp = input.unit_exponent.checked_sub(1)?;
             let half_ulp = parse(&format!("5e{shift_exp}"))?;
             if target < 0 {
                 target -= &half_ulp;
