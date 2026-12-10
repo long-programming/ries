@@ -4554,7 +4554,6 @@ void delimit_args(const char *rawbuf, size_t * nargs, char * * * argv)
 #define ERR_EXEC_ILLEGAL_DERIV -22
 #define ERR_EXEC_ZERO_DERIV -23
 /* Add any new ones here */
-#define EXIT_NO_ERROR -9998
 #define ERR_UNKNOWN -9999
 
 typedef struct err_str {
@@ -4588,7 +4587,6 @@ err_str error_strings[] = {
   {ERR_EXEC_ILLEGAL_DERIV, "Overflow or NaN in derivative"},
   {ERR_EXEC_ZERO_DERIV, "Underflow in derivative"},
   /* Add any new ones here */
-  {EXIT_NO_ERROR, "No error"},
   {ERR_UNKNOWN, "Unknown error"},
 };
 
@@ -4825,7 +4823,7 @@ void thrash_check(long alloced)
         if (bitcount(g_last_thrash) >= 3) {
           /* Okay, pull the plug. */
           printf("\nExiting now because memory has gotten very slow.\n");
-          print_end(EXIT_NO_ERROR);
+          print_end(EXIT_SUCCESS);
         }
       }
     }
@@ -4886,7 +4884,7 @@ void * my_alloc(size_t size)
     if (((time_flt)mem_used_KiB) * 1024.0 > g_max_memory) {
       printf("Stopping now because %g bytes of memory have been used.\n",
         ((time_flt)mem_used_KiB) * 1024.0);
-      print_end(EXIT_NO_ERROR);
+      print_end(EXIT_SUCCESS);
     }
 
     /* Immediately make our new block point to the previous block, if there
@@ -7644,9 +7642,7 @@ void print_end(int exit_code)
     printf("\n");
   }
 
-  if (exit_code) {
-    exit(exit_code);
-  }
+  exit(exit_code);
 } /* End of print.end */
 
 /* Cross-reference to the initialization functions:
@@ -7853,7 +7849,7 @@ void check_exit(int is_exact)
     return;
   }
 
-  print_end(EXIT_NO_ERROR);
+  print_end(EXIT_SUCCESS);
 }
 
 /* unique.eqn takes an equation (in the form of LHS and RHS) and searches the

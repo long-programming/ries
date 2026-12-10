@@ -13,7 +13,7 @@ make
 
 The example searches at level 1 and asks RIES to isolate `x` where possible. Among the candidates, look for `x = sqrt(pi/2)`. Each result reports how far its solution lies from the supplied decimal. An exact identity requires a separate mathematical argument.
 
-The C search requests `long double` precision where available. Before a match is reported, the Rust verifier checks the displayed equation against the supplied decimal with at least 256 bits of MPFR precision. A simpler form at the same verified distance can be shown separately. Only verified matches count toward a match limit. Run `./ries --version` to see the precision on your system. On Linux, this release can exit with status 242 when it stops after reaching its match threshold.
+The C search requests `long double` precision where available. Before a match is reported, the Rust verifier checks the displayed equation against the supplied decimal with at least 256 bits of MPFR precision. A simpler form at the same verified distance can be shown separately. Only verified matches count toward a match limit. Run `./ries --version` to see the precision on your system. A completed search returns status 0, including when it reaches a requested match limit.
 
 ## Test and benchmark
 

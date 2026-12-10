@@ -25,7 +25,7 @@ After the timed run, the harness parses every reported equation and evaluates bo
 
 ## Regression cases
 
-All five cases below failed on the original C build. The Gaussian ranking, double-precision rounding, and malformed-target checks now run in the default suite. The closer-neighbor and exit-status cases remain open. Run these two ignored checks explicitly with the following command after `make test`.
+All five cases below failed on the original C build. The Gaussian ranking, double-precision rounding, malformed-target, and exit-status checks run in the default suite. The closer-neighbor case remains open. Run the ignored check explicitly with the following command after `make test`.
 
 ```sh
 cargo test --locked --manifest-path harness/Cargo.toml --test search -- --ignored
@@ -43,9 +43,9 @@ cargo test --locked --manifest-path harness/Cargo.toml --test search -- --ignore
 
 ### Source size
 
-The comparison uses upstream `ries.c` at `a50fa1f`. Physical lines and file bytes include comments and blank lines. Solver totals cover the C file, the production Rust verifier, and its C header. The harness, test-only Rust modules, build files, generated files, and third-party dependencies are outside this source count.
+This snapshot compares the candidate-verification change with upstream `ries.c` at `a50fa1f`. Physical lines and file bytes include comments and blank lines. Solver totals cover the C file, the production Rust verifier, and its C header. The harness, test-only Rust modules, build files, generated files, and third-party dependencies are outside this source count.
 
-| Scope | Upstream lines | Current lines | Upstream bytes | Current bytes |
+| Scope | Upstream lines | Verification build lines | Upstream bytes | Verification build bytes |
 | --- | ---: | ---: | ---: | ---: |
 | Four existing C match and exit functions | 594 | 576 | 19,254 | 18,934 |
 | Entire C file, including the new verification calls | 12,589 | 12,600 | 462,229 | 462,897 |
