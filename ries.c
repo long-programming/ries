@@ -5489,13 +5489,19 @@ s16 exec(metastack *ms, symbol op, s16 *undo_count, s16 do_dx)
     if (a > k_eXlim) {
       return ERR_EXEC_OVERFLOW;
     }
-    if (a < k_sig_loss) {
+    if (FABS(a) < k_sig_loss) {
       /* Loss-of-significance error, e.g. "e^0.0001" */
       return ERR_EXEC_SIG_LOSS;
     }
     rv = EXP(a);
+    if (rv == k_0) {
+      return ERR_EXEC_SIG_LOSS; /* A finite real exponential cannot be zero. */
+    }
     if (do_dx) {
       drv = (ries_dif) (rv * da);
+      if (da != k_0 && drv == k_0) {
+        return ERR_EXEC_ZERO_DERIV;
+      }
     }
     trv = TGMIN(tga, TYPE_TCEL); /* tgs-manip */
     ms_push(ms, rv, drv, trv); *undo_count = 2;
