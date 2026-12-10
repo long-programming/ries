@@ -1,0 +1,20 @@
+#ifndef RIES_VERIFY_H
+#define RIES_VERIFY_H
+
+/* The verifier owns the parsed decimal and trigonometric scale.
+   A null scale selects sinpi/cospi/tanpi. The offset is relative to the
+   search center, including the signed half-unit shift for --match-all-digits. */
+struct ries_verifier;
+struct ries_verifier *ries_verifier_new(const char *target, int match_digits,
+                                        const char *trig_scale);
+void ries_verifier_free(struct ries_verifier *verifier);
+struct ries_match_limits {
+  double minimum, maximum;
+  int complexity, refine;
+};
+enum { RIES_REJECT = 0, RIES_RECORD = 1, RIES_SIMPLER = 2 };
+int ries_verify_candidate(struct ries_verifier *verifier,
+                          const unsigned char *lhs, const unsigned char *rhs,
+                          const struct ries_match_limits *limits, double *offset);
+
+#endif

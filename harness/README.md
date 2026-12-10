@@ -21,20 +21,61 @@ The [nine individual trials](baselines/2026-12-10-linux-x86_64.csv) were recorde
 
 Each trial starts a fresh process. Wall time includes starting GNU time and RIES and collecting the output. That overhead matters for the short neighbors case. Peak RSS measures the RIES child. Trials run sequentially in table order, with no discarded warm-up. Compare timing and memory across builds on the same machine.
 
-After the timed run, the harness parses every reported equation and evaluates both sides using 256-bit MPFR arithmetic. It starts at the original decimal target plus the reported offset and refines a nearby real root using Newton's method with a numerical derivative. It checks both convergence and the residual, then selects the smallest verified absolute root error among the reported equations. This is a numerical check of a local root. Unsupported symbols or failed verification abort the trial. The CSV includes the winning equation in RIES postfix notation and the child's exit status.
+After the timed run, the harness parses every reported equation and evaluates both sides using 256-bit MPFR arithmetic. It starts at the original decimal target plus the reported offset and refines a nearby real root using Newton's method with a numerical derivative. It checks both convergence and the residual, then selects the smallest verified absolute root error among the reported equations. This is a numerical check of a local root. Unsupported symbols or failed verification abort the trial. The CSV includes the winning equation in RIES postfix notation, the child's exit status, and the number of Rust verification calls when the binary reports it. The harness and production verifier share postfix operator evaluation. The harness uses an independent Newton iteration and the Gaussian fixture also checks the analytic root.
 
-## Known issues
+## Regression cases
 
-Five tests express the desired behavior and carry Rust's `#[ignore]` attribute. All five failed on the reference build for the reasons below. To run them after building both binaries with `make test`, use the following command. Insert the test name immediately after `--test search` to run only that case. Remove the ignore marker when the corresponding behavior is fixed.
+All five cases below failed on the original C build. The Gaussian ranking, double-precision rounding, and malformed-target checks now run in the default suite. The closer-neighbor and exit-status cases remain open. Run these two ignored checks explicitly with the following command after `make test`.
 
 ```sh
 cargo test --locked --manifest-path harness/Cargo.toml --test search -- --ignored
 ```
 
-| Test | Observed behavior |
+| Test | Original C baseline |
 | --- | --- |
 | `gaussian_refinements_improve_verified_accuracy` | RIES reports `sqrt(pi/2)` at offset +1.19262e−18, then the equivalent `(pi-(1+pi))^2/sqrt(2/pi)` at +5.42101e−19. Both have the verified error in the table. |
 | `shallow_search_recovers_the_closer_root` | The best reported equation is `tan(pi/x) = ln(pi)`. The same search generates both sides of `tan(pi/x) = pi-2`, whose nearby root is only 0.00183729435364 from the target. Inspect the tree with `./ries -p -F0 3.688 -l-3 -Dy0` and look for `xrT` and `p2-`. The test accepts any result at least as close as this witness. |
 | `malformed_decimal_is_rejected_before_search` | `./ries -p 12x -n1` searches for 120. |
 | `requested_match_limit_exits_successfully` | `./ries -p 3.688 -n1` finds the requested match and exits with status 242 on Linux. The harness accepts 242 for searches carrying the successful early-stop message and records the actual status. |
 | `double_build_does_not_report_a_false_exact_match` | The double build reports 15 usable digits and labels `sqrt(pi/2)` an exact match to the Gaussian target. Its verified error is 1.20788264241e−18. |
+
+## Candidate verification
+
+### Source size
+
+The comparison uses upstream `ries.c` at `a50fa1f`. Physical lines and file bytes include comments and blank lines. Solver totals cover the C file, the production Rust verifier, and its C header. The harness, test-only Rust modules, build files, generated files, and third-party dependencies are outside this source count.
+
+| Scope | Upstream lines | Current lines | Upstream bytes | Current bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Four existing C match and exit functions | 594 | 576 | 19,254 | 18,934 |
+| Entire C file, including the new verification calls | 12,589 | 12,600 | 462,229 | 462,897 |
+| Rust verifier and C header | 0 | 344 | 0 | 11,669 |
+| **Total solver source** | **12,589** | **12,944** | **462,229** | **474,566** |
+
+The first row measures the definitions of `check_match`, `check_exact_match`, `report_match`, and `check_exit`. It is a subset of the C file. The new feature adds 236 production lines in `verify/src/lib.rs`, 88 in `verify/src/eval.rs`, and 20 in `verify/verify.h`. The postfix evaluator moved from the harness into the shared production library and is counted once.
+
+Test-only Rust source grew from 158 to 265 lines (5,129 to 8,550 bytes) relative to the merged harness. This includes integration tests and the trailing `#[cfg(test)]` modules.
+
+### Paired benchmarks
+
+Five trials per build and workload ran on the same Ryzen 9 5950X workstation, pinned to logical CPU 8. Each trial ran the three fixed workloads for each binary. The C baseline went first on odd trials and the verified build went first on even trials. Both used GCC 15.2.0 with `-O2 -DRIES_WANT_LDBL`; Rust 1.100.1 built the verifier in release mode. Wall times and peak RSS below are medians. CPU seconds in the raw CSV are user plus system time rounded to centiseconds. [All 30 measurements](baselines/2026-12-10-verification.csv)
+
+| Case | C wall time | Verified wall time | C / verified peak RSS (KiB) | Verification calls per search | C / verified ranked matches |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gaussian | 47.584 ms | 93.758 ms | 6,848 / 9,148 | 1,295 | 4 / 3 |
+| Neighbors | 1.748 ms | 1.943 ms | 2,740 / 3,988 | 4 | 4 / 4 |
+| Deep | 6.669 s | 6.595 s | 210,664 / 211,884 | 29 | 23 / 23 |
+
+On the Gaussian input, the C baseline stops on a roundoff-only improvement after 99,379 generated expressions. With verified promotion the search uses its full level-1 budget of 130,766 expressions. Both return `sqrt(pi/2)` with verified absolute error 1.20788264241e−18. The verified build prints its correct offset once in the default infix output.
+
+On the deep workload, both builds generated 8,323,873 expressions and found the same best root error of 7.71144621458e−12. Their measured wall-time ranges overlap (C 6.553–6.933 s, verified 6.528–6.767 s). The neighbors workload still has the known missed pair. The best error on each of the three workloads was also checked against its closed form at 90 decimal digits.
+
+To reproduce individual runs, build both executables and use the same allowed CPU for both commands. Repeat five times and alternate execution order to reproduce the paired protocol.
+
+```sh
+make
+bench_dir=$(mktemp -d)
+git show d30dc06:ries.c | cc -O2 -DRIES_WANT_LDBL -x c - -o "$bench_dir/ries-c" -lm
+RIES_BIN="$bench_dir/ries-c" taskset -c 8 make -s bench REPEATS=1
+RIES_BIN="$PWD/ries" taskset -c 8 make -s bench REPEATS=1
+```

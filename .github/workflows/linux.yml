@@ -18,5 +18,5 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.cache/gmp-mpfr-sys
-          key: gmp-mpfr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('harness/Cargo.lock') }}
+          key: gmp-mpfr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
       - run: make test
