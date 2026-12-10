@@ -25,11 +25,7 @@ After the timed run, the harness parses every reported equation and evaluates bo
 
 ## Regression cases
 
-All five cases below failed on the original C build. The Gaussian ranking, double-precision rounding, malformed-target, and exit-status checks run in the default suite. The closer-neighbor case remains open. Run the ignored check explicitly with the following command after `make test`.
-
-```sh
-cargo test --locked --manifest-path harness/Cargo.toml --test search -- --ignored
-```
+All five cases below failed on the original C build and now run in the default suite.
 
 | Test | Original C baseline |
 | --- | --- |
@@ -38,6 +34,14 @@ cargo test --locked --manifest-path harness/Cargo.toml --test search -- --ignore
 | `malformed_decimal_is_rejected_before_search` | `./ries -p 12x -n1` searches for 120. |
 | `requested_match_limit_exits_successfully` | `./ries -p 3.688 -n1` finds the requested match and exits with status 242 on Linux. The harness accepts 242 for searches carrying the successful early-stop message and records the actual status. |
 | `double_build_does_not_report_a_false_exact_match` | The double build reports 15 usable digits and labels `sqrt(pi/2)` an exact match to the Gaussian target. Its verified error is 1.20788264241e−18. |
+
+## Expression index
+
+The Rust B+ tree retains the first expression at each native value. It compares binary64 projections first and calls C to resolve ties at the configured precision. After an insertion, RIES examines the two nearest retained values on each side, including across leaf boundaries. Only opposite-side equations go through the matcher. This reaches the three shallow regression witnesses while keeping the neighborhood bounded as the database grows.
+
+The summary and benchmark CSV report actual pair comparisons, including opposite-side exact-value collisions. The product of retained LHS and RHS counts is labeled `Possible retained pairs`. The ordered `-Dy0` dump prints the retained expressions and tree depth in pages.
+
+The `--max-memory` budget covers the expression arena, index handle, requested page and directory capacities, and optional match-history buffers. RIES checks each reservation before growing and reports the bytes already reserved when it stops. The process RSS also includes allocator overhead, executable pages, stack, and verifier storage. The automatic thrashing monitor remains available with `-DM` and `--min-memory`.
 
 ## Candidate verification
 
@@ -68,7 +72,7 @@ Five trials per build and workload ran on the same Ryzen 9 5950X workstation, pi
 
 On the Gaussian input, the C baseline stops on a roundoff-only improvement after 99,379 generated expressions. With verified promotion the search uses its full level-1 budget of 130,766 expressions. Both return `sqrt(pi/2)` with verified absolute error 1.20788264241e−18. The verified build prints its correct offset once in the default infix output.
 
-On the deep workload, both builds generated 8,323,873 expressions and found the same best root error of 7.71144621458e−12. Their measured wall-time ranges overlap (C 6.553–6.933 s, verified 6.528–6.767 s). The neighbors workload still has the known missed pair. The best error on each of the three workloads was also checked against its closed form at 90 decimal digits.
+On the deep workload, both builds generated 8,323,873 expressions and found the same best root error of 7.71144621458e−12. Their measured wall-time ranges overlap (C 6.553–6.933 s, verified 6.528–6.767 s). The pre-index binaries both missed the closer pair on the neighbors workload. The best error on each of the three workloads was also checked against its closed form at 90 decimal digits.
 
 To reproduce individual runs, build both executables and use the same allowed CPU for both commands. Repeat five times and alternate execution order to reproduce the paired protocol.
 

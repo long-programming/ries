@@ -1,6 +1,7 @@
 //! High-precision verification at the C search engine's promotion boundary.
 mod decimal;
 mod eval;
+mod index;
 use decimal::Decimal;
 pub use eval::eval;
 use rug::Float;

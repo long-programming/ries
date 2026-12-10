@@ -98,7 +98,6 @@ fn gaussian_refinements_improve_verified_accuracy() {
 }
 
 #[test]
-#[ignore = "C baseline skips an available opposite-side pair at level -3"]
 fn shallow_search_recovers_the_closer_root() {
     let pi = Float::with_val(256, Constant::Pi);
     // tan(pi/x) = pi-2, x+7 = -1/5, and x-9 = sqrt(5), respectively.
@@ -120,6 +119,24 @@ fn shallow_search_recovers_the_closer_root() {
             found.iter().any(|m| m.error <= bound),
             "missed witness for {target}"
         );
+    }
+}
+
+#[test]
+fn search_respects_small_reservation_limits() {
+    for limit in [0, 40000, 100000, 250000] {
+        let out = run(
+            &binary(),
+            &["-F0", "3.688", "-l2", "--max-memory", &limit.to_string()],
+        );
+        let text = search_text(&out).unwrap();
+        let reserved = text
+            .lines()
+            .find_map(|s| s.strip_suffix(" bytes reserved.)"))
+            .and_then(|s| s.split_whitespace().last())
+            .and_then(|s| s.parse::<usize>().ok())
+            .expect("expected a memory limit stop");
+        assert!(reserved <= limit, "{reserved} > {limit}");
     }
 }
 
