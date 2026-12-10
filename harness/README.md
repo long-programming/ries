@@ -43,6 +43,31 @@ The summary and benchmark CSV report actual pair comparisons, including opposite
 
 The `--max-memory` budget covers the expression arena, index handle, requested page and directory capacities, and optional match-history buffers. RIES checks each reservation before growing and reports the bytes already reserved when it stops. The process RSS also includes allocator overhead, executable pages, stack, and verifier storage. The automatic thrashing monitor remains available with `-DM` and `--min-memory`.
 
+### Index benchmarks
+
+Six trials per build and workload ran on the Ryzen 9 5950X, pinned to logical CPU 8. Each block used a different one of the six possible build orders. The C executable came from `d30dc06`, the verified pre-index solver from `95c4740`, and the indexed solver from `6035e41`. Both modern builds include the negative-exponent and scaled-atan2 fixes. Compiler options and workloads follow the C baseline above. Wall times and peak RSS are medians. [All 54 trials](baselines/2026-12-10-index.csv)
+
+| Search | Original C | Before index | Rust index | Peak RSS, C / before / index (KiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Gaussian | 47.509 ms | 83.970 ms | 88.007 ms | 6,862 / 9,136 / 8,626 |
+| Neighbors | 1.624 ms | 1.885 ms | 1.854 ms | 2,774 / 4,054 / 4,058 |
+| Deep | 6.623 s | 6.824 s | 5.530 s | 210,636 / 214,034 / 197,632 |
+
+The indexed deep search took 19.0% less wall time and 7.7% less peak memory than the verified pre-index build. Both generated 8,425,880 expressions and reached a verified root error of 7.71144621458e−12. On the shallow neighbors case the best error fell from 0.00404714379026 to 0.00183729435364. On Gaussian, checking the wider neighborhood increased verification calls from 1,306 to 1,789, and median time increased by 4.8%. Both verified builds found the same best Gaussian root. The original C build stopped early on that input.
+
+The indexed searches checked 122,342, 502, and 5,066,266 opposite-side pairs on Gaussian, neighbors, and deep. Separate counter-only builds measured 48,128 / 258 / 2,440,016 for original C and 60,123 / 258 / 2,458,710 before the index. The historical counter runs were outside the timings. Blank CSV counters identify executables without that instrumentation.
+
+### Index source size
+
+| Production scope | Before lines / bytes | After lines / bytes |
+| --- | ---: | ---: |
+| Expression index, arena, and match-history allocation | 440 / 12,933 | 534 / 16,405 |
+| Entire solver | 12,856 / 471,706 | 12,944 / 475,061 |
+
+The first row includes native expression storage, index traversal and insertion, allocation and cleanup, index-related declarations and calls, the Rust index module, and its C header. It charges the wider neighborhood, memory cap and comparison counter to the replacement. The source ranges below use the same index before the independent CLI and atan2 fixes, which changed no lines in this component. The component grew 21% in lines and 27% in bytes with those features included. The complete solver grew 0.7% by either measure in this change. The original C solver contained 12,589 lines and 462,229 bytes. These totals use the production-source convention in the candidate-verification section.
+
+For the component count, the C ranges at `196fff5` were 2961–2976, 3217–3222, 3591–3593, 3650–3654, 3656, 4841–4931, 8391–8558, 8619–8723, 10233, 10335, and 10698–10740. At `a508025` they were 2655–2658, 2965–2970, 3211–3220, 3645, 4830–4867, 8324–8396, 8457–8505, and 12000, plus `verify/index.h`, the production part of `verify/src/index.rs`, and its module declaration.
+
 ## Candidate verification
 
 ### Source size
