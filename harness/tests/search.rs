@@ -124,6 +124,11 @@ fn shallow_search_recovers_the_closer_root() {
 
 #[test]
 fn search_respects_small_reservation_limits() {
+    let eval = run(
+        &binary(),
+        &["--max-memory", "0", "1.25", "--eval-expression", "2r"],
+    );
+    assert!(search_text(&eval).unwrap().contains("[2r] = 0.5"));
     for limit in [0, 40000, 100000, 250000] {
         let out = run(
             &binary(),

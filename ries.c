@@ -8329,10 +8329,50 @@ static int compare_values(expr *a, expr *b)
 static void free_index(void)
 {
   ries_index_free(value_index);
+  free(g_nr_deltas);
+  free(g_matches);
   while (expr_blocks) {
     struct expr_block *prev = expr_blocks->previous;
     free(expr_blocks);
     expr_blocks = prev;
+  }
+}
+
+static void init_search_storage(void)
+{
+  if (g_max_memory < (time_flt)SIZE_MAX) { search_limit = (size_t)g_max_memory; }
+  value_index = ries_index_new(compare_values, search_limit, &index_reserved);
+  if (!value_index) { memory_limit_reached(); }
+  record_reservation(index_reserved);
+  atexit(free_index);
+
+  if (!g_refinement) {
+    /* Keep one delta and the formatted equations for each reported match. */
+    size_t forms = 1 + !!g_solve_for_x;
+    size_t bytes_per_match, count;
+    if (out_expr_format == OF_CONDENSED || out_expr_format == OF_NORMAL) { forms += 4; }
+    bytes_per_match = forms * (MAX_ELEN + 1) * sizeof(symbol);
+    if (ceil(g_max_matches) >= (stats_count)(LONG_MAX / bytes_per_match) ||
+        ceil(g_max_matches) >= (stats_count)(SIZE_MAX / sizeof(ries_val))) {
+      fprintf(stderr, "%s: match limit exceeds addressable storage.\n", g_argv0);
+      exit(-1);
+    }
+    count = (size_t)ceil(g_max_matches);
+    g_nr_deltas = (ries_val *) search_alloc(count * sizeof(ries_val));
+    if (!g_nr_deltas) {
+      fprintf(stderr, "%s: Could not allocate match deltas.\n", g_argv0);
+      exit(-1);
+    }
+    g_mtch_alloc = count * bytes_per_match / sizeof(symbol);
+    g_matches = (symbol *) search_alloc(g_mtch_alloc * sizeof(symbol));
+    if (g_matches == 0) {
+      fprintf(stderr, "%s: Could not allocate %ld bytes for %ld matches.\n"
+               "\n\n", g_argv0, (long)(g_mtch_alloc * sizeof(symbol)),
+               (long)g_max_matches);
+      exit(-1);
+    }
+    g_matches[0] = 0;
+    symstrncat(g_matches, ((symbol *) " "), 2);
   }
 }
 
@@ -9973,7 +10013,6 @@ void init1(void)
 
   inittime();
 
-
   g_enable_output = 1;
 
   for(i=0; i<MAX_FIND_EXPR; i++) {
@@ -10074,12 +10113,6 @@ void init2(void)
   init_numerics();
 
   max_flen = 0;
-  if (g_max_memory < (time_flt)SIZE_MAX) { search_limit = (size_t)g_max_memory; }
-  value_index = ries_index_new(compare_values, search_limit, &index_reserved);
-  if (!value_index) { memory_limit_reached(); }
-  record_reservation(index_reserved);
-  atexit(free_index);
-
   /* Prohibit -Nx (act as if -Sx was given unless they specified -Ox) */
   if (sym_attrs['x'].sa_alwd == 1) {
     x_lhs_only = B_TRUE;
@@ -10440,36 +10473,6 @@ void init2(void)
   /* calculate "overflow" (really roundoff error) limits */
   p_ovr = fabs((ries_dif)g_target) / k_prune_deriv;
   n_ovr = - p_ovr;
-
-  g_matches = 0;
-  if(!(g_refinement)) {
-    /* Keep one delta and the formatted equations for each reported match. */
-    size_t forms = 1 + !!g_solve_for_x;
-    size_t bytes_per_match, count;
-    if (out_expr_format == OF_CONDENSED || out_expr_format == OF_NORMAL) { forms += 4; }
-    bytes_per_match = forms * (MAX_ELEN + 1) * sizeof(symbol);
-    if (ceil(g_max_matches) >= (stats_count)(LONG_MAX / bytes_per_match) ||
-        ceil(g_max_matches) >= (stats_count)(SIZE_MAX / sizeof(ries_val))) {
-      fprintf(stderr, "%s: match limit exceeds addressable storage.\n", g_argv0);
-      exit(-1);
-    }
-    count = (size_t)ceil(g_max_matches);
-    g_nr_deltas = (ries_val *) search_alloc(count * sizeof(ries_val));
-    if (!g_nr_deltas) {
-      fprintf(stderr, "%s: Could not allocate match deltas.\n", g_argv0);
-      exit(-1);
-    }
-    g_mtch_alloc = count * bytes_per_match / sizeof(symbol);
-    g_matches = (symbol *) search_alloc(g_mtch_alloc * sizeof(symbol));
-    if (g_matches == 0) {
-      fprintf(stderr, "%s: Could not allocate %ld bytes for %ld matches.\n"
-               "\n\n", g_argv0, (long)(g_mtch_alloc * sizeof(symbol)),
-               (long)g_max_matches);
-      exit(-1);
-    }
-    g_matches[0] = 0;
-    symstrncat(g_matches, ((symbol *) " "), 2);
-  }
 
   if (g_target == 0) {
     fprintf(stderr, "%s: Target number cannot be zero.\n", g_argv0);
@@ -11994,6 +11997,7 @@ int main(int nargs, char *argv[])
 #endif
 
   /* generate and print solutions */
+  init_search_storage();
   lmin = rmin = 1;
   lmax = rmax = PASS_GRAN;
   rhs_gen = lhs_gen = 0;
