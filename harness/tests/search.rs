@@ -62,6 +62,39 @@ fn gaussian_search_recovers_the_known_root() {
 }
 
 #[test]
+fn atan2_evaluates_scaled_arguments_and_axes() {
+    for bin in [binary(), double_binary()] {
+        // For any positive k, atan2(k*x,k) at x=1 has angle pi/4 and slope 1/2.
+        for (expr, value, slope) in [
+            ("x99^sssss*99^sssssA", std::f64::consts::FRAC_PI_4, "0.5"),
+            ("x99^sssssr*99^sssssrA", std::f64::consts::FRAC_PI_4, "0.5"),
+            ("x7*x94+*A", 7.0_f64.atan2(13.0), "0"),
+            ("x1-2A", 0.0, "0.5"),
+            ("2x1-A", std::f64::consts::FRAC_PI_2, "-0.5"),
+            ("11-11-A", 0.0, "0"),
+        ] {
+            let out = run(&bin, &["1", "--eval-expression", expr]);
+            let text = search_text(&out).unwrap();
+            let line = text.lines().find(|l| l.starts_with('[')).expect(text);
+            let reported = line.split_once(" = ").unwrap().1.split(';').next().unwrap();
+            assert!(
+                (reported.parse::<f64>().unwrap() - value).abs() < 1e-14,
+                "{line}"
+            );
+            assert!(line.contains(&format!("d/dx = {slope} ")), "{line}");
+        }
+        for (target, expr, error) in [
+            ("1", "x1-11-A", "Overflow or NaN in derivative"),
+            ("1", "x1-1nA", "Overflow or NaN in derivative"),
+            ("1e200", "x1A", "Underflow in derivative"),
+        ] {
+            let out = run(&bin, &[target, "--eval-expression", expr]);
+            assert!(search_text(&out).unwrap().contains(error), "{expr}");
+        }
+    }
+}
+
+#[test]
 fn shallow_search_reaches_the_reference_accuracy() {
     let text = search(&binary(), &NEIGHBORS);
     assert!(generated(&text).unwrap() > 0);
