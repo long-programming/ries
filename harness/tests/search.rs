@@ -90,7 +90,6 @@ fn malformed_decimal_is_rejected_before_search() {
 }
 
 #[test]
-#[ignore = "C baseline returns 242 after a successful early stop on Linux"]
 fn requested_match_limit_exits_successfully() {
     let out = run(&binary(), &["-F0", NEIGHBORS.target, "-n1"]);
     assert_eq!(
@@ -138,6 +137,7 @@ fn exact_only_mode_distinguishes_decimal_roundoff_from_an_integer_root() {
     let records = candidates(text, "1729").unwrap();
     assert!(records.last().unwrap().error.is_zero());
     assert!(text.contains("Stopping now because -ie"));
+    assert!(integer.status.success());
 }
 
 #[test]
