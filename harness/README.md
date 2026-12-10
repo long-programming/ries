@@ -49,12 +49,12 @@ The comparison uses upstream `ries.c` at `a50fa1f`. Physical lines and file byte
 | --- | ---: | ---: | ---: | ---: |
 | Four existing C match and exit functions | 594 | 576 | 19,254 | 18,934 |
 | Entire C file, including the new verification calls | 12,589 | 12,600 | 462,229 | 462,897 |
-| Rust verifier and C header | 0 | 344 | 0 | 11,669 |
-| **Total solver source** | **12,589** | **12,944** | **462,229** | **474,566** |
+| Rust verifier and C header | 0 | 344 | 0 | 11,647 |
+| **Total solver source** | **12,589** | **12,944** | **462,229** | **474,544** |
 
 The first row measures the definitions of `check_match`, `check_exact_match`, `report_match`, and `check_exit`. It is a subset of the C file. The new feature adds 236 production lines in `verify/src/lib.rs`, 88 in `verify/src/eval.rs`, and 20 in `verify/verify.h`. The postfix evaluator moved from the harness into the shared production library and is counted once.
 
-Test-only Rust source grew from 158 to 265 lines (5,129 to 8,550 bytes) relative to the merged harness. This includes integration tests and the trailing `#[cfg(test)]` modules.
+Test-only Rust source grew from 158 to 283 lines (5,129 to 8,990 bytes) relative to the merged harness. This includes integration tests and the trailing `#[cfg(test)]` modules.
 
 ### Paired benchmarks
 

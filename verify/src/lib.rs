@@ -126,7 +126,7 @@ impl Verifier {
             Some(radius) => score > *radius,
             None => score > limits.maximum,
         };
-        if outside_window || (!score.is_zero() && score < limits.minimum) {
+        if outside_window || score < limits.minimum {
             return None;
         }
         let mut decision = Decision::Record;

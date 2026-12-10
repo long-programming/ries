@@ -158,3 +158,21 @@ fn no_refinement_keeps_multiple_verified_matches_in_range() {
     assert_eq!(records.len(), 3);
     assert!(records.iter().all(|m| m.error <= 0.04));
 }
+
+#[test]
+fn positive_minimum_excludes_exact_matches() {
+    let out = run(
+        &binary(),
+        &[
+            "-F0",
+            "1",
+            "--min-match-distance",
+            "0.005",
+            "--max-match-distance",
+            "0.01",
+            "-l-3",
+        ],
+    );
+    let records = candidates(search_text(&out).unwrap(), "1").unwrap();
+    assert!(records.iter().all(|m| m.error >= 0.005 && m.error <= 0.01));
+}
