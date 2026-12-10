@@ -139,19 +139,22 @@ fn shallow_search_recovers_the_closer_root() {
         ("-7.1865", Float::with_val(256, -36) / 5u32),
         ("11.2431", Float::with_val(256, 5).sqrt() + 9u32),
     ] {
-        let text = search(
-            &binary(),
-            &Case {
-                target,
-                ..NEIGHBORS
-            },
-        );
-        let found = candidates(&text, target).unwrap();
         let bound = (root - oracle::decimal(target).unwrap()).abs() + 1e-60;
-        assert!(
-            found.iter().any(|m| m.error <= bound),
-            "missed witness for {target}"
-        );
+        for bin in [binary(), double_binary()] {
+            let text = search(
+                &bin,
+                &Case {
+                    target,
+                    ..NEIGHBORS
+                },
+            );
+            let found = candidates(&text, target).unwrap();
+            assert!(
+                found.iter().any(|m| m.error <= bound),
+                "{} missed witness for {target}",
+                bin.display()
+            );
+        }
     }
 }
 
