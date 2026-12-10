@@ -68,13 +68,21 @@ impl Verifier {
         let eval = |expr, x: &Float| eval(expr, x, self.trig_scale.as_ref()).ok();
         let target = &self.target;
         let mut x = target.clone() + seed;
-        if lhs == "x" && !rhs.contains('x') {
-            return Some(eval(rhs, &x)? - target);
+        let constant_rhs = if rhs.contains('x') {
+            None
+        } else {
+            Some(eval(rhs, &x)?)
+        };
+        if lhs == "x" {
+            if let Some(value) = constant_rhs {
+                return Some(value - target);
+            }
         }
+        let rhs_at = |x: &Float| constant_rhs.clone().or_else(|| eval(rhs, x));
 
         // Use a secant iteration from the native candidate's local branch.
         // Two distinct samples also reject locally constant identities.
-        let residual = |x: &Float| Some(eval(lhs, x)? - eval(rhs, x)?);
+        let residual = |x: &Float| Some(eval(lhs, x)? - rhs_at(x)?);
         let bits = target.prec();
         let scale = if x.is_zero() {
             Float::with_val(bits, 1)
@@ -95,7 +103,7 @@ impl Verifier {
             old_residual = value;
             value = residual(&x)?;
             if step.clone().abs() <= (scale.clone() >> (bits - 32)) {
-                let magnitude = eval(rhs, &x)?.abs().max(&Float::with_val(bits, 1));
+                let magnitude = rhs_at(&x)?.abs().max(&Float::with_val(bits, 1));
                 if value.clone().abs() > (magnitude >> (bits - 32)) {
                     return None;
                 }
@@ -263,6 +271,13 @@ mod tests {
             Some((Decision::Simpler, 0.5))
         );
         assert_eq!(v.consider("x", "1", 0.5, &limits(19)), None);
+    }
+
+    #[test]
+    fn refinement_reevaluates_a_variable_right_hand_side() {
+        let verifier = Verifier::new("1.01", false, None).unwrap();
+        let offset = verifier.offset("x", "xs", 0.).unwrap();
+        assert_eq!(offset.to_f64(), -0.01);
     }
 
     #[test]
