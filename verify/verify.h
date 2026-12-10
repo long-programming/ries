@@ -1,6 +1,10 @@
 #ifndef RIES_VERIFY_H
 #define RIES_VERIFY_H
 
+#include <stddef.h>
+
+int ries_parse_decimal(const char *input, int (*native)(char *, size_t));
+
 /* The verifier owns the parsed decimal and trigonometric scale.
    A null scale selects sinpi/cospi/tanpi. The offset is relative to the
    search center, including the signed half-unit shift for --match-all-digits. */

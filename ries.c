@@ -2646,6 +2646,7 @@ all three have to be within 10^-6 of each other.
   We include <math.h> etc. first, because msal_math64 still uses part of
   the std math library, and its version info uses printf
  */
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2914,9 +2915,11 @@ typedef unsigned char symbol;
 #ifdef RIES_VAL_LDBL
   typedef long double ries_val;
 # define RV_SS_FMT "%Lf"
+# define RV_STRTO strtold
 #else
   typedef double ries_val;
 # define RV_SS_FMT "%lf"
+# define RV_STRTO strtod
 #endif
 
 /* A "ries_dif" is the value of a derivative with respect to x (as calculated
@@ -3688,7 +3691,6 @@ void set_anagram(char * anagram);
 void init1(void);
 void init2(void);
 int unique_eqn(symbol * lhs, symbol * rhs, int addit);
-int parse_target(char *str);
 void set_debug_opts(char * str);
 void set_restrict_rat(void);
 void set_restrict_alg(int restrict_trig);
@@ -10739,146 +10741,21 @@ void init2(void)
 
 int g_got_target;
 
-/* Parse out a number from a string and set g_target and g_targ_tags based
-   on the result.
-
-This is a fancy version of sscanf. The additional functions it
-provides over sscanf are:
-     * Comma and period are both accepted as a decimal point
-     * Blank spaces are allowed between digits
-     * It computes the magnitude of the ULP (unit in the last place)
-       of the mantissa, which is needed for the --mad option
- */
-int parse_target(char *str)
+/* The Rust parser supplies a validated, NUL-terminated decimal and the
+   position of its last mantissa digit. Keep both conversions native so
+   --mad can detect a digit that rounds away in this build. */
+static int read_native_target(char *text, size_t last)
 {
-  int nv;
-  size_t slen;
-  char * s;
-  char * last_digit;
-  ries_val targ;
-
-  nv = 0; /* Default return value is "failure" */
-  g_mag_ulp = 0; /* By default, the ULP measurement is zero, which will
-                 /  prevent use of --mad                                */
-
-  /* Copy the string, leaving out any blank spaces and changing ',' to '.' */
-  slen = strlen(str);
-  s = (char *) malloc(slen+1);
-  {
-    unsigned int i, j;
-    for(i=0, j=0; i<slen; i++) {
-      if (str[i] == ' ') {
-        /* skip */
-      } else if (str[i] == ',') {
-        /* treat ',' as a decimal point */
-        s[j++] = '.';
-      } else {
-        s[j++] = str[i];
-      }
-      s[j] = 0;
-    }
-  }
-
-  /* Now we painstakingly match against legal numeric format, making note of
-     where the final mantissa digit lies. */
-  {
-    int i, going;
-    int num_dots, init_sig;
-    char section;
-    last_digit = 0;
-    section = 'b'; /* beginning */
-    num_dots = 0; init_sig = 1;
-    i = 0; going = 1;
-    while(s[i] && going) {
-      if (section == 'b') {
-        /* We're at the beginning */
-        if ((s[i] == '+') || (s[i] == '-')) {
-          section = 'm'; /* mantissa */
-        } else if (init_sig && (s[i] == '0')) {
-          section = 'm'; /* mantissa, initial zero */
-          last_digit = &(s[i]);
-        } else if ((s[i] >= '0') && (s[i] <= '9')) {
-          section = 'm'; /* mantissa */
-          last_digit = &(s[i]);
-          init_sig = 0;
-        } else if (s[i] == '.') {
-          section = 'm'; /* initial decimal point, mantissa */
-          num_dots++;
-        } else {
-          s[i] = '0';
-          going = 0;
-        }
-      } else if (section == 'm') {
-        /* Previous char was in the mantissa */
-        if ((s[i] == 'e') || (s[i] == 'E')) {
-          section = 'e'; /* exponent */
-        } else if (init_sig && (s[i] == '0')) {
-          /* still in manitssa, a(nother) leading zero */
-          last_digit = &(s[i]);
-        } else if ((s[i] >= '0') && (s[i] <= '9')) {
-          /* still in manitssa, another digit */
-          last_digit = &(s[i]);
-          init_sig = 0;
-        } else if ((num_dots == 0) && (s[i] == '.')) {
-          /* still in mantissa, decimal point */
-          num_dots++;
-        } else {
-          /* This would be an error */
-          s[i] = '0';
-          going = 0;
-        }
-      } else {
-        /* We're in the exponent now, so we can stop scanning */
-        going = 0;
-      }
-      i++;
-    }
-  }
-
-  if (last_digit) {
-    ries_val inc_ulp;  /* value altered by one Unit in the Last Place (ulp) */
-    /* We successfully located a last digit, so we can use the converted
-       string to get the target number. */
-    nv = sscanf(s, RV_SS_FMT, &targ);
-    if (nv) {
-      /* So far, so good. Now try altering the last digit. Whenever possible
-         we want to diminish this digit, to avoid bumping up the base-2
-         exponent. */
-      if (*last_digit == '0') {
-        *last_digit = '1';
-      } else {
-        *last_digit = (char)((*last_digit) - 1);
-      }
-      if (sscanf(s, RV_SS_FMT, &inc_ulp)) {
-        if (inc_ulp > targ) {
-          g_mag_ulp = (ries_dif) (inc_ulp - targ);
-        } else {
-          g_mag_ulp = (ries_dif) (targ - inc_ulp);
-        }
-        if (g_mag_ulp == 0) {
-          /* This happens when they give more decimal digits than RIES'
-             native float format can represent. This case should be used to
-             report that the --mad option is not realistic.
-               We could handle this as "--max-match.distance 0" meaning that
-             only an exact solution is accepted, but it's safer to assume we
-             don't know the exact value of the last digit(s) and therefore
-             cannot match them. */
-        }
-      } else {
-        printf("%s: could not parse target value (as altered for ULP check)\n",
-          g_argv0);
-        nv = 0;
-      }
-
-      g_target = targ;
-    }
-  }
-
-  free(s);
-
-  /* Tell the caller whether we got something */
-  return nv;
-} /* End of parse.target */
+  ries_val target, neighbor;
+  errno = 0;
+  target = RV_STRTO(text, NULL);
+  if (!isfinite(target) || (target == 0 && errno == ERANGE)) return 0;
+  text[last] += (text[last] == '0') ? 1 : -1;
+  neighbor = RV_STRTO(text, NULL);
+  g_mag_ulp = isfinite(neighbor) ? (ries_dif) FABS(neighbor - target) : 0;
+  g_target = target;
+  return 1;
+}
 
 void set_debug_opts(char * str)
 {
@@ -11935,21 +11812,12 @@ void parse_args(size_t nargs, char *argv[])
         g_relative_x = B_FALSE;
       }
 
-    /* test for number must be last, because it might have a leading '-' */
-    } else if (((pa_this_arg[0] >= '0') && (pa_this_arg[0] <= '9'))
-             || (pa_this_arg[0] == '-') || (pa_this_arg[0] == '.')) {
-      /* This would be the target number */
-      nv = parse_target(pa_this_arg);
-      if (nv == 1) {
-        g_got_target = 1;
-        g_target_text = pa_this_arg;
-      } else {
-        printf("%s: Unknown option '%s'\n\n", g_argv0, pa_this_arg);
-        brief_help();
-        print_end(-1);
-      }
+    /* The signed target is checked after named options. */
+    } else if (ries_parse_decimal(pa_this_arg, read_native_target)) {
+      g_got_target = 1;
+      g_target_text = pa_this_arg;
     } else {
-      printf("%s: Unknown option '%s'\n\n", g_argv0, pa_this_arg);
+      printf("%s: Invalid decimal target or unknown option '%s'\n\n", g_argv0, pa_this_arg);
       brief_help();
       print_end(-1);
     }
