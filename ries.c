@@ -2653,6 +2653,7 @@ all three have to be within 10^-6 of each other.
 #include <string.h>
 #include "verify/verify.h"
 #include "verify/index.h"
+#include "verify/select.h"
 #include <float.h>
 #include <stdint.h>
 #include <limits.h>
@@ -3196,7 +3197,6 @@ typedef struct sym_attr_block {
   s16    sa_known;
 } sym_attr_block;
 
-#define MAX_SYMBOL_WEIGHT 100.0
 #define MIN_SYMBOL_WEIGHT 0.0
 #define MAX_SYM_NAME_LEN 24
 
@@ -3316,6 +3316,7 @@ b001 g_explicit_multiply; /* Always show '*' symbol for multiplication */
 #define AM_a1_r 0x100000 /* r <expr> <seft_c_op> */
 
 #define MAX_SEFT_POP 20
+_Static_assert(MAX_SEFT_POP <= 32, "symbol selection uses a 32-bit mask");
 symbol g_asym[MAX_SEFT_POP];   /* the valid seft 'a' symbols */
 s16 n_asym;
 s16 g_a_minw;        /* minimum weight of seft 'a' symbols */
@@ -3331,6 +3332,18 @@ symbol g_csym[MAX_SEFT_POP];   /* the valid seft 'c' symbols */
 s16 n_csym;
 s16 g_c_minw;        /* minimum weight of seft 'c' symbols */
 s16 g_c_maxw;        /* maximum weight of seft 'c' symbols */
+
+/* Keep each mask in the same order as its configured symbol list. */
+static struct {
+  const symbol *list;
+  const s16 *count;
+  struct ries_symbol_filter filter;
+  uint32_t exhausted;
+} alphabet[] = {
+  { .list = g_asym, .count = &n_asym },
+  { .list = g_bsym, .count = &n_bsym },
+  { .list = g_csym, .count = &n_csym }
+};
 
 s16 s_minw;        /* minimum weight of any symbol */
 
@@ -8680,6 +8693,18 @@ void decanon(metastack * ms, s16 muc)
   }
 }
 
+/* Called only with a nonempty mask. */
+static unsigned first_symbol(uint32_t mask)
+{
+#if defined(__GNUC__) || defined(__clang__)
+  return (unsigned)__builtin_ctz(mask);
+#else
+  unsigned i = 0;
+  while (!(mask & 1)) { mask >>= 1; i++; }
+  return i;
+#endif
+}
+
 /* ge_2 is the core code for generating expressions from a form.
 
    base -----bpe-----
@@ -8693,6 +8718,7 @@ void decanon(metastack * ms, s16 muc)
    ab   20   2    2q
    ab   20   2    2l
 */
+
 stats_count ge_2(
          form *base,
          pe *bpe,
@@ -8703,13 +8729,12 @@ stats_count ge_2(
  )
 {
   symbol seft, sym;
-  symbol *syms;
+  const symbol *syms;
   s16    ns;
   s16    in_cpx;  /* Complexity of input partial expression */
   s16    rminw, rmaxw;
   s16    ip;
   stats_count n;
-  s16    recurse;
   attr_bits atts;
   s16    muc;     /* metastack undo count */
   ries_val curtop; ries_dif ctdx; ries_tgs cttg;
@@ -8989,23 +9014,9 @@ stats_count ge_2(
   seft = base->sym[ip];
   in_cpx = bpe->cplx;
 
-  /* set up our variables for generation.
-   Here we get a pointer to the list of symbols of the seft for this
-   position in the form.
-     %%% solve-for-x: If we're generating LHS's, this list will be either
-         the LHS symlist or the RHS list, depending on the value of cur_sp */
-  syms = 0; ns = 0;
-  switch(seft) {
-  case 'a':
-    syms = g_asym; ns = n_asym;
-    break;
-  case 'b':
-    syms = g_bsym; ns = n_bsym;
-    break;
-  case 'c':
-    syms = g_csym; ns = n_csym;
-    break;
-  }
+  const int kind = seft - 'a';
+  syms = alphabet[kind].list;
+  ns = *alphabet[kind].count;
 
   /* find out how much weight might be added to complete this expression.
   these stats were pre-computed at the start of the form (by ge.1) */
@@ -9018,239 +9029,123 @@ stats_count ge_2(
    the special patterns used for pruning.
    ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " */
 
-  /* calculate the attributes for the symbols we have so far */
-  if (ip > 0) {
-    if (debug_H & g_dbg_side) {
-      bpe->sym[ip] = 0;
-      printf("attributes for [%s)%c: ", bpe->sym, seft);
-    }
-  }
+  const symbol *prefix = bpe->sym;
+  const int triple = ip >= 3 && base->sym[ip-3] == 'a' &&
+                     base->sym[ip-2] == 'c' && base->sym[ip-1] == 'a';
+  const int pair = ip >= 2 && base->sym[ip-2] == 'a' && base->sym[ip-1] == 'a';
   atts = using_x ? 0 : AM_RHS;
-  /* no debug print for using_x because it's pretty obvious */
-
-  if (ip > 2) {
-    /* Three-symbol patterns */
-    if (   (base->sym[ip-1] == 'a')
-        && (base->sym[ip-2] == 'c')
-        && (base->sym[ip-3] == 'a') ) {
-      /* We have ...aca */
-      if (debug_H & g_dbg_side) {
-        printf(" (%c%c%c)", bpe->sym[ip-3], bpe->sym[ip-2], bpe->sym[ip-1]);
-      }
-      /* KxK rule is true if we do K * K with the same constant both times. */
-      if (bpe->sym[ip-1] == bpe->sym[ip-3]) {
-        if (bpe->sym[ip-2] == '*') {
-          atts |= AM_KxK;
-          if (debug_H & g_dbg_side) { printf(" K*K"); }
-        } else if (bpe->sym[ip-2] == '+') {
-          atts |= AM_KpK;
-          if (debug_H & g_dbg_side) { printf(" K+K"); }
-        }
-      }
-    }
+  if (triple && prefix[ip-3] == prefix[ip-1]) {
+    if (prefix[ip-2] == '*') atts |= AM_KxK;
+    if (prefix[ip-2] == '+') atts |= AM_KpK;
   }
-
-  if (ip > 1) {
-    /* two-symbol patterns */
-
-    if (seft == 'c') {
-      s16 a1i;
-
-      /* next symbol will be a binary operator; look at arg1 */
-      a1i = base->arg1[ip];
-      if (a1i >= 0) {
-        if (bpe->sym[a1i] == 'e') {
-          atts |= AM_a1_e;
-          if (debug_H & g_dbg_side) { printf(" e..<op>"); }
-        } else if (bpe->sym[a1i] == '1') {
-          atts |= AM_a1_1;
-          if (debug_H & g_dbg_side) { printf(" 1..<op>"); }
-        } else if (bpe->sym[a1i] == 'r') {
-          atts |= AM_a1_r;
-          if (debug_H & g_dbg_side) { printf(" r..<op>"); }
-        }
-      }
-    }
-
-    /* currently, all two-symbol patterns are for (aa) forms */
-    if ((base->sym[ip-1] == 'a')
-        && (base->sym[ip-2] == 'a')) {
-      if (debug_H & g_dbg_side) {
-        printf(" (%c%c)", bpe->sym[ip-2], bpe->sym[ip-1]);
-      }
-
-      /* KK rule is true if the same constant occurs twice in a row. */
-      if (bpe->sym[ip-1] == bpe->sym[ip-2]) {
-        atts |= AM_KK;
-        if (debug_H & g_dbg_side) { printf(" KK"); }
-      }
-
-      /* 55 rule is true if both constants are integers less than or equal
-       * to 5. */
-      if ((bpe->sym[ip-1] < '6')
-          && (bpe->sym[ip-2] < '6')) {
-        atts |= AM_55;
-        if (debug_H & g_dbg_side) { printf(" 55"); }
-      }
-
-      /* 1K rule is true if first constant is 1 */
-      if (bpe->sym[ip-2] == '1') {
-        atts |= AM_1K;
-        if (debug_H & g_dbg_side) { printf(" 1K"); }
-      }
-
-      /* jK rule: true if smaller constant is followed by larger constant.
-       * For these purposes, the noninteger constants are considered
-       * larger than all the integers. (This can be changed if necessary
-       * by adding an indirection array defining symbol sequence, or by
-       * using the symbol weights as a sequencing measure -- but for now,
-       * it works fine this way.) */
-      if (bpe->sym[ip-1] > bpe->sym[ip-2]) {
-        atts |= AM_jK;
-        if (debug_H & g_dbg_side) { printf(" jK"); }
-      }
-    }
+  if (ip >= 2 && seft == 'c' && base->arg1[ip] >= 0) {
+    symbol first = prefix[base->arg1[ip]];
+    if (first == 'e') atts |= AM_a1_e;
+    if (first == '1') atts |= AM_a1_1;
+    if (first == 'r') atts |= AM_a1_r;
   }
-
-  if (ip > 0) {
-    /* one-symbol patterns */
-
-#if 0
-    if (debug_H & g_dbg_side) {
-      printf(" (%c)", bpe->sym[ip-1]);
-    }
-    if (bpe->sym[ip-1] == '1') {
-      atts |= AM_1;
-      if (debug_H & g_dbg_side) { printf(" 1"); }
-    } else if (bpe->sym[ip-1] == '2') {
-      atts |= AM_2;
-      if (debug_H & g_dbg_side) { printf(" 2"); }
-    } else if (bpe->sym[ip-1] == 'n') {
-      atts |= AM_n;
-      if (debug_H & g_dbg_side) { printf(" n"); }
-    } else if (bpe->sym[ip-1] == 'r') {
-      atts |= AM_r;
-      if (debug_H & g_dbg_side) { printf(" r"); }
-    } else if (bpe->sym[ip-1] == 'l') {
-      atts |= AM_l;
-      if (debug_H & g_dbg_side) { printf(" l"); }
-    } else if (bpe->sym[ip-1] == 'E') {
-      atts |= AM_E;
-      if (debug_H & g_dbg_side) { printf(" E"); }
-    } else if (bpe->sym[ip-1] == 'p') {
-      atts |= AM_pi;
-      if (debug_H & g_dbg_side) { printf(" p"); }
-    } else if ((bpe->sym[ip-1] == 's')
-               || (bpe->sym[ip-1] == 'q')) {
-      atts |= AM_sq;
-      if (debug_H & g_dbg_side) { printf(" sq"); }
-    }
-    if (debug_H & g_dbg_side) { printf("\n"); }
-#else
-    atts |= sym_attrs[bpe->sym[ip-1]].amkey;
-    if (debug_H & g_dbg_side) {
-      printf(" (%c)", bpe->sym[ip-1]);
-      if (atts & AM_1) { printf(" 1"); }
-      if (atts & AM_2) { printf(" 2"); }
-      if (atts & AM_n) { printf(" n"); }
-      if (atts & AM_r) { printf(" r"); }
-      if (atts & AM_l) { printf(" l"); }
-      if (atts & AM_E) { printf(" E"); }
-      if (atts & AM_pi) { printf(" p"); }
-      if (atts & AM_sq) { printf(" sq"); }
-      if (atts & AM_plus) { printf(" +"); }
-      if (atts & AM_mul) { printf(" *"); }
-      if (atts & AM_pow) { printf(" ^"); }
-      printf("\n");
-    }
-#endif
+  if (pair) {
+    symbol a = prefix[ip-2], b = prefix[ip-1];
+    if (a == b) atts |= AM_KK;
+    if (a < '6' && b < '6') atts |= AM_55;
+    if (a == '1') atts |= AM_1K;
+    if (a < b) atts |= AM_jK; /* Noninteger constants sort after digits. */
+  }
+  if (ip) atts |= sym_attrs[prefix[ip-1]].amkey;
+  if (ip && (debug_H & g_dbg_side)) {
+    printf("attributes for [%.*s)%c: ", ip, prefix, seft);
+    if (triple) printf(" (%c%c%c)", prefix[ip-3], prefix[ip-2], prefix[ip-1]);
+    if (atts & AM_KxK) printf(" K*K");
+    if (atts & AM_KpK) printf(" K+K");
+    if (atts & AM_a1_e) printf(" e..<op>");
+    if (atts & AM_a1_1) printf(" 1..<op>");
+    if (atts & AM_a1_r) printf(" r..<op>");
+    if (pair) printf(" (%c%c)", prefix[ip-2], prefix[ip-1]);
+    if (atts & AM_KK) printf(" KK");
+    if (atts & AM_55) printf(" 55");
+    if (atts & AM_1K) printf(" 1K");
+    if (atts & AM_jK) printf(" jK");
+    printf(" (%c)", prefix[ip-1]);
+    if (atts & AM_1) printf(" 1");
+    if (atts & AM_2) printf(" 2");
+    if (atts & AM_n) printf(" n");
+    if (atts & AM_r) printf(" r");
+    if (atts & AM_l) printf(" l");
+    if (atts & AM_E) printf(" E");
+    if (atts & AM_pi) printf(" p");
+    if (atts & AM_sq) printf(" sq");
+    if (atts & AM_plus) printf(" +");
+    if (atts & AM_mul) printf(" *");
+    if (atts & AM_pow) printf(" ^");
+    putchar('\n');
   }
 
   /* ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' "
                             Symbol-append loop
-   Here we look at all the eligible symbols, and for each one we check the
-   complexity limits to see if the symbol can be added to our partial
-   expression.
+   Rust selects eligible symbols for this prefix. Visit their low bits first
+   to keep the registration order, including the order of equally good matches.
    ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " */
 
   bpe->elen = (s16)(ip + 1);
+  const struct ries_symbol_filter *group = &alphabet[kind].filter;
+  const uint32_t exhausted = alphabet[kind].exhausted;
+  struct ries_selection selection = ries_select(group, e_minw - rmaxw - in_cpx,
+      e_maxw - rminw - in_cpx, atts, exhausted, using_x && !ip);
+  int trace = (debug_I | debug_J | debug_K | debug_L) & g_dbg_side;
+  /* The trace also visits rejected symbols to print their first pruning reason. */
+  uint32_t visit = trace ? group->all : selection.eligible;
+  int rejected = ns;
   if (debug_I & g_dbg_side) { printf("%d symbols to try.\n", ns); }
-  while (ns > 0) {
-    s16  t_cpx;  /* Test complexity with each candidate symbol */
-
-    /* get next symbol and see what this does to our complexity score */
-    sym = *syms++;
-    t_cpx = (s16)(in_cpx + sym_attrs[sym].sa_wgt);
-    if (debug_I & g_dbg_side) {
-      bpe->sym[ip] = 0;
-      printf("trying [%s) . '%c' {%d}:\n", bpe->sym, sym, t_cpx);
+  while (visit) {
+    unsigned index = first_symbol(visit);
+    uint32_t bit = UINT32_C(1) << index;
+    visit &= visit - 1;
+    sym = syms[index];
+    s16 t_cpx = (s16)(in_cpx + sym_attrs[sym].sa_wgt);
+    if (trace) {
+      if (debug_I & g_dbg_side) {
+        bpe->sym[ip] = 0;
+        printf("trying [%s) . '%c' {%d}:\n", bpe->sym, sym, t_cpx);
+      }
+      if (!(selection.eligible & bit)) {
+        if (selection.heavy & bit) {
+          if (debug_J & g_dbg_side) {
+            printf("prune complexity {%d} + rminw[%d] {%d} > e_maxw {%d}\n",
+                   t_cpx, ip+1, rminw, e_maxw);
+          }
+        } else if (selection.light & bit) {
+          if (debug_J & g_dbg_side) {
+            printf("prune complexity {%d} + rmaxw[%d] {%d} < e_minw {%d}\n",
+                   t_cpx, ip+1, rmaxw, e_minw);
+          }
+        } else if (selection.forbidden & bit) {
+          if (debug_K & g_dbg_side) {
+            printf("prune on symbol rules: ");
+            if (ip > 2) putchar(bpe->sym[ip-3]);
+            if (ip > 1) putchar(bpe->sym[ip-2]);
+            if (ip > 0) putchar(bpe->sym[ip-1]);
+            printf(":%c atts %x & mask %x == %x reject\n", sym, atts,
+                   sym_attrs[sym].sa_mask, atts & sym_attrs[sym].sa_mask);
+          }
+        } else if (using_x && !ip && sym != 'x') {
+          if (debug_K & g_dbg_side) printf("prune LHS must start with 'x'\n");
+        } else if (debug_L & g_dbg_side) {
+          printf("prune symcount[%c]\n", sym);
+        }
+        continue;
+      }
     }
-
-    /* begin pruning */
-    recurse = 1;
-    if (0) {
-
-    /* Can the remaining symbols make a full expression that is
-       within the global complexity limits? */
-    } else if (t_cpx + rminw > e_maxw) {
-      if (debug_J & g_dbg_side) {
-        printf("prune complexity {%d} + rminw[%d] {%d} > e_maxw {%d}\n",
-               t_cpx, ip+1, rminw, e_maxw);
-      }
-      recurse = 0;
-    } else if (t_cpx + rmaxw < e_minw) {
-      if (debug_J & g_dbg_side) {
-        printf("prune complexity {%d} + rmaxw[%d] {%d} < e_minw {%d}\n",
-               t_cpx, ip+1, rmaxw, e_minw);
-      }
-      recurse = 0;
-
-    /* does this symbol generate a stupid combination? */
-    } else if (atts & sym_attrs[sym].sa_mask) {
-      if (debug_K & g_dbg_side) {
-        printf("prune on symbol rules: ");
-        if (ip > 2) putchar(bpe->sym[ip-3]);
-        if (ip > 1) putchar(bpe->sym[ip-2]);
-        if (ip > 0) putchar(bpe->sym[ip-1]);
-        printf(":%c atts %x & mask %x == %x reject\n", sym, atts,
-          sym_attrs[sym].sa_mask, atts & sym_attrs[sym].sa_mask);
-      }
-      recurse = 0;
-
-    /* LHS expressions always start with 'x' */
-    } else if (using_x && (ip == 0) && (sym != 'x')) {
-      if (debug_K & g_dbg_side) {
-        printf("prune LHS must start with 'x'\n");
-      }
-      recurse = 0;
-
-    /* Check symbol count for this symbol */
-    } else if (sym_attrs[sym].sa_ct >= sym_attrs[sym].sa_alwd) {
-      if (debug_L & g_dbg_side) {
-        printf("prune symcount[%c]\n", sym);
-      }
-      recurse = 0;
+    rejected--;
+    bpe->sym[ip] = sym;
+    bpe->cplx = t_cpx;
+    if (++sym_attrs[sym].sa_ct == sym_attrs[sym].sa_alwd) {
+      alphabet[kind].exhausted = exhausted | bit;
     }
-
-    if (recurse) {
-      /* we're going to use this symbol: write it into the BPE */
-      bpe->sym[ip] = sym;
-      sym_attrs[sym].sa_ct = (s16)(sym_attrs[sym].sa_ct + 1);
-      /* update complexity */
-      bpe->cplx = t_cpx;
-
-      /* okay, it's all set to recurse */
-      n += ge_2(base, bpe, e_minw, e_maxw,
-                                  ms, using_x); /* ge_2 self-recursive call */
-
-      /* undo the writing of this symbol. */
-      sym_attrs[sym].sa_ct = (s16)(sym_attrs[sym].sa_ct - 1);
-    } else {
-      prune_count += 1.0;
-    }
-
-    ns--;
-  } /* End of "while (ns > 0)" */
+    n += ge_2(base, bpe, e_minw, e_maxw, ms, using_x);
+    alphabet[kind].exhausted = exhausted;
+    sym_attrs[sym].sa_ct--;
+  }
+  prune_count += rejected;
 
   /* undo the damage */
   bpe->elen = ip;
@@ -12007,6 +11902,15 @@ int main(int nargs, char *argv[])
 #endif
 
   /* generate and print solutions */
+  for (int kind = 0; kind < 3; kind++) {
+    for (int i = 0; i < *alphabet[kind].count; i++) {
+      symbol sym = alphabet[kind].list[i];
+      uint32_t bit = UINT32_C(1) << i;
+      ries_filter_add(&alphabet[kind].filter, bit, sym,
+                      sym_attrs[sym].sa_wgt, sym_attrs[sym].sa_mask);
+      if (sym_attrs[sym].sa_alwd <= 0) { alphabet[kind].exhausted |= bit; }
+    }
+  }
   init_search_storage();
   lmin = rmin = 1;
   lmax = rmax = PASS_GRAN;
