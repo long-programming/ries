@@ -3583,8 +3583,6 @@ void ries_spfg_test(char *s1, int length, char sign_flag, int precision,
   ries_val x);
 void msal_test_spfg(void);
 
-char * file_read(const char * filename);
-void delimit_args(const char *rawbuf, size_t * nargs, char * * * argv);
 
 const char * err_string(s16 err);
 const char * tagname(int t);
@@ -3626,10 +3624,6 @@ s16 postfix(symbol * expr, char * term);
 s16 postfix_formatter(symbol * expr, char * out, s16 maxlen);
 s16 complexity(symbol * expr);
 
-int endstack(symbol * expr, int *ending_sp, symbol * * last_sp_1,
-  symbol * * last_sym);
-int expr_break(symbol * expr, symbol * op, symbol * seft,
-  symbol * * arg1, int * a1_len, symbol * * arg2, int * a2_len);
 void expr_print_infix(symbol * expr, int justify);
 void eqn_print_infix(symbol * lhs, symbol * rhs);
 
@@ -4361,163 +4355,6 @@ void msal_test_spfg(void)
 }
 
 #endif /* RIES_USE_SA_M64 */
-
-/* -------------- profiles and argument parsing --------------------------- */
-
-#define FILE_READ_SIZE 1024
-#define FILE_READ_MAX 10*1024*1024
-char * file_read(const char * filename)
-{
-  FILE * in;
-  size_t buf_sz;
-  char * base_ptr;
-  size_t t_len;
-
-  /* We read in binary mode to avoid having the OS change anything. In
-     particular, by definition the RIES profile format is not a "text" file
-     format, it is "a sequence of text-like tokens separated by
-     non-text bytes". Right now we treat all control characters as
-     token-delimiters (and additionally as an end-of-comment delimiter in
-     most cases if after a '#') but I may want to change that in the future.
-   */
-  in = fopen(filename, "rb");
-  if (in == NULL) {
-    char * name_ext;
-    /* Try appending ".ries"
-       (Allocation and UNIX compatibility by Markus Milleder, 20120428) */
-    /* The typecast to "(char *)" avoids the warning "request for implicit
-       conversion from 'void *' to 'char *' not permitted in C++" given by
-       the option -Wc++-compat */
-    t_len = strlen(filename) + 6; /* + ".ries\0" */
-    name_ext = (char *) malloc(t_len);
-    if (name_ext) {
-      snprintf(name_ext, t_len, "%s.ries", filename);
-      in = fopen(name_ext, "rb");
-      free(name_ext);
-    }
-  }
-
-  if (in == NULL) {
-    fprintf(stderr, "%s: Could not open '%s' or '%s.ries' for reading.\n"
-      "\n\n", g_argv0, filename, filename);
-    brief_help();
-    print_end(-1);
-  }
-
-  buf_sz = FILE_READ_SIZE;
-  base_ptr = (char *) malloc(buf_sz);
-  t_len = 0;
-
-  while (!feof(in) && !ferror(in)) {
-    if (t_len + FILE_READ_SIZE > buf_sz) {
-      /* The next read might go beyond the allocated memory, so we need to
-         reallocate */
-      if (buf_sz > FILE_READ_MAX) break;
-      buf_sz = buf_sz * 2;
-      base_ptr = (char *) realloc(base_ptr, buf_sz);
-    }
-    {
-      /* Now read a little bit more */
-      char * p = base_ptr + t_len;
-      t_len += fread(p, 1, FILE_READ_SIZE, in);
-    }
-  }
-
-  fclose(in);
-
-  /* Reallocate again to free up the memory we didn't use. */
-  base_ptr = (char *) realloc(base_ptr, t_len + 1);
-
-  /* It needs a trailing null byte */
-  base_ptr[t_len] = 0;
-
-  return base_ptr;
-} /* End of file_read */
-
-/* "A RIES argument-file is a sequence of one or more non-blank words
-   separated by blanks." */
-void delimit_args(const char *rawbuf, size_t * nargs, char * * * argv)
-{
-  size_t n;
-  char ** av;
-
-  n = 0;
-  av = 0;
-
-  if (nargs) { *nargs = n; }
-  if (argv) { *argv = av; }
-
-  if (rawbuf) {
-    unsigned char * p;
-
-    n = 0;
-
-    /* Scan for and canonicize whitespace. */
-    p = (unsigned char *) rawbuf;
-    while(*p) {
-      /* Skip any leading space */
-      while(*p && ((*p <= ' ') || (*p == '\177'))) { *p = ' '; p++; }
-      if (*p == '#') {
-        /* Comment delimiter. Change everything to space until we get to
-           a non-tab control character, which we assume is an end of line */
-        while(*p && ((*p == '\t') || (*p >= ' '))) { *p = ' '; p++; }
-      } else if (*p && (*p > ' ')) {
-        /* A word that doesn't start with '#' is an arg; skip it */
-        while(*p && (*p > ' ')) { p++; }
-      }
-
-      /* We are now at a null or a delimiter; loop can now continue. */
-    }
-
-    /* Count up the strings */
-    p = (unsigned char *) rawbuf;
-    while(*p) {
-      /* Skip any leading space */
-      while(*p == ' ') { p++; }
-
-      /* If there is an arg, count it */
-      if (*p) {
-        n++;
-        /* Skip the nonspace */
-        while(*p && (*p != ' ')) { p++; }
-      }
-
-      /* We are now at a null or a blank space; loop can now continue. */
-    }
-
-    /* Now n is the number of args, and we can allocate the argv */
-    av = (char **) malloc(n * sizeof(char *));
-    if (av == 0) {
-      fprintf(stderr, "%s: Cannot alloate argv block.\n", g_argv0);
-      print_end(-1);
-    }
-    if (nargs) { *nargs = n; }
-    if (argv) { *argv = av; }
-
-    /* Set pointers, marking with nulls as we go */
-    p = (unsigned char *) rawbuf;
-
-    while(*p) {
-      /* Skip any leading space and turn it into nulls */
-      while(*p == ' ') { *p = 0; p++; }
-
-      /* If there is an arg, count it */
-      if (*p) {
-        /* Save a pointer to this string, with (paranoid) check to avoid
-           overwriting the argv */
-        if (n > 0) {
-          *av = (char *) p;
-          av++;
-          n--;
-        }
-        /* Skip the nonspace */
-        while(*p && (*p != ' ')) { p++; }
-      }
-
-      /* We are now at a null or a blank space; loop can now continue. */
-    }
-  }
-} /* End of delimit_args */
 
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
   Error codes and strings
@@ -6588,113 +6425,6 @@ s16 complexity(symbol * expr)
   return comp;
 }
 
-/* endstack goes through an expression and determines how many things
-   it leaves on the stack when it is done. It also returns pointers to
-   the last symbol in the expression, and the last symbol that left the stack
-   with one item on it. These are all useful in expr_break(). */
-int endstack(symbol * expr, int *ending_sp, symbol * * last_sp_1,
-  symbol * * last_sym)
-{
-  symbol sym, sf;
-  int sp;
-  symbol * ex;
-  symbol * lsp1;
-
-  ex = expr;
-  sp = 0; lsp1 = 0;
-  while((sym = *ex)) {
-    /* Look at the symbol's seft */
-    sf = sym_attrs[sym].seft;
-    if (sf == 'a') {
-      /* Push a constant onto the stack */
-      sp++;
-    } else if (sf == 'b') {
-      /* Single-argument function */
-    } else if (sf == 'c') {
-      /* Two-argument function */
-      sp--;
-    }
-
-    /* Check for trouble */
-    if (sp <= 0) {
-      /* Nothing on the stack -- this means we underflowed */
-      printf("endstack underflow\n");
-      return ERR_EVAL_STACK_UNDERFLOW;
-    }
-
-    /* Keep track of the last place where the stack was 1. */
-    if ((sp == 1) && (*(ex+1))) {
-      lsp1 = ex;
-    }
-
-    ex++;
-  }
-  /* Go back to the final symbol */
-  ex--;
-  if (ex < expr) {
-    printf("endstack null\n");
-    return ERR_ES_NULL_EXPRESSION;
-  }
-
-  if (ending_sp) {
-    *ending_sp = sp;
-  }
-  if (last_sp_1) {
-    *last_sp_1 = lsp1;
-  }
-  if (last_sym) {
-    *last_sym = ex;
-  }
-
-  return 0; /* No error */
-} /* End of endstack */
-
-/* Break an expression up into its root operator and the argument(s) if any. */
-int expr_break(symbol * expr, symbol * op, symbol * seft,
-  symbol * * arg1, int * a1_len, symbol * * arg2, int * a2_len)
-{
-  int ending_sp, err;
-  symbol * last_sp_1;
-  symbol * last_sym;
-  symbol sf;
-
-  /* Set some default return values */
-  if (arg1) { *arg1 = 0; }      if (arg2) { *arg2 = 0; }
-  if (a1_len) { *a1_len = 0; }  if (a2_len) { *a2_len = 0; }
-
-  err = endstack(expr, &ending_sp, &last_sp_1, &last_sym);
-  if (err) {
-    printf("endstack err %d\n", err);
-    return err;
-  }
-  if (ending_sp > 1) {
-    printf("expr_break incomplete (sp=%d)\n", ending_sp);
-    return ERR_EC_INCOMPLETE_EXPR;
-  }
-  sf = sym_attrs[*last_sym].seft;
-  if (op) { *op = *last_sym; }
-  if (seft) { *seft = sf; }
-  if (sf == 'a') {
-    /* It's a constant, and should be just one symbol long. There
-       are no arguments. */
-  } else if (sf == 'b') {
-    /* Operator is a single-argument function, and the entire rest of the
-       expression is its argument */
-    if (arg1) { *arg1 = expr; }
-    if (a1_len) { *a1_len = ((int) ((last_sym - expr))); }
-  } else if (sf == 'c') {
-    /* Operator is a two-argument function, and the two arguments are
-       divided at the point marked by last_sp_1
-         23+r   2s3r+
-         ^ ^^   ^ ^ ^ */
-    if (arg1) { *arg1 = expr; }
-    if (a1_len) { *a1_len = ((int) (last_sp_1 - expr) + 1); }
-    if (arg2) { *arg2 = last_sp_1+1; }
-    if (a2_len) { *a2_len = ((int) (last_sym - last_sp_1) - 1); }
-  }
-  return 0;
-}
-
 /*
  expr_print_infix does everything needed to format an expression
 (which must be complete) into an infix string and print it.
@@ -6851,34 +6581,38 @@ extra temp buffer "rtmp[]".
 void try_solve(symbol * l, symbol * r,
   symbol * l_out, int l_len, symbol * r_out, int r_len)
 {
-  symbol op, seft;
-  symbol * arg1; int a1_len;
-  symbol * arg2; int a2_len;
-
   symbol lhs[TS_ALLOC_L];
-  symbol part1[TS_ALLOC_L];
+  symbol effects[TS_ALLOC_L];
+  size_t left_lengths[TS_ALLOC_L] = {0};
   symbol part2[TS_ALLOC_L];
   symbol rhs[TS_ALLOC_R];
   symbol tmpc[TS_ALLOC_R];
 
-  unsigned int gg, l1;
+  unsigned int l1;
 
   symstrncpy0(lhs, l, TS_ALLOC_L);
   symstrncpy0(rhs, r, TS_ALLOC_R);
   /* printf("try.solve [%s]:[%s]\n", lhs, rhs); */
 
-  gg = 1;
-  while(gg) {
-    op = 0;
-    expr_break(lhs, &op, &seft, &arg1, &a1_len, &arg2, &a2_len);
+  /* Each transformation peels back to a prefix of this same LHS. */
+  size_t length = symstrlen(lhs);
+  for (size_t i = 0; i < length; i++) effects[i] = sym_attrs[lhs[i]].seft;
+  ptrdiff_t depth = ries_postfix_splits(effects, left_lengths, length);
+  if (depth <= 0) {
+    printf("endstack %s\nendstack err %d\n", length ? "underflow" : "null",
+           length ? ERR_EVAL_STACK_UNDERFLOW : ERR_ES_NULL_EXPRESSION);
+  } else if (depth > 1) {
+    printf("expr_break incomplete (sp=%td)\n", depth);
+  }
+  while (depth == 1 && length != 0) {
+    symbol op = lhs[length-1];
+    size_t left = left_lengths[length-1];
+    if (effects[length-1] == 'c') {
+      symstrncpy0(part2, lhs+left, length-left);
+    }
 
-    symstrncpy0(part1, arg1, a1_len+1);
-    symstrncpy0(part2, arg2, a2_len+1);
-    /* printf("try.solve: [%s] [%s] [%c] %c\n", part1, part2, op, seft); */
-
-    if (0) {
     /* -------------------- Seft c symbols -------------------- */
-    } else if (op == '+') {
+    if (op == '+') {
       if (debug_S) {
         printf("transforming: ");
         eqn_print_infix(lhs, rhs);
@@ -6886,10 +6620,8 @@ void try_solve(symbol * l, symbol * r,
         expr_print_infix(part2, 0);
         printf("' from both sides\n");
       }
-      /* printf("construct [%s]:['%s'%s'-']\n", part1, rhs, part2); */
       symstrncat(rhs, part2, TS_ALLOC_R);
       symstrncat(rhs, ((symbol *) "-"), TS_ALLOC_R);
-      symstrncpy0(lhs, part1, TS_ALLOC_L);
       /* printf("now [%s]:[%s]\n", lhs, rhs); */
     } else if (op == '-') {
       if (debug_S) {
@@ -6901,7 +6633,6 @@ void try_solve(symbol * l, symbol * r,
       }
       symstrncat(rhs, part2, TS_ALLOC_R);
       symstrncat(rhs, ((symbol *) "+"), TS_ALLOC_R);
-      symstrncpy0(lhs, part1, TS_ALLOC_L);
     } else if (op == '*') {
       if (debug_S) {
         printf("transforming: ");
@@ -6912,7 +6643,6 @@ void try_solve(symbol * l, symbol * r,
       }
       symstrncat(rhs, part2, TS_ALLOC_R);
       symstrncat(rhs, ((symbol *) "/"), TS_ALLOC_R);
-      symstrncpy0(lhs, part1, TS_ALLOC_L);
     } else if (op == '/') {
       if (debug_S) {
         printf("transforming: ");
@@ -6923,7 +6653,6 @@ void try_solve(symbol * l, symbol * r,
       }
       symstrncat(rhs, part2, TS_ALLOC_R);
       symstrncat(rhs, ((symbol *) "*"), TS_ALLOC_R);
-      symstrncpy0(lhs, part1, TS_ALLOC_L);
     } else if (op == '^') {
       if (debug_S) {
         printf("transforming: ");
@@ -6934,7 +6663,6 @@ void try_solve(symbol * l, symbol * r,
       }
       symstrncat(rhs, part2, TS_ALLOC_R);
       symstrncat(rhs, ((symbol *) "v"), TS_ALLOC_R);
-      symstrncpy0(lhs, part1, TS_ALLOC_L);
     } else if (op == 'L') {
       /* [<p1><p2>L] = [<r>]  log to base <part2> of <part1> = <rhs>
          [<p1>] = [<p2><r>^]  <part1> = <part2> ^ <rhs> */
@@ -6951,7 +6679,6 @@ void try_solve(symbol * l, symbol * r,
       symstrncat(rtmp, rhs, TS_ALLOC_R);
       symstrncat(rtmp, ((symbol *) "^"), TS_ALLOC_R);
       symstrncpy0(rhs, rtmp, TS_ALLOC_R);
-      symstrncpy0(lhs, part1, TS_ALLOC_L);
     } else if (op == 'v') {
       if (debug_S) {
         printf("transforming: ");
@@ -6962,7 +6689,6 @@ void try_solve(symbol * l, symbol * r,
       }
       symstrncat(rhs, part2, TS_ALLOC_R);
       symstrncat(rhs, ((symbol *) "^"), TS_ALLOC_R);
-      symstrncpy0(lhs, part1, TS_ALLOC_L);
 
     /* -------------------- Seft b symbols -------------------- */
 
@@ -6972,9 +6698,7 @@ void try_solve(symbol * l, symbol * r,
         eqn_print_infix(lhs, rhs);
         printf("\n  by taking the natural logarithm of both sides\n");
       }
-      /* printf("construct [%s]:['%s'l']\n", part1, rhs); */
       symstrncat(rhs, ((symbol *) "l"), TS_ALLOC_R);
-      symstrncpy0(lhs, part1, TS_ALLOC_L);
       /* printf("now [%s]:[%s]\n", lhs, rhs); */
     } else if (op == 'l') {
       if (debug_S) {
@@ -6983,7 +6707,6 @@ void try_solve(symbol * l, symbol * r,
         printf("\n  by raising e to the power of both sides\n");
       }
       symstrncat(rhs, ((symbol *) "E"), TS_ALLOC_R);
-      symstrncpy0(lhs, part1, TS_ALLOC_L);
     } else if (op == 'n') {
       if (debug_S) {
         printf("transforming: ");
@@ -6991,7 +6714,6 @@ void try_solve(symbol * l, symbol * r,
         printf("\n  by negating both sides\n");
       }
       symstrncat(rhs, ((symbol *) "n"), TS_ALLOC_R);
-      symstrncpy0(lhs, part1, TS_ALLOC_L);
     } else if (op == 'q') {
       if (debug_S) {
         printf("transforming: ");
@@ -6999,7 +6721,6 @@ void try_solve(symbol * l, symbol * r,
         printf("\n  by squaring both sides\n");
       }
       symstrncat(rhs, ((symbol *) "s"), TS_ALLOC_R);
-      symstrncpy0(lhs, part1, TS_ALLOC_L);
     } else if (op == 'r') {
       if (debug_S) {
         printf("transforming: ");
@@ -7007,7 +6728,6 @@ void try_solve(symbol * l, symbol * r,
         printf("\n  by taking the reciprocal of both sides\n");
       }
       symstrncat(rhs, ((symbol *) "r"), TS_ALLOC_R);
-      symstrncpy0(lhs, part1, TS_ALLOC_L);
     } else if (op == 's') {
       ries_val lsqrt, rsqrt;
       if (debug_S) {
@@ -7016,7 +6736,6 @@ void try_solve(symbol * l, symbol * r,
         printf("\n  by taking the square root of both sides\n");
       }
       symstrncat(rhs, ((symbol *) "q"), TS_ALLOC_R);
-      symstrncpy0(lhs, part1, TS_ALLOC_L);
       /* Since we took a square root, we now have to ensure that both
          sides of the equation agree as to which square root (positive
          or negative) generates the match. For example, one answer
@@ -7024,6 +6743,7 @@ void try_solve(symbol * l, symbol * r,
          we'd get "x = sqrt(phi+pi)+3" unless we do these tests. */
       /* %%% These calls to eval() would benefit from using the Newton root,
          which will have already been computed when try.solve is called */
+      lhs[left] = 0;
       eval(lhs, &lsqrt, 0, 0, 0, 0);
       eval(rhs, &rsqrt, 0, 0, 0, 0);
       /* printf("post-sqrt %17.15g = %s ?= %s = %17.15g\n", lsqrt, lhs, rhs, rsqrt); */
@@ -7047,7 +6767,7 @@ void try_solve(symbol * l, symbol * r,
       l1 = symstrlen(rhs) * 2 + 2;
       if (l1 >= TS_ALLOC_R) {
         /* We can't handle this 'W', so we're done solving. */
-        gg = 0;
+        break;
       } else {
         if (debug_S) {
           printf("transforming: ");
@@ -7064,10 +6784,6 @@ void try_solve(symbol * l, symbol * r,
         /* Add an 'E' and a '*', so we have [1pq+1pq+E*] */
         symstrncat(rhs, (symbol *) "E*", TS_ALLOC_R);
         /* if (debug_S) { printf(">> step3 rhs=[%s]\n", rhs); } */
-        /* Replace LHS with the argument, i.e. remove 'W' from the end */
-        symstrncpy0(lhs, part1, TS_ALLOC_L);
-        /* if (debug_S) { printf(">> result: lhs=[%s], rhs=[%s] len %d\n",
-                         lhs, rhs, l1); } */
       }
 
     /* ------------------ Unhandled symbols ------------------- */
@@ -7077,8 +6793,10 @@ void try_solve(symbol * l, symbol * r,
 
     } else {
       /* We get here if the symbol 'op' is not one of the handled symbols */
-      gg = 0;
+      break;
     }
+    length = left;
+    lhs[length] = 0;
   }
 
   if (l_out && r_out) {
@@ -10220,6 +9938,12 @@ void set_restrict_alg(int restrict_trig)
 # define MAX_FILE_DEPTH 27
 size_t stk_nargs[MAX_FILE_DEPTH];
 char * * stk_argv[MAX_FILE_DEPTH];
+static struct ries_profile *profiles;
+
+static void free_profiles(void)
+{
+  ries_profiles_free(profiles);
+}
 int pa_sp;
 char * pa_this_arg;
 int pa_argnum;
@@ -10346,6 +10070,7 @@ void parse_args(size_t nargs, char *argv[])
     stk_argv[pa_sp] = argv;
   }
 
+  atexit(free_profiles);
   pa_def_path = pa_defaults_path();
 
   while(pa_sp >= 0) {
@@ -10418,11 +10143,19 @@ void parse_args(size_t nargs, char *argv[])
         pa_this_arg += 2;   /* skip the "-p" */
       }
       if (pa_this_arg && *pa_this_arg) {
-        char * filebuf;
         size_t n;
-        char * * av;
-        filebuf = file_read(pa_this_arg);
-        delimit_args(filebuf, &n, &av);
+        char **av;
+        int status = ries_profile_read(pa_this_arg, &profiles, &n, &av);
+        if (status) {
+          if (status == RIES_PROFILE_OPEN_ERROR) {
+            fprintf(stderr, "%s: Could not open '%s' or '%s.ries' for reading.\n\n\n",
+                    g_argv0, pa_this_arg, pa_this_arg);
+          } else {
+            fprintf(stderr, "%s: Could not read profile '%s'.\n", g_argv0, pa_this_arg);
+          }
+          brief_help();
+          print_end(-1);
+        }
         if (n) {
           if ((pa_sp+1) < MAX_FILE_DEPTH) {
             /* Push new set of args onto the stack */

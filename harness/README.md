@@ -190,3 +190,14 @@ The two builds printed the same equations, offsets, order, and search counters o
 | Whole solver, including all production Rust and C headers | 12,992 / 476,504 | 12,982 / 476,527 |
 
 The scoped count covers `ge_2` from stack-effect selection through the recursion loop, plus registration, mask iteration, declarations, the selector header, and production Rust. The first count includes the old `#if 0` branch. The second counts only its live alternative. Whole-solver totals exclude tests, harness code, and benchmark data. The original C source contained 12,589 lines and 462,229 bytes.
+
+## Profile input
+
+The Rust profile reader accepts the original binary format. It tries the supplied filename first and appends `.ries` if opening it fails. RIES reads up to the first 16 MiB and stops parsing at the first NUL. A `#` starts a comment only at the start of a word. Profile arguments stay writable until the CLI exits because the search can retain target text and renamed symbols after a nested include returns. A read error now reports the affected profile and stops the search.
+
+| Production scope | C reader lines / bytes | Rust reader lines / bytes |
+| --- | ---: | ---: |
+| Profile file reader, tokenizer, ownership and C integration | 180 / 5,358 | 159 / 4,894 |
+| Whole solver | 12,982 / 476,527 | 12,961 / 476,063 |
+
+The component count includes the file-reading branch in the C argument parser, the reader declarations, cleanup, the Rust module and its C interface. The baseline is `c48802c`. Tests and build files are outside both counts. On Linux, 207 CLI cases per precision matched the baseline's stdout, stderr and exit status after omitting elapsed time. The cases cover raw-byte paths and tokens, nested profiles, missing files, comment and NUL boundaries, and the file-size limit.
