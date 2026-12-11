@@ -118,3 +118,31 @@ The parser delegates native rounding to a small C adapter. A narrow build can th
 | Decimal grammar, native conversion, and verifier initialization | 178 / 5,806 | 110 / 3,644 |
 
 The comparison starts at `77357d2` and counts the complete `parse_target` or `read_native_target` definition, production lines in the Rust decimal module, and `Verifier::new` in both revisions. A differential check compared 18 targets with and without `--mad` under both C precision modes. All 72 searches produced the same output and process status after excluding elapsed time.
+
+## Gaussian verifier profile
+
+The level-1 Gaussian search made 1,789 verification calls. Replaying its exact postfix operands, native seeds and match limits under Callgrind attributed 67.3% of the verifier's retired instructions to MPFR's `atan2` and its callees. Only 668 of the 1,868 angle evaluations had distinct operand pairs. The Rust verifier now caches angles using MPFR precision and both full operands, including their zero signs. It also reuses a secant residual when the next step rounds to exactly the same input. The 256-bit verifier keeps up to 1,024 angles per search and reduces the entry limit at higher precisions.
+
+On a Ryzen 9 5950X pinned to logical CPU 8, the Gaussian search had the following medians over 32 pairs. Build order alternated. Each sample timed a fresh uninstrumented process, then measured thread CPU time inside the verification boundary in a separate process. Both builds used GCC 15.2.0 with `-O2 -DRIES_WANT_LDBL` and Rust 1.100.1 in release mode. [All Gaussian samples](baselines/2026-12-10-gaussian-profile.csv)
+
+| Gaussian measurement | Before (`2657452`) | After (`625df6e`) | Reduction |
+| --- | ---: | ---: | ---: |
+| Whole-search wall time | 86.90 ms | 78.41 ms | 9.8% |
+| Verifier thread CPU time | 23.79 ms | 15.47 ms | 35.0% |
+| MPFR `atan2` calls | 1,868 | 668 | 64.2% |
+
+All 1,789 replayed calls returned the same promotion decision and binary64 offset bits. Both builds generated 131,872 expressions, compared 122,342 pairs, and found `sqrt(pi/2)` with verified absolute error 1.20788264241e−18. The three shallow regression targets (`3.688`, `-7.1865`, and `11.2431`) retained their closer matches in both native precision modes. An additional 82 CLI comparisons agreed on full output and status after removing elapsed time.
+
+Six alternating pairs of the standard harness workloads checked the other searches and memory. Gaussian median peak RSS increased from 8,632 to 9,156 KiB. The deep search kept its 23 ranked matches and best verified error of 7.71144621458e−12, with medians of 5.82 and 5.75 seconds. The shallow neighbors search retained its five ranked matches and best verified error of 0.00183729435364. [All control trials](baselines/2026-12-10-gaussian-controls.csv)
+
+The two affected production Rust files grew from 329 to 377 lines and from 10,773 to 12,216 bytes. Total production source grew from 12,944 to 12,992 lines (+0.37%) and from 475,061 to 476,504 bytes (+0.30%). The original C source was 12,589 lines. These counts exclude the test module, timing wrapper, and benchmark data.
+
+To reproduce the boundary timing on Linux, build each revision and link the timing wrapper from this change against that build's verifier. Run the ordinary executable separately for wall time. The wrapper prints `verifier_cpu_ns` on standard error for a search that performs verification.
+
+```sh
+make
+cc -O2 -DRIES_WANT_LDBL -I. ries.c harness/profile-verifier.c \
+    -Wl,--wrap=ries_verify_candidate target/release/libries_verify.a \
+    -ldl -lpthread -lm -o /tmp/ries-profile-verifier
+taskset -c 8 /tmp/ries-profile-verifier -p -F0 1.25331413731550025 -s -l1
+```
