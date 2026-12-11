@@ -2653,6 +2653,7 @@ all three have to be within 10^-6 of each other.
 #include <string.h>
 #include "verify/verify.h"
 #include "verify/display.h"
+#include "verify/report.h"
 #include "verify/index.h"
 #include "verify/select.h"
 #include <float.h>
@@ -5928,20 +5929,19 @@ s16 exec(metastack *ms, symbol op, s16 *undo_count, s16 do_dx)
 
 static struct ries_display_symbols display_symbols;
 
-static void display_trace(const uint8_t *text, size_t size)
+static void write_output(const uint8_t *text, size_t size)
 {
   fwrite(text, 1, size, stdout);
 }
 
-static size_t format_expression(symbol *expr, int format, char *out, size_t capacity,
+static void format_expression(symbol *expr, int format, char *out, size_t capacity,
                               char *compact, size_t compact_capacity)
 {
   uint8_t flags = ries_format_expression(expr, &display_symbols, format,
       g_explicit_multiply, out, capacity, compact, compact_capacity,
-      debug_p ? display_trace : NULL, MAX_ELEN);
+      debug_p ? write_output : NULL, MAX_ELEN);
   used_atan1 |= flags & 1;
   used_atan2 |= flags >> 1;
-  return strlen(out);
 }
 
 /* symstrsym is like strchr for symbol strings. */
@@ -7065,29 +7065,34 @@ int unique_eqn(symbol * lhs, symbol * rhs, int addit)
   return 1;
 }
 
-/* This field size is big enough for certain parts of a result output,
-   including the "delta" part of an answer like "1.23456789 = T + 0.1234"
-   and the "(1 part in 1023)" bit of a wide output */
-#define REPORT_FIELD_SIZE 30
-
-/* Must be big enough for largest value of k_usable_digits */
-#define FROOT_SIZE 40
+/* Root digits and the ratio use the precision of the native search build. */
+static void print_match_row(const char *lhs, const char *rhs, ries_val root,
+                            ries_dif delta, int cost)
+{
+  char digits[40] = {0};
+  ries_spfg(digits, !g_relative_x && !g_wide_output ? 30 : sizeof(digits),
+            0, k_usable_digits, root);
+#ifdef RIES_VAL_LDBL
+  const int absolute_width = 37;
+#else
+  const int absolute_width = 40;
+#endif
+  struct ries_match_row row = {
+    lhs, rhs, sym_attrs['='].sa_name, digits, delta,
+    g_wide_output && delta != 0 ? (double) FABS(g_target / delta) : 0,
+    k_usable_digits, g_relative_x ? 44 : absolute_width,
+    g_relative_x, g_wide_output, g_one_sided || g_solve_for_x, cost
+  };
+  ries_print_match(&row, write_output);
+}
 
 int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton)
 {
   symbol * le;
   symbol * re;
-  s16 i;
-  char fval[REPORT_FIELD_SIZE];  /* formatted numerical value (before manual left-justify) */
-  char froot[FROOT_SIZE]; /* formatted root of equation (value of X, not delta from T) */
-  char * x_T_intro;
-  s16  posn = 0;  /* "cursor position" for column padding */
-  int width;      /* A column width */
-  int justify_overflow = 0;
   symbol l_solved[TS_ALLOC_L];       symbol r_solved[TS_ALLOC_R];
   char l_compact[INFIX_CAP(TS_ALLOC_L)], r_compact[INFIX_CAP(TS_ALLOC_R)];
   char l_fmt[DISPLAY_CAP(TS_ALLOC_L)], r_fmt[DISPLAY_CAP(TS_ALLOC_R)];
-  int lf_len, rf_len;
   ries_val l_val, r_val; /* NOTE: None of these is used, not even in */
   ries_dif l_dx, r_dx;   /* debug messages, so we could just pass 0's */
   ries_tgs l_tg, r_tg;   /* to eval() */
@@ -7215,10 +7220,10 @@ int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton)
   }
 
   /* Forth output has historically been clipped to these column limits. */
-  lf_len = format_expression(le, out_expr_format, l_fmt,
+  format_expression(le, out_expr_format, l_fmt,
       out_expr_format == OF_FORTH ? MAX_ELEN * MAX_SYM_NAME_LEN : sizeof(l_fmt),
       l_compact, sizeof(l_compact));
-  rf_len = format_expression(re, out_expr_format, r_fmt,
+  format_expression(re, out_expr_format, r_fmt,
       out_expr_format == OF_FORTH ? MAX_ELEN * MAX_SYM_NAME_LEN * 2 : sizeof(r_fmt),
       r_compact, sizeof(r_compact));
   if (!g_refinement && (out_expr_format == OF_CONDENSED || out_expr_format == OF_NORMAL)
@@ -7253,143 +7258,8 @@ int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton)
     printf("therefore:\n");
   }
 
-  /* Display the LHS and RHS as an equation, nicely centered. If either side
-     can't fit we steal space from the other side. The amount of space we can
-     use depends on the g.relative_x option (which affects the width of the
-     "x+..." column). The default width values (44 and 40) are chosen to fit
-     in 78 and 80 columns, respectively. If we go to a higher precision
-     this will need to change significantly. */
-  if (g_enable_output) {
-    int l_pad, r_pad;
-    int t_width, equ_width;
-
-#ifdef RIES_VAL_LDBL
-    width = g_relative_x ? 44 : 37; /* Space allocated for LHS and RHS */
-#else
-    width = g_relative_x ? 44 : 40; /* Space allocated for LHS and RHS */
-#endif
-    equ_width = 5; /* one space on each end, " = " in the middle */
-    t_width = width + equ_width; /* total width of our output */
-
-    /* compute padding (blank space) needed to make LHS and RHS fill their
-       allotted space */
-    /* In "solve for x" mode we give more to RHS */
-    l_pad = (g_one_sided || g_solve_for_x) ? width/8 : width/2;
-    r_pad = width - l_pad;
-    l_pad -= lf_len; if (l_pad < 0) { l_pad = 0; }
-    r_pad -= rf_len; if (r_pad < 0) { r_pad = 0; }
-
-    /* See how wide the result will be; if too wide, steal padding from
-       the left, then from the right */
-    width = l_pad + lf_len + equ_width + rf_len + r_pad;
-    while ((width > t_width) && (l_pad > 0)) {
-      l_pad--; width--;
-    }
-    while ((width > t_width) && (r_pad > 0)) {
-      r_pad--; width--;
-    }
-    /* The result is bigger than t_width only when the equation genuinely won't
-       fit in the space we want. Note this for use later. */
-    justify_overflow = (width - t_width);
-    if (justify_overflow < 0) {
-      justify_overflow = 0;
-    }
-
-    for(i=0; i<l_pad; i++) {
-      printf(" ");
-    }
-    printf(" %s", l_fmt);
-
-    printf(" %s ", sym_attrs['='].sa_name);
-
-    printf("%s ", r_fmt);
-    for(i=0; i<r_pad; i++) {
-      printf(" ");
-    }
-  }
-
-  ries_spfg(froot, FROOT_SIZE, 0, k_usable_digits, root); /* sprintf(froot, fmt_g_usable, root); */
-
-  x_T_intro = (char *) "for x ";
-  if (g_enable_output && g_wide_output) {
-    /* Wide output mode: display the root first. This mode will have also
-       set g.relative_x */
-    printf("x = %-20s  ", froot);
-    x_T_intro = (char *) "";
-  }
-
-  /* We put the "for x = " part in a fixed-size column doing the left-justify
-     manually to avoid relying on an extension ("%*" parametrized-width
-     format specifier) that is not available in old C compilers. */
-
-  if (delta == k_0) {
-    if (g_enable_output) {
-      printf("('exact' match)");
-    }
-    fval[0] = 0;
-    posn = 15;
-    got_exact = B_TRUE;
-  } else if (g_enable_output && (!(g_relative_x))) {
-    printf("for x = ");
-    ries_spfg(fval, REPORT_FIELD_SIZE, 0, k_usable_digits, root); /* sprintf(fval, fmt_g_usable, root); */
-    posn = (s16) (8 + strlen(fval));
-  } else if (g_enable_output && (delta < k_0)) {
-    /* Delta is negative */
-    delta = - delta;
-    printf("%s= T - ", x_T_intro);
-    snprintf(fval, REPORT_FIELD_SIZE, "%.6g", delta);
-    posn = (s16)(6 + strlen(x_T_intro) + strlen(fval) );
-  } else if (g_enable_output) {
-    /* Delta is positive */
-    printf("%s= T + ", x_T_intro);
-    snprintf(fval, REPORT_FIELD_SIZE, "%.6g", delta);
-    posn = (s16)(6 + strlen(x_T_intro) + strlen(fval) );
-  }
-
-  if (g_enable_output) {
-    if (g_relative_x) {
-      width = 12 + 6 + 5;  /* "for x = T + ", 6 digits, decimal, "e-12" */
-    } else {
-      width = 8 + k_usable_digits + 6; /* "for x = ", digits, sign/dec/expon */
-    }
-    printf("%s", fval);
-
-    /* Add any extra chars that came from the equation being larger than its
-       allocated space */
-    posn = (s16)(posn + justify_overflow);
-    /* Add blank space to fill the width */
-    for(i=posn; i<width; i++) {
-      printf(" ");
-    }
-
-    /* Now we're past the printing of (exact match) and/or x, T, delta values
-       and can proceed with additional columns */
-    if (g_enable_output && g_wide_output) {
-      /* Show delta as ratio with respect to T */
-      ries_dif ratio;
-      char temp[REPORT_FIELD_SIZE];
-      ratio = 0;
-      if (delta != 0) {
-        ratio = (ries_dif) (FABS(g_target / delta));
-      }
-      if (delta == 0) {
-        snprintf(temp, REPORT_FIELD_SIZE, "%s", "(1 part in infinity)");
-      } else if (ratio < 100) {
-        int r10, r1;
-        r10 = (int) ((ratio * 10) + 0.5);
-        r1 = r10 % 10; r10 = (r10-r1) / 10;
-        snprintf(temp, REPORT_FIELD_SIZE, "(1 part in %d.%d)", r10, r1);
-      } else if (ratio < 100000000) {
-        snprintf(temp, REPORT_FIELD_SIZE,
-                                       "(1 part in %d)", ((int) (ratio+0.5)));
-      } else {
-        snprintf(temp, REPORT_FIELD_SIZE, "(1 part in %.3e)", ratio);
-      }
-      printf("%-22s", temp);
-    }
-
-    printf(" {%d}\n", cost);
-  }
+  if (g_enable_output) print_match_row(l_fmt, r_fmt, root, delta, cost);
+  if (delta == 0) got_exact = B_TRUE;
 
   g_num_matches++;
 
