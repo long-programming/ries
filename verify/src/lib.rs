@@ -1,9 +1,17 @@
 //! High-precision verification at the C search engine's promotion boundary.
+mod cli;
 mod decimal;
 mod display;
 mod eval;
+mod format;
+mod forms;
+mod history;
 mod index;
+mod native;
+mod passes;
+mod profile;
 mod report;
+mod rules;
 mod select;
 mod solve;
 mod structure;
@@ -17,6 +25,7 @@ use std::{
 };
 
 pub struct Verifier {
+    history: history::History,
     target: Float,
     angles: Angles,
     trig_scale: Option<Float>,
@@ -65,6 +74,7 @@ impl Verifier {
             angles: Angles::default(),
             trig_scale,
             match_radius,
+            history: history::History::default(),
             best: None,
         })
     }
