@@ -3588,8 +3588,6 @@ void ries_spfg_test(char *s1, int length, char sign_flag, int precision,
   ries_val x);
 void msal_test_spfg(void);
 
-char * file_read(const char * filename);
-void delimit_args(const char *rawbuf, size_t * nargs, char * * * argv);
 
 const char * err_string(s16 err);
 const char * tagname(int t);
@@ -4373,163 +4371,6 @@ void msal_test_spfg(void)
 }
 
 #endif /* RIES_USE_SA_M64 */
-
-/* -------------- profiles and argument parsing --------------------------- */
-
-#define FILE_READ_SIZE 1024
-#define FILE_READ_MAX 10*1024*1024
-char * file_read(const char * filename)
-{
-  FILE * in;
-  size_t buf_sz;
-  char * base_ptr;
-  size_t t_len;
-
-  /* We read in binary mode to avoid having the OS change anything. In
-     particular, by definition the RIES profile format is not a "text" file
-     format, it is "a sequence of text-like tokens separated by
-     non-text bytes". Right now we treat all control characters as
-     token-delimiters (and additionally as an end-of-comment delimiter in
-     most cases if after a '#') but I may want to change that in the future.
-   */
-  in = fopen(filename, "rb");
-  if (in == NULL) {
-    char * name_ext;
-    /* Try appending ".ries"
-       (Allocation and UNIX compatibility by Markus Milleder, 20120428) */
-    /* The typecast to "(char *)" avoids the warning "request for implicit
-       conversion from 'void *' to 'char *' not permitted in C++" given by
-       the option -Wc++-compat */
-    t_len = strlen(filename) + 6; /* + ".ries\0" */
-    name_ext = (char *) malloc(t_len);
-    if (name_ext) {
-      snprintf(name_ext, t_len, "%s.ries", filename);
-      in = fopen(name_ext, "rb");
-      free(name_ext);
-    }
-  }
-
-  if (in == NULL) {
-    fprintf(stderr, "%s: Could not open '%s' or '%s.ries' for reading.\n"
-      "\n\n", g_argv0, filename, filename);
-    brief_help();
-    print_end(-1);
-  }
-
-  buf_sz = FILE_READ_SIZE;
-  base_ptr = (char *) malloc(buf_sz);
-  t_len = 0;
-
-  while (!feof(in) && !ferror(in)) {
-    if (t_len + FILE_READ_SIZE > buf_sz) {
-      /* The next read might go beyond the allocated memory, so we need to
-         reallocate */
-      if (buf_sz > FILE_READ_MAX) break;
-      buf_sz = buf_sz * 2;
-      base_ptr = (char *) realloc(base_ptr, buf_sz);
-    }
-    {
-      /* Now read a little bit more */
-      char * p = base_ptr + t_len;
-      t_len += fread(p, 1, FILE_READ_SIZE, in);
-    }
-  }
-
-  fclose(in);
-
-  /* Reallocate again to free up the memory we didn't use. */
-  base_ptr = (char *) realloc(base_ptr, t_len + 1);
-
-  /* It needs a trailing null byte */
-  base_ptr[t_len] = 0;
-
-  return base_ptr;
-} /* End of file_read */
-
-/* "A RIES argument-file is a sequence of one or more non-blank words
-   separated by blanks." */
-void delimit_args(const char *rawbuf, size_t * nargs, char * * * argv)
-{
-  size_t n;
-  char ** av;
-
-  n = 0;
-  av = 0;
-
-  if (nargs) { *nargs = n; }
-  if (argv) { *argv = av; }
-
-  if (rawbuf) {
-    unsigned char * p;
-
-    n = 0;
-
-    /* Scan for and canonicize whitespace. */
-    p = (unsigned char *) rawbuf;
-    while(*p) {
-      /* Skip any leading space */
-      while(*p && ((*p <= ' ') || (*p == '\177'))) { *p = ' '; p++; }
-      if (*p == '#') {
-        /* Comment delimiter. Change everything to space until we get to
-           a non-tab control character, which we assume is an end of line */
-        while(*p && ((*p == '\t') || (*p >= ' '))) { *p = ' '; p++; }
-      } else if (*p && (*p > ' ')) {
-        /* A word that doesn't start with '#' is an arg; skip it */
-        while(*p && (*p > ' ')) { p++; }
-      }
-
-      /* We are now at a null or a delimiter; loop can now continue. */
-    }
-
-    /* Count up the strings */
-    p = (unsigned char *) rawbuf;
-    while(*p) {
-      /* Skip any leading space */
-      while(*p == ' ') { p++; }
-
-      /* If there is an arg, count it */
-      if (*p) {
-        n++;
-        /* Skip the nonspace */
-        while(*p && (*p != ' ')) { p++; }
-      }
-
-      /* We are now at a null or a blank space; loop can now continue. */
-    }
-
-    /* Now n is the number of args, and we can allocate the argv */
-    av = (char **) malloc(n * sizeof(char *));
-    if (av == 0) {
-      fprintf(stderr, "%s: Cannot alloate argv block.\n", g_argv0);
-      print_end(-1);
-    }
-    if (nargs) { *nargs = n; }
-    if (argv) { *argv = av; }
-
-    /* Set pointers, marking with nulls as we go */
-    p = (unsigned char *) rawbuf;
-
-    while(*p) {
-      /* Skip any leading space and turn it into nulls */
-      while(*p == ' ') { *p = 0; p++; }
-
-      /* If there is an arg, count it */
-      if (*p) {
-        /* Save a pointer to this string, with (paranoid) check to avoid
-           overwriting the argv */
-        if (n > 0) {
-          *av = (char *) p;
-          av++;
-          n--;
-        }
-        /* Skip the nonspace */
-        while(*p && (*p != ' ')) { p++; }
-      }
-
-      /* We are now at a null or a blank space; loop can now continue. */
-    }
-  }
-} /* End of delimit_args */
 
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
   Error codes and strings
@@ -10521,6 +10362,12 @@ void set_restrict_alg(int restrict_trig)
 # define MAX_FILE_DEPTH 27
 size_t stk_nargs[MAX_FILE_DEPTH];
 char * * stk_argv[MAX_FILE_DEPTH];
+static struct ries_profile *profiles;
+
+static void free_profiles(void)
+{
+  ries_profiles_free(profiles);
+}
 int pa_sp;
 char * pa_this_arg;
 int pa_argnum;
@@ -10647,6 +10494,7 @@ void parse_args(size_t nargs, char *argv[])
     stk_argv[pa_sp] = argv;
   }
 
+  atexit(free_profiles);
   pa_def_path = pa_defaults_path();
 
   while(pa_sp >= 0) {
@@ -10719,11 +10567,19 @@ void parse_args(size_t nargs, char *argv[])
         pa_this_arg += 2;   /* skip the "-p" */
       }
       if (pa_this_arg && *pa_this_arg) {
-        char * filebuf;
         size_t n;
-        char * * av;
-        filebuf = file_read(pa_this_arg);
-        delimit_args(filebuf, &n, &av);
+        char **av;
+        int status = ries_profile_read(pa_this_arg, &profiles, &n, &av);
+        if (status) {
+          if (status == RIES_PROFILE_OPEN_ERROR) {
+            fprintf(stderr, "%s: Could not open '%s' or '%s.ries' for reading.\n\n\n",
+                    g_argv0, pa_this_arg, pa_this_arg);
+          } else {
+            fprintf(stderr, "%s: Could not read profile '%s'.\n", g_argv0, pa_this_arg);
+          }
+          brief_help();
+          print_end(-1);
+        }
         if (n) {
           if ((pa_sp+1) < MAX_FILE_DEPTH) {
             /* Push new set of args onto the stack */
