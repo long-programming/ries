@@ -398,3 +398,18 @@ fn invalid_output_formats_fail_before_search() {
         assert!(!text.contains("Your target value:"), "{option}");
     }
 }
+
+#[test]
+fn anagram_search_restores_symbol_allowances_between_branches() {
+    for bin in [binary(), double_binary()] {
+        let out = run(
+            &bin,
+            &["-l-3", "17", "-S+-/*", "--numeric-anagram", "4444", "-F0"],
+        );
+        let text = search_text(&out).unwrap();
+        assert!(text.lines().any(|line| {
+            line.trim_start().starts_with("x = 44*44/+ ") && line.contains("('exact' match)")
+        }));
+        assert_eq!(generated(text).unwrap(), 188);
+    }
+}
