@@ -21,6 +21,8 @@ int ries_verify_candidate(struct ries_verifier *verifier,
                           const unsigned char *lhs, const unsigned char *rhs,
                           const struct ries_match_limits *limits, double *offset);
 
+short ries_eval(const char *expr, const unsigned char effects[256], size_t max_length,
+                void *context, short (*step)(void *, unsigned char, size_t, int));
 void ries_format_digits(char *out, size_t length, unsigned char sign, int exponent,
                         const char *digits, size_t precision);
 double ries_powi64(double base, int exponent);

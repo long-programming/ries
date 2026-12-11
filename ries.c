@@ -3260,6 +3260,7 @@ form of printing in infix, when the second argument (denominator) is 1. */
 #define PHSYM_ATAN1 0
 
 sym_attr_block sym_attrs[SYMBOL_RANGE];
+static unsigned char eval_effects[SYMBOL_RANGE];
 s16    weight_base;              /* weight per symbol for expression
                                     complexity score */
 b001 x_lhs_only;              /* true if symbol 'x' should only be on
@@ -6480,92 +6481,53 @@ void eqn_print_infix(symbol * lhs, symbol * rhs)
 
 Return value is an error code like ERR_EVAL_TOO_LONG
  */
-s16 eval(symbol * expr, ries_val * val, ries_dif * dx, ries_tgs * tags,
-         s16 * sptr, s16 show_work)
-{
-  s16 contains_x;
+struct eval_context {
   metastack ms;
-  symbol * s;
-  symbol dbg_scratch[EXPR_ALLOC];
-  s16 err, i;
-  s16 undo_count;
+  symbol prefix[EXPR_ALLOC];
+  s16 trace;
+};
 
-  contains_x = (symstrsym(expr, 'x') != 0);
+static short eval_step(void *opaque, unsigned char op, size_t i, int contains_x)
+{
+  struct eval_context *ctx = opaque;
+  s16 undo;
+  s16 err = exec(&ctx->ms, op, &undo, (s16)contains_x);
+  if (!err && ctx->trace) {
+    symbol escratch[EXPR_ALLOC], ss;
+    char fscratch[F_ALLOC], gscratch[MAX_ELEN * MAX_SYM_NAME_LEN];
+    ries_dif dv; ries_tgs tg; ries_val v;
+    ctx->prefix[i] = op;
+    ctx->prefix[i+1] = 0;
+    if (!ctx->ms.sp) { return 0; }
+    infix_preproc(ctx->prefix, escratch);
+    infix_1(escratch, fscratch, &ss);
+    infix_expand(fscratch, gscratch);
+    v = ms_peek(&ctx->ms, &dv, &tg, 0);
+    if (debug_N) { printf("eval "); }
+    printf("%27s = ", gscratch);
+    spfg(k_nominal_digits, v);
+    if (dv != 0) { printf(" (d/dx = "); printf(fmt_g_diff, dv); printf(")"); }
+    printf(" %s\n", tagname(tg));
+  }
+  return err;
+}
 
-  /* default return values */
-  if (val) { *val = k_0; }
-  if (dx) { *dx = (ries_dif) k_0; }
+s16 eval(symbol *expr, ries_val *val, ries_dif *dx, ries_tgs *tags, s16 *sptr, s16 show_work)
+{
+  struct eval_context ctx;
+  s16 err;
+  if (val) { *val = 0; }
+  if (dx) { *dx = 0; }
   if (tags) { *tags = 0; }
-
-  ms_init(&ms);
-  for(s = expr, i=0; s[i]; i++) {
-    if (i >= MAX_ELEN) {
-      return ERR_EVAL_TOO_LONG;
-    } else {
-      /* Determine if the metastack will overflow */
-      int sp1 = 0; int sp2 = 0; int ms1 = 0;
-      switch (sym_attrs[s[i]].seft) {
-      /* number of:  pops    pushes   actions */
-        case '0': ;                            break;
-        case 'a': ;          sp2 = 1; ms1 = 1; break;
-        case 'b': ; sp1 = 1;          ms1 = 2; break;
-        case 'c': ; sp1 = 2;          ms1 = 3; break;
-        default: ; return ERR_EVAL_UNKNOWN_SEFT;
-      }
-      if (ms.sp < sp1) {
-        return ERR_EVAL_STACK_UNDERFLOW;
-      }
-      if (ms.sp + sp2 > MS_STK_MAX) {
-        return ERR_EVAL_STACK_OVERFLOW;
-      }
-      if (ms.msp + ms1 > MS_UNDO_MAX) {
-        return ERR_EVAL_METASTACK_OVERFLOW;
-      }
-
-      err = exec(&ms, s[i], &undo_count, contains_x);
-      if (err) {
-        return err;
-      }
-      if (debug_N || show_work) {
-        symbol escratch[EXPR_ALLOC];
-        char fscratch[F_ALLOC];
-        char gscratch[MAX_ELEN * MAX_SYM_NAME_LEN];
-        symbol ss;
-        ries_val v;
-        ries_dif dv;
-        ries_tgs tg;
-        s16 j;
-
-        dbg_scratch[i] = s[i];
-        dbg_scratch[i+1] = 0;
-        infix_preproc(dbg_scratch, escratch);
-        err = infix_1(escratch, fscratch, &ss);
-        infix_expand(fscratch, gscratch);
-        v = ms_peek(&ms, &dv, &tg, 0);
-        if (debug_N) { printf("eval "); }
-        for(j=(s16)strlen(gscratch); j<27; j++) {
-          printf(" ");
-        }
-        printf("%s = ", gscratch);
-        spfg(k_nominal_digits, v); /* printf(fmt_g_nom_fixed, v); */
-        if (dv != k_0) {
-          printf(" (d/dx = ");
-          printf(fmt_g_diff, dv);
-          printf(")");
-        }
-        printf(" %s\n", tagname(tg));
-      }
-    }
+  ms_init(&ctx.ms);
+  ctx.trace = show_work || debug_N;
+  err = ries_eval((const char *)expr, eval_effects, MAX_ELEN, &ctx, eval_step);
+  if (!err) {
+    ries_val result = ms_peek(&ctx.ms, dx, tags, sptr);
+    if (val) { *val = result; }
   }
-
-  { /* Store any requested results in the pointers passed to us */
-    ries_val v;
-    v = ms_peek(&ms, dx, tags, sptr);
-    if (val) { *val = v; }
-  }
-
-  return 0;
-} /* End of eval */
+  return err;
+}
 
 /* try.solve does most of the algebraic manipulation to convert an
 equation into the form "x = ...". If there are multiple x's in the
@@ -9274,6 +9236,7 @@ void add_symbol(symbol sym, const char * name_forth, const char * name_infix,
   }
 
   sym_attrs[sym].seft = seft;
+  eval_effects[sym] = seft;
 
   if (IS_PHANTOM(sym)) {
     return;

@@ -3,6 +3,7 @@ mod decimal;
 mod eval;
 mod format;
 mod index;
+mod interpreter;
 mod native;
 mod select;
 use decimal::Decimal;
