@@ -13,7 +13,6 @@ pub unsafe extern "C" fn ries_format_digits(
     digits: *const u8,
     precision: usize,
 ) {
-    let out = slice::from_raw_parts_mut(out, length);
     let digits = slice::from_raw_parts(digits, precision);
     let d = std::str::from_utf8(digits)
         .ok()
@@ -22,7 +21,7 @@ pub unsafe extern "C" fn ries_format_digits(
     if sign != 0 {
         text.push(char::from(sign));
     }
-    let end = out.len() - 1;
+    let end = length - 1;
     let space = end - text.len();
     if let Some(d) = d {
         let tail = d.trim_end_matches('0');
@@ -70,8 +69,9 @@ pub unsafe extern "C" fn ries_format_digits(
         text.push_str("fmt-err");
     }
     let n = text.len().min(end);
-    out[..n].copy_from_slice(&text.as_bytes()[..n]);
-    out[n] = 0;
+    // C may supply an uninitialized destination. Only write the result bytes.
+    std::ptr::copy_nonoverlapping(text.as_ptr(), out, n);
+    out.add(n).write(0);
 }
 
 #[cfg(test)]
