@@ -79,3 +79,35 @@ fn empty_numeric_operands_are_rejected_before_search() {
             .contains(&format!("{option} should be followed")));
     }
 }
+
+#[test]
+fn symbol_tuples_reset_separators_and_read_the_full_weight() {
+    let mut equations = Vec::new();
+    for weight in ["12.4:*", "000000000000000000000012.4:*"] {
+        let out = command(&binary())
+            .args([
+                "--symbol-names",
+                ":_:_",
+                ":p:old_name",
+                "--symbol-names",
+                ":~:~",
+                ":p:ring_pi~value",
+                "--symbol-weights",
+                weight,
+                "-Sx2p*",
+                "1.57",
+                "-l-2",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout).unwrap();
+        equations.push(
+            text.lines()
+                .find(|line| line.contains("2 x = ring_pi value"))
+                .unwrap()
+                .to_owned(),
+        );
+    }
+    assert_eq!(equations[0], equations[1]);
+}
