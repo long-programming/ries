@@ -5,6 +5,7 @@ mod format;
 mod forms;
 mod index;
 mod native;
+mod passes;
 mod profile;
 mod rules;
 mod select;
