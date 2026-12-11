@@ -3106,24 +3106,13 @@ underflow.
 #define MS_UV_MAX   ((MAX_ELEN)-1)
 #define MS_UNDO_MAX ((MAX_ELEN) * 2)
 #define MS_STK_MAX  (((MAX_ELEN)+1) >> 1)
+#include "verify/machine.h"
 typedef struct metastack {
-  ries_val uv[MS_UV_MAX]; /* undo values */
-  ries_dif udv[MS_UV_MAX];/* undo values (derivatives) */
-  ries_tgs utg[MS_UV_MAX];/* undo values (tags) */
-  s16    uvp;             /* undo values pointer */
-  s16    ms[MS_UNDO_MAX]; /* metastack (undo opcodes) */
-  s16    msp;             /* metastack pointer (undo opcodes index) */
-  ries_val s[MS_STK_MAX]; /* current stack */
-  ries_dif ds[MS_STK_MAX];/* stack of derivatives for LHS */
-  ries_tgs tg[MS_STK_MAX];/* tags, e.g. integer or rational */
-  s16    sp;              /* stack pointer */
+  struct ries_stack state;
+  struct ries_operand values[MS_UNDO_MAX+1];
+  struct ries_position history[MS_UNDO_MAX+1];
 } metastack;
-/* the metastack undo opcodes. If you wanted to support more than simple
-   push and pop you would add another opcode for each operation (example:
-   a modify-in-place operator, something which normally requires a pop
-   followed by a push) */
-#define MSO_PUSH 1
-#define MSO_POP  2
+_Static_assert(MS_UNDO_MAX <= UINT16_MAX, "expression exceeds the stack index range");
 
 /* "pe" stands for "partial expression". This struct is used by the
    recursive expression generator. Typically about half of its symbols
@@ -3598,10 +3587,7 @@ int bitcount(unsigned long x);
 void thrash_check(long alloced);
 
 void ms_init(metastack *ms);
-void ms_push(metastack *ms, ries_val x, ries_dif dx, ries_tgs tags);
-ries_val ms_pop(metastack *ms, ries_dif *diff, ries_tgs * tags);
 ries_val ms_peek(metastack *ms, ries_dif *diff, ries_tgs * tag, s16 *sptr);
-void ms_undo(metastack *ms);
 
 double arctan2(double a, double b);
 long double arctan2l(long double a, long double b);
@@ -3835,21 +3821,6 @@ ries_val ries_intpow(ries_val x, int p)
     if (n) { x *= x; }
   }
   return p < 0 ? 1 / value : value;
-#endif
-}
-
-/* The square and its optional derivative share a single native operation. */
-static ries_val square_value(ries_val a, double da, double *derivative)
-{
-#if defined(RIES_NATIVE_F64)
-  return ries_square64((double)a, da, derivative);
-#elif defined(RIES_NATIVE_X87)
-  ries_val result;
-  ries_square80(&a, da, &result, derivative);
-  return result;
-#else
-  if (derivative) { *derivative = (double)(2 * a * da); }
-  return a * a;
 #endif
 }
 
@@ -4662,151 +4633,36 @@ static expr *allocate_expr(void)
    max undo stack: 5
 -----------------------------------------------------------------------------*/
 
-void ms_init(metastack *ms)
-{
-  ms->uvp = 0;
-  ms->msp = 0;
-  ms->sp = 0;
-}
-
 #define dbl(x) ((double)(x))
 
-/* ms.push does a standard PUSH operation. */
-void ms_push(metastack *ms, ries_val x, ries_dif dx, ries_tgs tags)
+static void stack_trace(unsigned char event, size_t sp, size_t actions, size_t saved,
+                        const struct ries_operand *v)
 {
-  s16 sp, msp;
-
-  /* push x */
-  sp = ms->sp;
-
-  (ms->ds)[sp] = dx;
-  (ms->s)[sp] = x;
-  (ms->tg)[sp] = tags;
-
-  /* remember */
-  msp = ms->msp;
-  ms->ms[msp] = MSO_PUSH;
-
-  if (debug_m) {
-    printf("push %d %g (%g)%x '%d'\n", sp, dbl(x), dx, tags, msp);
-  }
-
-  /* for a push, we don't need to add any undo values */
-
-  sp++;
-  ms->sp = sp;
-  msp++;
-  ms->msp = msp;
+  if (event >= 3) { puts(event == 3 ? "undo-push" : "undo-pop"); return; }
+  printf("%s %zu %g (%g)%x '%zu'", event == 1 ? "push" : "pop", sp,
+         dbl(v->value.v), v->dx, v->tag, actions);
+  if (event == 2) { printf(" .%zu.", saved); }
+  printf("\n");
 }
 
-/* ms_pop does a standard POP operation. */
-ries_val ms_pop(metastack *ms, ries_dif *diff, ries_tgs * tags)
+void ms_init(metastack *ms)
 {
-  s16 sp, msp, uvp;
-  ries_val rv;
-  ries_dif drv;
-  ries_tgs tg;
-
-  /* pop a value */
-  sp = ms->sp;
-  sp--;
-  rv = (ms->s)[sp];
-  drv = (ms->ds)[sp];
-  if (diff) {
-    *diff = drv;
-  }
-  tg = (ms->tg)[sp];
-  if (tags) {
-    *tags = tg;
-  }
-  ms->sp = sp;
-
-  /* remember the action and the data */
-  msp = ms->msp;
-  ms->ms[msp] = MSO_POP;
-
-  /* save the popped values in the undo list */
-  uvp = ms->uvp;
-  if (debug_m) {
-    printf("pop %d %g (%g)%x '%d' .%d.\n", sp, dbl(rv), drv, tg, msp, uvp);
-  }
-  ms->udv[uvp] = drv;
-  ms->uv[uvp] = rv;
-  ms->utg[uvp] = tg;
-
-  msp++;
-  ms->msp = msp;
-  uvp++;
-  ms->uvp = uvp;
-
-  return rv;
+  ms->history[0] = (struct ries_position){0, 0};
+  ms->state = (struct ries_stack) { ms->values, ms->history, 0,
+                       MS_STK_MAX, MS_UV_MAX, MS_UNDO_MAX, debug_m ? stack_trace : NULL };
 }
 
-/* ms_peek just lets you see what's on the top of the stack. */
-ries_val ms_peek(metastack *ms, ries_dif *diff, ries_tgs * tag, s16 *sptr)
+ries_val ms_peek(metastack *ms, ries_dif *diff, ries_tgs *tag, s16 *sptr)
 {
-  s16 sp;
-  ries_val rv;
-  ries_dif drv;
-  ries_tgs tg;
-
-  sp = (s16)((ms->sp)-1);
-  rv = ms->s[sp];
-  drv = ms->ds[sp];
-  if (diff) {
-    *diff = drv;
-  }
-  tg = ms->tg[sp];
-  if (tag) {
-    *tag = tg;
-  }
-  if (sptr) {
-    *sptr = sp;
-  }
-  if (debug_m) {
-    printf("peek %d %g (%g)%x\n", sp, dbl(rv), drv, tg);
-  }
-  return (rv);
+  struct ries_position pos = ms->history[ms->state.action_len];
+  size_t top = pos.depth - 1;
+  struct ries_operand *v = &ms->values[pos.top];
+  if (diff) { *diff = v->dx; }
+  if (tag) { *tag = v->tag; }
+  if (sptr) { *sptr = (s16)top; }
+  if (debug_m) { printf("peek %zu %g (%g)%x\n", top, dbl(v->value.v), v->dx, v->tag); }
+  return v->value.v;
 }
-
-/* ms_undo performs a metastack UNDO operation -- it returns the stack to the
-   state it was in before the most recent PUSH or POP. */
-void ms_undo(metastack *ms)
-{
-  s16 msp, opcode;
-
-  /* pop the opcode */
-  msp = ms->msp;
-  opcode = ms->ms[--msp];
-  ms->msp = msp;
-
-  if (opcode == MSO_PUSH) {
-    /* to undo a PUSH is easy -- just pop the SP. */
-    ms->sp--;
-    if (debug_m) { printf("undo-push\n"); }
-  } else {
-    s16 uvp, sp;
-    ries_val uv;
-    ries_dif udv;
-    ries_tgs tg;
-    /* undo a POP. This is like a PUSH except we have to retrieve the value
-       from the undo data. */
-    uvp = ms->uvp;
-    uvp--;
-    uv = ms->uv[uvp];
-    udv = ms->udv[uvp];
-    tg = ms->utg[uvp];
-    ms->uvp = uvp;
-
-    sp = ms->sp;
-    ms->ds[sp] = udv;
-    ms->s[sp] = uv;
-    ms->tg[sp] = tg;
-    sp++;
-    ms->sp = sp;
-    if (debug_m) { printf("undo-pop\n"); }
-  }
-} /* End of ms.undo */
 
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -5003,624 +4859,57 @@ Normally (as when exec() is called by ge.2 or canon.val) this is the
 target value, but when called by eval() for newton() or the
 --eval-expression command it might be set to another value.
  */
-s16 exec(metastack *ms, symbol op, s16 *undo_count, s16 do_dx)
+/* The scalar adapter preserves the selected libm (including msal) and
+   serves native long-double representations without a direct Rust backend. */
+static int native_math(int op, const union ries_raw *left, const union ries_raw *right,
+                       union ries_raw *out)
 {
-  ries_val a = 0; /* Argument 1 */
-  ries_val b = 0; /* Argument 2 */
-  ries_val lb;    /* Log of b */
-  ries_val rv;    /* Return value */
-  ries_dif da = 0;/* Derivatives */
-  ries_dif db = 0;
-  ries_dif drv;
-  ries_tgs tga;   /* Tags of arg 1 */
-  ries_tgs tgb;   /* Tags of arg 2 */
-  ries_tgs trv;   /* Tags of result */
-  int f1;         /* flag */
-
-  /* set default for derivative (overridden if we compute it) */
-  drv = (ries_dif)k_0;
-  tga = tgb = trv = TYPE_NONE;
-
-  switch(op) {
-    /* seft '0' ( -- ) symbols. These do nothing. */
-  case ' ' :
-    rv = 0; *undo_count = 0; break;  /* ' ' is a no-op */
-
-    /* Roll '(' or ')' operators might go here */
-
-    /* seft 'a' ( -- K ) symbols. For all constants the derivative is zero;
-       for X the derivative is 1.0 */
-  case '1' :
-    rv = k_1; ms_push(ms, rv, (ries_dif) k_0, TYPE_INT); *undo_count = 1; break;
-  case 'f' :
-    rv = k_phi; ms_push(ms, rv, (ries_dif) k_0, tg_phi); *undo_count = 1; break;
-  case '2' :
-    rv = k_2; ms_push(ms, rv, (ries_dif) k_0, TYPE_INT); *undo_count = 1; break;
-  case 'e' :
-    rv = k_e; ms_push(ms, rv, (ries_dif) k_0, tg_e); *undo_count = 1; break;
-  case '3' :
-    rv = k_3; ms_push(ms, rv, (ries_dif) k_0, TYPE_INT); *undo_count = 1; break;
-  case 'p' :
-    rv = k_pi; ms_push(ms, rv, (ries_dif) k_0, tg_pi); *undo_count = 1; break;
-  case '4' :
-    rv = k_4; ms_push(ms, rv, (ries_dif) k_0, TYPE_INT); *undo_count = 1; break;
-  case '5' :
-    rv = k_5; ms_push(ms, rv, (ries_dif) k_0, TYPE_INT); *undo_count = 1; break;
-  case '6' :
-    rv = k_6; ms_push(ms, rv, (ries_dif) k_0, TYPE_INT); *undo_count = 1; break;
-  case '7' :
-    rv = k_7; ms_push(ms, rv, (ries_dif) k_0, TYPE_INT); *undo_count = 1; break;
-  case '8' :
-    rv = k_8; ms_push(ms, rv, (ries_dif) k_0, TYPE_INT); *undo_count = 1; break;
-  case '9' :
-    rv = k_9; ms_push(ms, rv, (ries_dif) k_0, TYPE_INT); *undo_count = 1; break;
-
-  case 'x' :
-    rv = exec_x; drv = (ries_dif) k_1;
-    ms_push(ms, rv, drv, g_targ_tags); *undo_count = 1; break;
-
-    /* seft 'b' ( arg -- val ) symbols */
-  case 'I' :        /* Identity: used only when all other seft-b symbols
-                       have been excluded */
-    a = ms_pop(ms, &da, &tga);
-    rv = a;
-    drv = da;
-    trv = tga;
-    ms_push(ms, rv, drv, trv); *undo_count = 2;
-    break;
-
-  case 'n' :        /* negate */
-    /* n(a+bi) = -a + -bi */
-    a = ms_pop(ms, &da, &tga);
-    if (do_dx) {
-      drv = - da;
-    }
-    rv = -a;
-    trv = tga;
-    ms_push(ms, rv, drv, trv); *undo_count = 2;
-    break;
-
-  case 'r' :         /* reciprocal */
-    /* r(a+bi) = (a-bi) / (a^2 + b^2) */
-    a = ms_pop(ms, &da, &tga); *undo_count = 1;
-    if (a == k_0) {
-      return ERR_EXEC_DIV_ZERO;
-    }
-    if (do_dx) {
-      drv = (ries_dif) (( - da) / (a * a));
-    }
-    if (!((drv < k_d_inf) && (drv > k_d_ninf))) {
-      return ERR_EXEC_ILLEGAL_DERIV;
-    }
-    rv = k_1 / a;
-    /* Int become rational, everything else stays the same */
-    trv = TGMIN(tga, TYPE_RAT); /* tgs-manip */
-    ms_push(ms, rv, drv, trv); *undo_count = 2;
-    break;
-
-  case 's' :        /* squared */
-    a = ms_pop(ms, &da, &tga);
-    rv = square_value(a, da, do_dx ? &drv : NULL);
-    trv = tga;
-    ms_push(ms, rv, drv, trv); *undo_count = 2;
-    break;
-
-  case 'q' :         /* square root */
-    /* q(a+bi) is the conjugate with the same imaginary sign as bi.
-       for example, q(i) = (1+i)/sqrt(2); q(-i) = (1-i)/sqrt(2) */
-    a = ms_pop(ms, &da, &tga); *undo_count = 1;
-    if (a < k_0) {
-      return ERR_EXEC_ROOT_NEG;
-    }
-    rv = SQRT(a);
-    if (do_dx) {
-      drv = (ries_dif) (da / (k_2 * rv));
-    }
-    /* tgs-manip: Try to determine if it was a perfect square and tag result
-       accordingly. This happens if target is 143 and we're computing [x1-q] */
-    if (   (tga == TYPE_INT)
-        && (rv < 1.0e6)
-        && (rv == FLOOR(rv))) {
-      trv = TYPE_INT;
-    } else {
-      trv = TGMIN(TYPE_CONS, tga);
-    }
-    ms_push(ms, rv, drv, trv); *undo_count = 2;
-    break;
-
-  case 'l' :         /* ln */
-    a = ms_pop(ms, &da, &tga); *undo_count = 1;
-    if (g_restrict_exponents) {
-      if ((da != 0) /* a is a subexpression containing x */
-       || (tga < g_restrict_exponents)) {
-        return ERR_EXEC_ILLEGAL_EXPONENT;
-      }
-    }
-    if (a <= k_0) {
-      return ERR_EXEC_LOG_NEG;
-    }
-    if (FABS(a - 1.0) <= k_sig_loss) {
-      /* Loss-of-significance error. For example ln(1.00023)=2.3e-4.
-         The input 1.00023 has 6 significant figures but the value
-         2.3e-4 only has 2. */
-      return ERR_EXEC_SIG_LOSS;
-    }
-    if (do_dx) {
-      drv = (ries_dif) (da / a);
-    }
-    if (!((drv < k_d_inf) && (drv > k_d_ninf))) {
-      return ERR_EXEC_ILLEGAL_DERIV;
-    }
-    rv = LOG(a);
-    trv = TGMIN(tga, TYPE_TCEL); /* tgs-manip */
-    ms_push(ms, rv, drv, trv); *undo_count = 2;
-    break;
-
-  case 'E' :         /* e ^ X */
-    /* E(a+bi) = e^x (cos b + sin b i) */
-    a = ms_pop(ms, &da, &tga); *undo_count = 1;
-    if (g_restrict_exponents) {
-      if ((da != 0) /* a is a subexpression containing x */
-       || (tga < g_restrict_exponents)) {
-        return ERR_EXEC_ILLEGAL_EXPONENT;
-      }
-    }
-    if (a > k_eXlim) {
-      return ERR_EXEC_OVERFLOW;
-    }
-    if (FABS(a) < k_sig_loss) {
-      /* Loss-of-significance error, e.g. "e^0.0001" */
-      return ERR_EXEC_SIG_LOSS;
-    }
-    rv = EXP(a);
-    if (rv == k_0) {
-      return ERR_EXEC_SIG_LOSS; /* A finite real exponential cannot be zero. */
-    }
-    if (do_dx) {
-      drv = (ries_dif) (rv * da);
-      if (da != k_0 && drv == k_0) {
-        return ERR_EXEC_ZERO_DERIV;
-      }
-    }
-    trv = TGMIN(tga, TYPE_TCEL); /* tgs-manip */
-    ms_push(ms, rv, drv, trv); *undo_count = 2;
-    break;
-
-  case 'S' :        /* sine */
-    /* d/dx sin(u) = cos(u) */
-    a = ms_pop(ms, &da, &tga); *undo_count = 1;
-    if (g_restrict_trig_args) {
-      if ((da != 0) /* a is a subexpression containing x */
-       || (tga < g_restrict_trig_args)) {
-        return ERR_EXEC_TRIG_ARGTYPE;
-      }
-    }
-    a *= k_sincos_arg_scale;
-    /* This is to eliminate nonsense "solutions" like "sin(X^9) = 1/4"
-       Note that if we're comparing to pi, the "equal" case doesn't matter
-       because sin(pi)=0 and cos(pi)=-1, etc. so we can generate the error
-       when a==pi without losing ny useful solutions. However if the max_arg
-       option is not 1, then the foregoing no longer applies. */
-    if ((a > (k_pi * k_sincos_max_arg))
-     || (-a > (k_pi * k_sincos_max_arg)))
-    {
-      return ERR_EXEC_TRIG_RANGE;
-    }
-    rv = SIN(a);
-    if (FABS(rv) > k_sin_clip) {
-      /* This is to eliminate stuff like "sin(pi/2 + 0.00001) = 1"
-         %%% This is partly redundant with testing dx < k_vanished.dx.
-         If x=pi/2+0.00001 then the derivative will be really small and
-         it's a meaningless solution. On the other hand, sin(pi/2 + 0.00001)
-         itself is sufficiently precise (there is no loss of significant
-         figures) and might be of interest. */
-      return ERR_EXEC_TRIG_LOW_DX;
-    }
-    if (FABS(COS(a)) < k_sig_loss) {
-      /* Significance is lost when the value of sin is near +- 1 */
-      return ERR_EXEC_SIG_LOSS;
-    }
-    if (FABS(rv) < (FABS(a) * k_sig_loss)) {
-      /* Loss-of-significance error, e.g. "sin(pi+0.0001)" */
-      return ERR_EXEC_SIG_LOSS;
-    }
-    if (do_dx) {
-      drv = (ries_dif) (COS(a) * k_sincos_arg_scale * da);
-      if (FABS(drv) < (FABS(da) * k_sig_loss)) {
-        return ERR_EXEC_SIG_LOSS;
-      }
-    }
-    /* tgs-manip: if k_sincos_arg_scale is pi, rational arg -> algebraic */
-    if (g_trig_scale_default) {
-      trv = (tga >= TYPE_RAT) ? TYPE_ALG : TYPE_NONE;
-    } else {
-      trv = TYPE_NONE;
-    }
-    ms_push(ms, rv, drv, trv); *undo_count = 2;
-    break;
-
-  case 'C' :        /* cosine */
-    /* d/dx cos(u) = - sin(u) */
-    a = ms_pop(ms, &da, &tga); *undo_count = 1;
-    if (g_restrict_trig_args) {
-      if ((da != 0) /* a is a subexpression containing x */
-       || (tga < g_restrict_trig_args)) {
-        return ERR_EXEC_TRIG_ARGTYPE;
-      }
-    }
-    a *= k_sincos_arg_scale;
-    /* Same comment as above (in SIN function section) */
-    if ((a > (k_pi * k_sincos_max_arg))
-     || (-a > (k_pi * k_sincos_max_arg)))
-    {
-      return ERR_EXEC_TRIG_RANGE;
-    }
-    rv = COS(a);
-    if (FABS(rv) < (FABS(a) * k_sig_loss)) {
-      /* Loss-of-significance error, e.g. "cos(pi/2.0001)" */
-      return ERR_EXEC_SIG_LOSS;
-    }
-    if (FABS(SIN(a)) < k_sig_loss) {
-      /* Significance is lost when the value of cos is near +- 1 */
-      return ERR_EXEC_SIG_LOSS;
-    }
-    if (FABS(rv) > k_sin_clip) {
-      /* This is to eliminate stuff like "cos(0.00001) = 1" */
-      return ERR_EXEC_TRIG_LOW_DX;
-    }
-    if (do_dx) {
-      drv = (ries_dif) (k_0 - (SIN(a) * k_sincos_arg_scale * da));
-    }
-    /* tgs-manip: if k_sincos_arg_scale is pi, rational arg -> algebraic */
-    if (g_trig_scale_default) {
-      trv = (tga >= TYPE_RAT) ? TYPE_ALG : TYPE_NONE;
-    } else {
-      trv = TYPE_NONE;
-    }
-    ms_push(ms, rv, drv, trv); *undo_count = 2;
-    break;
-
-  case 'T' :        /* tangent */
-    /* d/dx tan(u) = (1 + tan^2(u)) du */
-    a = ms_pop(ms, &da, &tga); *undo_count = 1;
-    if (g_restrict_trig_args) {
-      if ((da != 0) /* a is a subexpression containing x */
-       || (tga < g_restrict_trig_args)) {
-        return ERR_EXEC_TRIG_ARGTYPE;
-      }
-    }
-    a *= k_sincos_arg_scale;
-    /* Same comment as above (in SIN function section) */
-    if ((a > (k_pi * k_sincos_max_arg))
-     || (-a > (k_pi * k_sincos_max_arg)))
-    {
-      return ERR_EXEC_TRIG_RANGE;
-    }
-    rv = TAN(a);
-    if (FABS(rv) > (1 / k_sig_loss)) {
-      /* Loss-of-significance error, e.g. "tan(pi/2.0001)" */
-      return ERR_EXEC_SIG_LOSS;
-    }
-    if ((a!=0) && (FABS(rv/a) < k_sig_loss)) {
-      /* Significance is lost when the value of tangent is near zero
-         (except when the argument is also near zero) */
-      return ERR_EXEC_SIG_LOSS;
-    }
-    if (do_dx) {
-      drv = (ries_dif) (k_sincos_arg_scale * (1.0 + rv*rv) * da);
-    }
-    /* tgs-manip: if k_sincos_arg_scale is pi, rational arg -> algebraic */
-    if (g_trig_scale_default) {
-      trv = (tga >= TYPE_RAT) ? TYPE_ALG : TYPE_NONE;
-    } else {
-      trv = TYPE_NONE;
-    }
-    ms_push(ms, rv, drv, trv); *undo_count = 2;
-    break;
-
-  /* 'G' Gamma function would go here */
-
-  case 'W':  /* Lambert W function */
-    a = ms_pop(ms, &da, &tga); *undo_count = 1;
-    if (a < k_ern) {
-      /* If x is less than -1/e, W(x) has complex values. This is kind of like
-         taking the logarithm of a negative number, so we'll use that error. */
-      return ERR_EXEC_LOG_NEG;
-    }
-    rv = LAMBERTW(a);
-    if (do_dx) {
-      if (rv <= -1.0) {
-        /* At W(x) = -1 the derivative is undefined (infinite) and if we get
-           W(x) < -1 there was roundoff error in evaluating W(x) */
-        return ERR_EXEC_ILLEGAL_DERIV;
-      } else if (FABS(a) < 1.0e-30) {
-        /* The derivative calculation involves "W(x)/x" which approaches 1 as x
-           approaches 0 and involves loss of precision, but that's not a
-           problem. However when x gets very small we might have underflow,
-           and when it is exactly 0 we need to avoid the division. We do this
-           by removing "rv" from the numerator and "a" from the denominator. */
-        drv = (ries_dif) (da / (rv + 1.0));
-      } else {
-        drv = (ries_dif) (da * rv / (a * (rv + 1.0)));
-      }
-    }
-    if (!((drv < k_d_inf) && (drv > k_d_ninf))) {
-      return ERR_EXEC_ILLEGAL_DERIV;
-    }
-    /* Values of W(x) are considered "transcendental" */
-    trv = TGMIN(tga, TYPE_TRAN); /* tgs-manip */
-    ms_push(ms, rv, drv, trv); *undo_count = 2;
-    break;
-
-    /* seft 'c' ( arg1 arg2 -- val ) symbols */
-  case '-' :
-    b = ms_pop(ms, &db, &tgb);
-    a = ms_pop(ms, &da, &tga); *undo_count = 2;
-    /* this operator shares the loss-of-significance tests with '+' */
-    b = - b; db = - db;
-    goto add_common;
-
-  case '+' :
-    b = ms_pop(ms, &db, &tgb);
-    a = ms_pop(ms, &da, &tga); *undo_count = 2;
-  add_common: ;
-    rv = a + b;
-    if ((FABS(a) < (FABS(b) * k_sig_loss))
-        || (FABS(b) < (FABS(a) * k_sig_loss)) ) {
-      /* loss-of-significance error, e.g. "1 + e^(5^2)"
-         In addition to the risk of meaningless tautologies like
-         "x^2 = 2" followed by "x^2+e^(e^pi) = e^(e^pi)+2",
-         this test is also useful for pruning: the expression
-         "1 + e^(5^2)" is useless to us because there is no way to
-         distinguish it from the simpler expression "e^(5^2)" */
-      /* 20120505: If (a+b)-b == a, then no information has been lost,
-         so we allow the operation to be performed. This is very important
-         for -i (integer subexpressions) when x>100. */
-      if (((rv - b) != a) || ((rv - a) != b)) {
-        return ERR_EXEC_SIG_LOSS;
-      }
-    }
-    if ((FABS(rv) < (FABS(a) * k_sig_loss))
-        || (FABS(rv) < (FABS(b) * k_sig_loss)) ) {
-      /* another loss-of-significance error, e.g. "1e40 - (1e40+1)" */
-      /* 20120505: Similarly, when a sum is of lesser magnitude
-         than both of the addends, it is sometimes an exact result. This
-         is particularly common if the smaller addend was an integer,
-         as in 143 + (-1). */
-      if (((rv - b) != a) || ((rv - a) != b)) {
-        return ERR_EXEC_SIG_LOSS;
-      }
-    }
-    if (do_dx) {
-      drv = da + db;
-    }
-    trv = TGMIN(tga, tgb); /* tgs-manip: Only rational if both terms were rational;
-                        likewise for integer */
-    ms_push(ms, rv, drv, trv); *undo_count = 3;
-    break;
-
-  case '*' :
-    /* d/dx u v = v du + u dv */
-    b = ms_pop(ms, &db, &tgb);
-    a = ms_pop(ms, &da, &tga);
-    if (do_dx) {
-      drv = (ries_dif) ((b * da) + (a * db));
-    }
-    rv = a * b;
-    trv = TGMIN(tga, tgb); /* tgs-manip: INT*INT->INT; INT*RAT -> RAT; RAT*RAT->RAT;
-                            (anything)*NONE->NONE */
-    ms_push(ms, rv, drv, trv); *undo_count = 3;
-    break;
-
-  case '/' :
-    /* d/dx u/v = (v du - u dv) / v^2 */
-    b = ms_pop(ms, &db, &tgb); *undo_count = 1;
-    if (b == k_0) {
-      return ERR_EXEC_DIV_ZERO;
-    }
-    a = ms_pop(ms, &da, &tga); *undo_count = 2;
-    if (do_dx) {
-      drv = (ries_dif) (((b * da) - (a * db)) / (b * b));
-    }
-    if (!((drv < k_d_inf) && (drv > k_d_ninf))) {
-      return ERR_EXEC_ILLEGAL_DERIV;
-    }
-    rv = a / b;
-    if ((tga >= TYPE_RAT) && (tgb >= TYPE_RAT)) {
-      /* tgs-manip: We have INT/INT, RAT/INT, or RAT/RAT any of which may cause
-         cancellation and result in an integer */
-      trv = (rv == FLOOR(rv)) ? TYPE_INT : TYPE_RAT;
-    } else {
-      trv = TGMIN(tga, tgb);
-    }
-    /*printf("a %f tg %x  b %f tg %x  ans %f tg %x\n",a,tga,b,tgb,rv,trv);*/
-    ms_push(ms, rv, drv, trv); *undo_count = 3;
-    break;
-
-  case '^' :        /* a to the power of b */
-    /* d/dx u^v = v u^(v-1) du + ln(u) u^v dv */
-    b = ms_pop(ms, &db, &tgb); *undo_count = 1;
-    if (g_restrict_exponents) {
-      if ((db != 0) /* b is a subexpression containing x */
-       || (tgb < g_restrict_exponents)) {
-        return ERR_EXEC_ILLEGAL_EXPONENT;
-      }
-    }
-    a = ms_pop(ms, &da, &tga); *undo_count = 2;
-    if (a <= k_0) {
-      /* This would give a complex answer except when b is an integer,
-         but in that case there will always be another expression that
-         gives the same value without needing to raise a negative number
-         to a power. */
-      return ERR_EXEC_POW_NEG_BASE;
-    }
-    if (FABS(b) < k_sig_loss) {
-      /* loss-of-significance error, e.g. "2^0.001" */
-      return ERR_EXEC_SIG_LOSS;
-    }
-    rv = POW(a, b);
-    if (do_dx) {
-      drv = (ries_dif) (rv * ( (b * da / a) + (LOG(a) * db) ));
-      if (!((drv < k_d_inf) && (drv > k_d_ninf))) {
-        return ERR_EXEC_ILLEGAL_DERIV;
-      }
-      if ((da || db) && (drv == k_0)) {
-        return ERR_EXEC_ZERO_DERIV;
-      }
-    }
-    if (tgb == TYPE_INT) { /* tgs-manip */
-      if (b >= 0) {
-        trv = tga;                   /* INT^+INT->INT; RAT^+INT->RAT */
-      } else {
-        trv = TGMIN(tga, TYPE_RAT);  /* INT^-INT->RAT; RAT^-INT->RAT */
-      }
-    } else if (tgb == TYPE_RAT) {
-      /* tgs-manip: if b is 1/2 or 1/4 or 1/8, treat as sqrt */
-      lb=FABS(b);
-      if ((lb == 0.5) || (lb == 0.25) || (lb == 0.125)) {
-        trv = TGMIN(tga, TYPE_CONS); /* We have sqrt(a) or 1/sqrt(a), etc. */
-      } else {
-        trv = TGMIN(tga, TYPE_ALG); /* Some other rational power/root */
-      }
-    } else if ((tgb == TYPE_CONS) || (tgb == TYPE_ALG)) {
-      trv = TGMIN(tga, TYPE_TCEL);
-    } else {
-      /* Exponent isn't even algebraic! */
-      trv = TGMIN(tga, tgb);
-    }
-    ms_push(ms, rv, drv, trv); *undo_count = 3;
-    break;
-
-  case 'v' :       /* the bth root of a, that is, a^(1/b) */
-    b = ms_pop(ms, &db, &tgb); *undo_count = 1;
-    if (g_restrict_exponents) {
-      if ((db != 0) /* b is a subexpression containing x */
-       || (tgb < g_restrict_exponents)) {
-        return ERR_EXEC_ILLEGAL_EXPONENT;
-      }
-    }
-    if (b == k_0) {
-      return ERR_EXEC_OVERFLOW;
-    }
-    if (FABS(b) > (1.0 / k_sig_loss)) {
-      /* loss-of-significance error, e.g. "100000,/2" */
-      return ERR_EXEC_SIG_LOSS;
-    }
-    a = ms_pop(ms, &da, &tga); *undo_count = 2;
-    f1 = 0;
-    if (b == k_3) {
-      /* Cube root can handle any argument */
-      if (a < k_0) {
-        a = -a;
-        f1 = 1;
-      }
-    } else if (a < k_0) {
-      return ERR_EXEC_ROOT_NEG;
-    }
-    rv = POW(a, k_1 / b);
-    if (do_dx) {
-      drv = (ries_dif) (rv * ( (da / (a * b)) - (LOG(a) * db / (b*b)) ));
-      if ((da || db) && (drv == k_0)) {
-        return ERR_EXEC_ZERO_DERIV;
-      }
-    }
-    if (f1) {
-      rv = -rv;
-    }
-    if (!((drv < k_d_inf) && (drv > k_d_ninf))) {
-      return ERR_EXEC_ILLEGAL_DERIV;
-    }
-    if (tgb >= TYPE_RAT) { /* tgs-manip */
-      lb=FABS(b);
-      if ((lb==2.0) || (lb==4.0) || (lb==8.0)) {
-        trv = TGMIN(tga, TYPE_CONS); /* sqrt(a) or 1/sqrt(a) */
-      } else {
-        trv = TGMIN(tga, TYPE_ALG); /* Some other rational power/root */
-        /* NOTE: If b is an integer reciprocal then this would be like
-           raising to an integer power, but the search will have found
-           that first anyway */
-      }
-    } else if ((tgb == TYPE_CONS) || (tgb == TYPE_ALG)) {
-      trv = TGMIN(tga, TYPE_TCEL);
-    } else {
-      /* Radix isn't even algebraic! */
-      trv = TGMIN(tga, tgb);
-    }
-    ms_push(ms, rv, drv, trv); *undo_count = 3;
-    break;
-
-  case 'L' :       /* [<a><b>L] is the log base b of a, that is, ln(a)/ln(b) */
-    b = ms_pop(ms, &db, &tgb); *undo_count = 1;
-    if (g_restrict_exponents) {
-      if ((db != 0) /* b is a subexpression containing x */
-       || (tgb < g_restrict_exponents)) {
-        return ERR_EXEC_ILLEGAL_EXPONENT;
-      }
-    }
-    if ((b <= k_0) || (b == k_1)) {
-      return ERR_EXEC_LOG_BAD_BASE;
-    }
-    if (FABS(1.0 - b) < k_sig_loss) {
-      /* loss-of-significance error, e.g. "log_0.999(2)" or "log_1.001(2)" */
-      return ERR_EXEC_SIG_LOSS;
-    }
-    a = ms_pop(ms, &da, &tga); *undo_count = 2;
-    if (g_restrict_exponents) {
-      if ((da != 0) /* a is a subexpression containing x */
-       || (tga < g_restrict_exponents)) {
-        return ERR_EXEC_ILLEGAL_EXPONENT;
-      }
-    }
-    if (a <= k_0) {
-      return ERR_EXEC_LOG_NEG;
-    }
-    if (FABS(a - 1.0) <= k_sig_loss) {
-      /* loss-of-significance error, e.g. "log_2(1.00001)" */
-      return ERR_EXEC_SIG_LOSS;
-    }
-    lb = LOG(b);
-    rv = LOG(a) / lb;
-    if (do_dx) {
-      drv = (ries_dif) ((da / (a * lb)) - (rv * db / (b * lb)));
-      if (!((drv < k_d_inf) && (drv > k_d_ninf))) {
-        return ERR_EXEC_ILLEGAL_DERIV;
-      }
-      if ((da || db) && (drv == k_0)) {
-        return ERR_EXEC_ZERO_DERIV;
-      }
-    }
-    trv = TGMIN(tga, TGMIN(tgb, TYPE_TCEL)); /* tgs-manip */
-    ms_push(ms, rv, drv, trv); *undo_count = 3;
-    break;
-
-  case 'A' :       /* atan2 function (quadrant-correct arctangent) */
-    b = ms_pop(ms, &db, 0);
-    a = ms_pop(ms, &da, 0); *undo_count = 2;
-    rv = ARCTAN2(a,b);
-    if (do_dx) {
-      long double scale = fmaxl(FABS(a), FABS(b));
-      if (!isfinite(scale) || scale == 0 || (a == 0 && b < 0 && da != 0)) {
-        /* The principal angle has no derivative at the origin or across its cut. */
-        return ERR_EXEC_ILLEGAL_DERIV;
-      }
-      /* A power-of-two rescaling preserves cancellation in b*da - a*db. */
-      int exponent;
-      frexpl(scale, &exponent);
-      long double y = scalbnl(a, -exponent), x = scalbnl(b, -exponent);
-      long double cross = x * da - y * db;
-      drv = (ries_dif) scalbnl(cross / (x*x + y*y), -exponent);
-      if (!isfinite(drv)) { return ERR_EXEC_ILLEGAL_DERIV; }
-      if (cross != 0 && drv == 0) { return ERR_EXEC_ZERO_DERIV; }
-    }
-    trv = TYPE_NONE; /* tgs-manip */
-    ms_push(ms, rv, drv, trv); *undo_count = 3;
-    break;
-
-  default:
-    return ERR_EXEC_ILLEGAL_SYMBOL;
+  if (op == 'd') { out->v = (ries_val)left->d; return 0; }
+  ries_val a = left->v, b = right->v;
+  switch (op) {
+    case '+': out->v = a+b; break;
+    case '-': out->v = a-b; break;
+    case '*': out->v = a*b; break;
+    case '/': out->v = a/b; break;
+    case 'n': out->v = -a; break;
+    case '|': out->v = FABS(a); break;
+    case '?': return a<b ? -1 : (a==b ? 0 : (a>b ? 1 : 2));
+    case 'D': out->d = (double)a; break;
+    case 'q': out->v = SQRT(a); break;
+    case 'F': out->v = FLOOR(a); break;
+    case 'l': out->v = LOG(a); break;
+    case 'E': out->v = EXP(a); break;
+    case 'B': out[0].v = SIN(a); out[1].v = COS(a); break;
+    case 'T': out->v = TAN(a); break;
+    case '^': out->v = POW(a,b); break;
+    case 'A': out->v = ARCTAN2(a,b); break;
+    case 'W': out->v = LAMBERTW(a); break;
   }
+  return 0;
+}
 
-  if (debug_r) {
+/* atan2 uses long-double intermediates even when search values are doubles. */
+static int angle_slope(const union ries_raw *left, const union ries_raw *right,
+                       double da, double db, double *out)
+{
+  long double a=left->v, b=right->v, scale=fmaxl(fabsl(a),fabsl(b));
+  int exponent;
+  if (!isfinite(scale) || scale == 0 || (a == 0 && b < 0 && da != 0)) { return ERR_EXEC_ILLEGAL_DERIV; }
+  frexpl(scale, &exponent);
+  long double y=scalbnl(a,-exponent), x=scalbnl(b,-exponent);
+  long double cross=x*da-y*db;
+  *out = (double)scalbnl(cross/(x*x+y*y),-exponent);
+  if (!isfinite(*out)) { return ERR_EXEC_ILLEGAL_DERIV; }
+  return cross != 0 && *out == 0 ? ERR_EXEC_ZERO_DERIV : 0;
+}
+
+static void trace_exec(unsigned char op, int do_dx, const struct ries_operand *left,
+                       const struct ries_operand *right, const struct ries_operand *result)
+{
+  ries_val a=left->value.v, b=right->value.v, rv=result->value.v;
+  double da=left->dx, db=right->dx, drv=result->dx;
+  int tga=left->tag, tgb=right->tag, trv=result->tag;
+  {
     if (do_dx && sym_attrs[op].seft == 'c') {
       printf("exec %8.5g", dbl(a));
       printf(" (%8.5g)%x", da, tga);
@@ -5654,9 +4943,36 @@ s16 exec(metastack *ms, symbol op, s16 *undo_count, s16 do_dx)
     printf("\n");
   }
 
-  return 0;
-} /* End of exec() */
+}
 
+static struct ries_machine machine;
+static void init_machine(void)
+{
+  machine.constants[0].v=k_phi; machine.constants[1].v=k_e; machine.constants[2].v=k_pi;
+  machine.constants[3].v=k_sincos_arg_scale; machine.constants[4].v=k_pi*k_sincos_max_arg;
+  machine.constants[5].v=k_sin_clip; machine.constants[6].v=k_ern;
+  machine.x=&exec_x; machine.x_tag=&g_targ_tags;
+  machine.tags[0]=tg_phi; machine.tags[1]=tg_e; machine.tags[2]=tg_pi;
+  machine.exp_restrict=g_restrict_exponents; machine.trig_restrict=g_restrict_trig_args;
+  machine.default_scale=!!g_trig_scale_default;
+#if defined(RIES_NATIVE_F64)
+  machine.format=(sizeof(ries_val) == sizeof(double));
+#elif defined(RIES_NATIVE_X87)
+  machine.format=2;
+#endif
+  machine.native_bytes=sizeof(ries_val);
+  machine.sig_loss=k_sig_loss; machine.exp_limit=k_eXlim;
+  machine.math=native_math; machine.angle_slope=angle_slope;
+  machine.trace=debug_r ? trace_exec : NULL;
+}
+
+s16 exec(metastack *ms, symbol op, s16 *undo_count, s16 do_dx)
+{
+  size_t old = ms->state.action_len;
+  s16 err = ries_step(&machine, &ms->state, op, do_dx);
+  *undo_count = (s16)(ms->state.action_len - old);
+  return err;
+}
 
 /* F_ALLOC is the size used for fscratch, suitable for single-character infix
    format */
@@ -6498,7 +5814,7 @@ static short eval_step(void *opaque, unsigned char op, size_t i, int contains_x)
     ries_dif dv; ries_tgs tg; ries_val v;
     ctx->prefix[i] = op;
     ctx->prefix[i+1] = 0;
-    if (!ctx->ms.sp) { return 0; }
+    if (!ctx->ms.history[ctx->ms.state.action_len].depth) { return 0; }
     infix_preproc(ctx->prefix, escratch);
     infix_1(escratch, fscratch, &ss);
     infix_expand(fscratch, gscratch);
@@ -8378,10 +7694,7 @@ s16 canonval(
 
 void decanon(metastack * ms, s16 muc)
 {
-  while(muc) {
-    ms_undo(ms);
-    muc--;
-  }
+  ries_undo(&ms->state, (size_t)muc);
 }
 
 /* Called only with a nonempty mask. */
@@ -8453,7 +7766,7 @@ stats_count ge_2(
         bpe->sym[ip] = 0;
         printf("prune partial exec error [%s) got %d\n", bpe->sym, err);
       }
-      while(muc) { ms_undo(ms); muc--; }
+      ries_undo(&ms->state, (size_t)muc);
       return 0;
     }
 
@@ -8470,7 +7783,7 @@ stats_count ge_2(
         spfg(k_usable_digits, curtop); /* printf(fmt_g_usable, curtop); */
         printf("\n");
       }
-      while(muc) { ms_undo(ms); muc--; }
+      ries_undo(&ms->state, (size_t)muc);
       prune_count += 1.0;
       return 0;
     }
@@ -8485,7 +7798,7 @@ stats_count ge_2(
           printf(" %s", tagname(cttg));
           printf("\n");
         }
-        while(muc) { ms_undo(ms); muc--; }
+        ries_undo(&ms->state, (size_t)muc);
         prune_count += 1.0;
         return 0;
       }
@@ -8504,7 +7817,7 @@ stats_count ge_2(
         printf(" %s", tagname(cttg));
         printf("\n");
       }
-      while(muc) { ms_undo(ms); muc--; }
+      ries_undo(&ms->state, (size_t)muc);
       prune_count += 1.0;
       return 0;
     }
@@ -8528,7 +7841,7 @@ stats_count ge_2(
         spfg(k_nominal_digits, curtop); /* printf(fmt_g_nominal, curtop); */
         printf("\n");
       }
-      while(muc) { ms_undo(ms); muc--; }
+      ries_undo(&ms->state, (size_t)muc);
       prune_count += 1.0;
       return 0;
     }
@@ -8554,7 +7867,7 @@ stats_count ge_2(
           printf(" %s", tagname(cttg));
           printf("\n");
         }
-        while(muc) { ms_undo(ms); muc--; }
+        ries_undo(&ms->state, (size_t)muc);
         prune_count += 1.0;
         return 0;
       }
@@ -8573,7 +7886,7 @@ stats_count ge_2(
           printf(" %s", tagname(cttg));
           printf("\n");
         }
-        while(muc) { ms_undo(ms); muc--; }
+        ries_undo(&ms->state, (size_t)muc);
         prune_count += 1.0;
         return 0;
       }
@@ -8619,7 +7932,7 @@ stats_count ge_2(
         printf(" %s", tagname(cttg));
         printf("\n");
       }
-      while(muc) { ms_undo(ms); muc--; }
+      ries_undo(&ms->state, (size_t)muc);
       prune_count += 1.0;
       return 0;
     } else if (curtop < g_min_equ_val) {
@@ -8628,7 +7941,7 @@ stats_count ge_2(
         spfg(k_usable_digits, curtop);
         printf(" too low\n");
       }
-      while(muc) { ms_undo(ms); muc--; }
+      ries_undo(&ms->state, (size_t)muc);
       prune_count += 1.0;
       return 0;
     } else if (curtop > g_max_equ_val) {
@@ -8637,7 +7950,7 @@ stats_count ge_2(
         spfg(k_usable_digits, curtop);
         printf(" too high\n");
       }
-      while(muc) { ms_undo(ms); muc--; }
+      ries_undo(&ms->state, (size_t)muc);
       prune_count += 1.0;
       return 0;
     } else {
@@ -8651,7 +7964,7 @@ stats_count ge_2(
           bpe->sym[ip] = 0;
           printf("prune canonval exec error [%s) got %d\n", bpe->sym, err);
         }
-        while(uc) { ms_undo(ms); uc--; }
+        ries_undo(&ms->state, (size_t)uc);
         return 0; /* Don't count this as a valid generated expression. */
       }
       /* Looks good so far, now try to insert in tree */
@@ -8690,7 +8003,7 @@ stats_count ge_2(
     }
 
     /* undo stack manipulation and return */
-    while(muc) { ms_undo(ms); muc--; }
+    ries_undo(&ms->state, (size_t)muc);
     return 1; /* We generated 1 item */
   } /* End of "if (ip >= base->flen)" */
 
@@ -8843,7 +8156,7 @@ stats_count ge_2(
   bpe->cplx = in_cpx;
 
   /* we're done with the IR's of this opcode */
-  while(muc) { ms_undo(ms); muc--; }
+  ries_undo(&ms->state, (size_t)muc);
 
   return n;
 } /* End of ge.2 */
@@ -11336,6 +10649,7 @@ int main(int nargs, char *argv[])
     ries_val x; ries_dif dx; ries_tgs tg;
     symbol * expr;
     exec_x = g_target;
+    init_machine();
     for(i=0; i<g_num_find_expr; i++) {
       expr = g_find_expr[i];
       printf("Evaluating postfix expression '%s'", expr);
@@ -11594,6 +10908,7 @@ int main(int nargs, char *argv[])
 #endif
 
   /* generate and print solutions */
+  init_machine();
   for (int kind = 0; kind < 3; kind++) {
     for (int i = 0; i < *alphabet[kind].count; i++) {
       symbol sym = alphabet[kind].list[i];

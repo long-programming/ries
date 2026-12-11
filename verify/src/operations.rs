@@ -1,0 +1,469 @@
+//! Postfix operations, first derivatives and numeric class propagation.
+use crate::scalar::{Machine, Portable, Real};
+use crate::stack::{Operand, Stack};
+
+const NONE: i16 = 0;
+const TRAN: i16 = 1;
+const TCEL: i16 = 2;
+const ALG: i16 = 3;
+const CONS: i16 = 4;
+const RAT: i16 = 5;
+const INT: i16 = 6;
+const DIV_ZERO: i16 = -1;
+const ROOT_NEG: i16 = -2;
+const LOG_NEG: i16 = -3;
+const OVERFLOW: i16 = -4;
+const TRIG_RANGE: i16 = -5;
+const TRIG_FLAT: i16 = -6;
+const LOSS: i16 = -7;
+const POW_NEG: i16 = -8;
+const BAD_BASE: i16 = -9;
+const UNKNOWN: i16 = -10;
+const EXP_TYPE: i16 = -20;
+const TRIG_TYPE: i16 = -21;
+const BAD_DX: i16 = -22;
+const ZERO_DX: i16 = -23;
+
+#[derive(Copy, Clone)]
+struct Term<N> {
+    v: N,
+    d: f64,
+    tag: i16,
+}
+impl<N: Real> Term<N> {
+    fn unpack(x: Operand, m: &Machine) -> Self {
+        Self {
+            v: N::load(x.value, m),
+            d: x.dx,
+            tag: x.tag,
+        }
+    }
+    fn pack(self) -> Operand {
+        Operand {
+            value: self.v.pack(),
+            dx: self.d,
+            tag: self.tag,
+        }
+    }
+    fn restricted(self, min: i16) -> bool {
+        min != 0 && (self.d != 0.0 || self.tag < min)
+    }
+}
+fn finite(d: f64) -> Result<f64, i16> {
+    if d.is_finite() {
+        Ok(d)
+    } else {
+        Err(BAD_DX)
+    }
+}
+fn nonzero(d: f64, variable: bool) -> Result<f64, i16> {
+    if variable && d == 0.0 {
+        Err(ZERO_DX)
+    } else {
+        Ok(d)
+    }
+}
+
+fn step<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(), i16> {
+    let num = |v| N::new(v, m);
+    let cfg = |i| N::load(m.constants[i], m);
+    let zero = num(0.0);
+    let blank = Term {
+        v: zero,
+        d: 0.0,
+        tag: NONE,
+    };
+    let (mut left, mut right) = (blank, blank);
+    let literal = match op {
+        b'1'..=b'9' => Some(Term {
+            v: num(f64::from(op - b'0')),
+            d: 0.0,
+            tag: INT,
+        }),
+        b'x' => Some(Term {
+            v: N::load(m.variable(), m),
+            d: 1.0,
+            tag: unsafe { *m.x_tag },
+        }),
+        b'f' | b'e' | b'p' => {
+            let i = match op {
+                b'f' => 0,
+                b'e' => 1,
+                _ => 2,
+            };
+            Some(Term {
+                v: cfg(i),
+                d: 0.0,
+                tag: m.tags[i],
+            })
+        }
+        _ => None,
+    };
+    let result = if let Some(v) = literal {
+        v
+    } else if op == b' ' {
+        blank
+    } else {
+        let binary = matches!(op, b'+' | b'-' | b'*' | b'/' | b'^' | b'v' | b'L' | b'A');
+        if binary {
+            right = Term::unpack(s.pop()?, m);
+            let b = right.v;
+            if matches!(op, b'^' | b'v' | b'L') && right.restricted(m.exp_restrict) {
+                return Err(EXP_TYPE);
+            }
+            match op {
+                b'/' if b == zero => return Err(DIV_ZERO),
+                b'v' if b == zero => return Err(OVERFLOW),
+                b'v' if b.abs() > num(1.0 / m.sig_loss) => return Err(LOSS),
+                b'L' if b <= zero || b == num(1.0) => return Err(BAD_BASE),
+                b'L' if (num(1.0) - b).abs() < num(m.sig_loss) => return Err(LOSS),
+                _ => {}
+            }
+        } else if !matches!(
+            op,
+            b'I' | b'n' | b'r' | b's' | b'q' | b'l' | b'E' | b'S' | b'C' | b'T' | b'W'
+        ) {
+            return Err(UNKNOWN);
+        }
+        left = Term::unpack(s.pop()?, m);
+        let (mut a, da, ta) = (left.v, left.d, left.tag);
+        let (mut b, mut db, tb) = (right.v, right.d, right.tag);
+        let mut d = 0.0;
+        let mut tag = ta;
+        let v = match op {
+            b'I' => {
+                d = da;
+                a
+            }
+            b'n' => {
+                if dx {
+                    d = -da;
+                }
+                -a
+            }
+            b'r' => {
+                if a == zero {
+                    return Err(DIV_ZERO);
+                }
+                if dx {
+                    d = finite((num(-da) / (a * a)).double())?;
+                }
+                tag = ta.min(RAT);
+                num(1.0) / a
+            }
+            b's' => {
+                if dx {
+                    d = (num(2.0) * a * num(da)).double();
+                }
+                a * a
+            }
+            b'q' => {
+                if a < zero {
+                    return Err(ROOT_NEG);
+                }
+                let v = a.math(b'q', a, m);
+                if dx {
+                    d = (num(da) / (num(2.0) * v)).double();
+                }
+                if ta != INT || v >= num(1e6) || v != v.math(b'F', v, m) {
+                    tag = ta.min(CONS);
+                }
+                v
+            }
+            b'l' | b'E' => {
+                if left.restricted(m.exp_restrict) {
+                    return Err(EXP_TYPE);
+                }
+                tag = ta.min(TCEL);
+                if op == b'l' {
+                    if a <= zero {
+                        return Err(LOG_NEG);
+                    }
+                    if (a - num(1.)).abs() <= num(m.sig_loss) {
+                        return Err(LOSS);
+                    }
+                    if dx {
+                        d = finite((num(da) / a).double())?;
+                    }
+                    a.math(b'l', a, m)
+                } else {
+                    if a > num(m.exp_limit) {
+                        return Err(OVERFLOW);
+                    }
+                    if a.abs() < num(m.sig_loss) {
+                        return Err(LOSS);
+                    }
+                    let v = a.math(b'E', a, m);
+                    if v == zero {
+                        return Err(LOSS);
+                    }
+                    if dx {
+                        d = nonzero((v * num(da)).double(), da != 0.)?;
+                    }
+                    v
+                }
+            }
+            b'S' | b'C' | b'T' => {
+                if left.restricted(m.trig_restrict) {
+                    return Err(TRIG_TYPE);
+                }
+                let scale = cfg(3);
+                a = a * scale;
+                left.v = a;
+                if a.abs() > cfg(4) {
+                    return Err(TRIG_RANGE);
+                }
+                let (v, other) = match op {
+                    b'S' => a.sin_cos(m),
+                    b'C' => {
+                        let (sin, cos) = a.sin_cos(m);
+                        (cos, sin)
+                    }
+                    _ => (a.math(op, a, m), zero),
+                };
+                let loss = num(m.sig_loss);
+                if op == b'T' {
+                    if v.abs() > num(1. / m.sig_loss) || (a != zero && (v / a).abs() < loss) {
+                        return Err(LOSS);
+                    }
+                    if dx {
+                        d = (scale * (num(1.) + v * v) * num(da)).double();
+                    }
+                } else if op == b'S' {
+                    if v.abs() > cfg(5) {
+                        return Err(TRIG_FLAT);
+                    }
+                    let cos = other;
+                    if cos.abs() < loss || v.abs() < a.abs() * loss {
+                        return Err(LOSS);
+                    }
+                    if dx {
+                        d = (cos * scale * num(da)).double();
+                        if num(d).abs() < num(da).abs() * loss {
+                            return Err(LOSS);
+                        }
+                    }
+                } else {
+                    if v.abs() < a.abs() * loss {
+                        return Err(LOSS);
+                    }
+                    let sin = other;
+                    if sin.abs() < loss {
+                        return Err(LOSS);
+                    }
+                    if v.abs() > cfg(5) {
+                        return Err(TRIG_FLAT);
+                    }
+                    if dx {
+                        d = (zero - sin * scale * num(da)).double();
+                    }
+                }
+                tag = if m.default_scale != 0 && ta >= RAT {
+                    ALG
+                } else {
+                    NONE
+                };
+                v
+            }
+            b'W' => {
+                if a < cfg(6) {
+                    return Err(LOG_NEG);
+                }
+                let v = a.math(b'W', a, m);
+                if dx {
+                    if v <= num(-1.) {
+                        return Err(BAD_DX);
+                    }
+                    d = finite(
+                        if a.abs() < num(1e-30) {
+                            num(da) / (v + num(1.))
+                        } else {
+                            num(da) * v / (a * (v + num(1.)))
+                        }
+                        .double(),
+                    )?;
+                }
+                tag = ta.min(TRAN);
+                v
+            }
+            b'+' | b'-' => {
+                if op == b'-' {
+                    b = -b;
+                    db = -db;
+                    right.v = b;
+                    right.d = db;
+                }
+                let v = a + b;
+                let low_a = a.abs() * num(m.sig_loss);
+                let low_b = b.abs() * num(m.sig_loss);
+                if (a.abs() < low_b || b.abs() < low_a || v.abs() < low_a || v.abs() < low_b)
+                    && (v - b != a || v - a != b)
+                {
+                    return Err(LOSS);
+                }
+                if dx {
+                    d = da + db;
+                }
+                tag = ta.min(tb);
+                v
+            }
+            b'*' => {
+                if dx {
+                    d = (b * num(da) + a * num(db)).double();
+                }
+                tag = ta.min(tb);
+                a * b
+            }
+            b'/' => {
+                if dx {
+                    d = finite(((b * num(da) - a * num(db)) / (b * b)).double())?;
+                }
+                let v = a / b;
+                tag = if ta.min(tb) >= RAT {
+                    if v == v.math(b'F', v, m) {
+                        INT
+                    } else {
+                        RAT
+                    }
+                } else {
+                    ta.min(tb)
+                };
+                v
+            }
+            b'^' => {
+                if a <= zero {
+                    return Err(POW_NEG);
+                }
+                if b.abs() < num(m.sig_loss) {
+                    return Err(LOSS);
+                }
+                let v = a.math(b'^', b, m);
+                if dx {
+                    d = nonzero(
+                        finite((v * (b * num(da) / a + a.math(b'l', a, m) * num(db))).double())?,
+                        da != 0. || db != 0.,
+                    )?;
+                }
+                let magnitude = b.abs();
+                tag = match tb {
+                    INT if b >= zero => ta,
+                    INT => ta.min(RAT),
+                    RAT if magnitude == num(0.5)
+                        || magnitude == num(0.25)
+                        || magnitude == num(0.125) =>
+                    {
+                        ta.min(CONS)
+                    }
+                    RAT => ta.min(ALG),
+                    CONS | ALG => ta.min(TCEL),
+                    _ => ta.min(tb),
+                };
+                v
+            }
+            b'v' => {
+                let negative = a < zero;
+                if negative {
+                    if b != num(3.) {
+                        return Err(ROOT_NEG);
+                    }
+                    a = -a;
+                    left.v = a;
+                }
+                let v = a.math(b'^', num(1.) / b, m);
+                if dx {
+                    d = finite(nonzero(
+                        (v * (num(da) / (a * b) - a.math(b'l', a, m) * num(db) / (b * b))).double(),
+                        da != 0. || db != 0.,
+                    )?)?;
+                }
+                let abs = b.abs();
+                tag = if tb >= RAT {
+                    if abs == num(2.) || abs == num(4.) || abs == num(8.) {
+                        ta.min(CONS)
+                    } else {
+                        ta.min(ALG)
+                    }
+                } else if tb == CONS || tb == ALG {
+                    ta.min(TCEL)
+                } else {
+                    ta.min(tb)
+                };
+                if negative {
+                    -v
+                } else {
+                    v
+                }
+            }
+            b'L' => {
+                if left.restricted(m.exp_restrict) {
+                    return Err(EXP_TYPE);
+                }
+                if a <= zero {
+                    return Err(LOG_NEG);
+                }
+                if (a - num(1.)).abs() <= num(m.sig_loss) {
+                    return Err(LOSS);
+                }
+                let lb = b.math(b'l', b, m);
+                let v = a.math(b'l', a, m) / lb;
+                if dx {
+                    d = nonzero(
+                        finite((num(da) / (a * lb) - v * num(db) / (b * lb)).double())?,
+                        da != 0. || db != 0.,
+                    )?;
+                }
+                tag = ta.min(tb).min(TCEL);
+                v
+            }
+            b'A' => {
+                tag = NONE;
+                left.tag = NONE;
+                right.tag = NONE;
+                let v = a.math(b'A', b, m);
+                if dx {
+                    let err = unsafe { (m.angle)(&a.pack(), &b.pack(), da, db, &mut d) };
+                    if err != 0 {
+                        return Err(err as i16);
+                    }
+                }
+                v
+            }
+            _ => return Err(UNKNOWN),
+        };
+        Term { v, d, tag }
+    };
+    if op != b' ' {
+        s.push(result.pack())?;
+    }
+    if let Some(trace) = m.trace {
+        let mut out = result.pack();
+        if literal.is_some() {
+            out.tag = NONE;
+        }
+        unsafe {
+            trace(op, i32::from(dx), &left.pack(), &right.pack(), &out);
+        }
+    }
+    Ok(())
+}
+
+/// # Safety
+/// The initialized machine, its callbacks and the caller's exclusive stack
+/// storage remain valid for the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn ries_step(m: *const Machine, s: *mut Stack, op: u8, dx: i32) -> i16 {
+    let (m, s) = (&*m, &mut *s);
+    match m.format {
+        1 => step::<f64>(m, s, op, dx != 0),
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_os = "linux",
+            target_env = "gnu",
+            target_pointer_width = "64"
+        ))]
+        2 => step::<x87::f80>(m, s, op, dx != 0),
+        _ => step::<Portable>(m, s, op, dx != 0),
+    }
+    .err()
+    .unwrap_or(0)
+}

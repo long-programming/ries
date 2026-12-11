@@ -1,0 +1,32 @@
+#ifndef RIES_MACHINE_H
+#define RIES_MACHINE_H
+#include <stdint.h>
+#include <stddef.h>
+
+/* Include after ries_val is selected. Rust copies these bytes without
+   interpreting or initializing long-double ABI padding. */
+union ries_raw { _Alignas(16) unsigned char bytes[16]; ries_val v; double d; };
+struct ries_operand { union ries_raw value; double dx; int16_t tag; };
+struct ries_position { uint16_t top, depth; };
+struct ries_stack {
+  struct ries_operand *values;
+  struct ries_position *history;
+  size_t action_len, capacity, max_saved, max_actions;
+  void (*trace)(unsigned char, size_t, size_t, size_t, const struct ries_operand *);
+};
+void ries_undo(struct ries_stack *, size_t);
+/* Constants are phi, e, pi, trig scale, trig magnitude limit, sin clip, -1/e. */
+struct ries_machine {
+  union ries_raw constants[7];
+  const void *x;
+  const int16_t *x_tag;
+  int16_t tags[3], exp_restrict, trig_restrict;
+  uint8_t default_scale, format;
+  size_t native_bytes;
+  double sig_loss, exp_limit;
+  int (*math)(int, const union ries_raw *, const union ries_raw *, union ries_raw *);
+  int (*angle_slope)(const union ries_raw *, const union ries_raw *, double, double, double *);
+  void (*trace)(unsigned char, int, const struct ries_operand *, const struct ries_operand *, const struct ries_operand *);
+};
+int16_t ries_step(const struct ries_machine *, struct ries_stack *, unsigned char, int);
+#endif

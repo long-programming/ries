@@ -7,7 +7,7 @@ VERIFY_LINK = $(VERIFY_LIB) -ldl -lpthread -lm
 
 .PHONY: clean test bench
 
-ries: ries.c verify/verify.h verify/index.h verify/select.h $(VERIFY_LIB)
+ries: ries.c verify/verify.h verify/machine.h verify/index.h verify/select.h $(VERIFY_LIB)
 	$(CC) $(CPPFLAGS) -DRIES_WANT_LDBL $(CFLAGS) $(LDFLAGS) -o $@ $< $(LDLIBS) $(VERIFY_LINK)
 
 $(VERIFY_LIB): Cargo.toml Cargo.lock verify/Cargo.toml $(wildcard verify/src/*.rs)
@@ -16,7 +16,7 @@ $(VERIFY_LIB): Cargo.toml Cargo.lock verify/Cargo.toml $(wildcard verify/src/*.r
 clean:
 	$(RM) ries $(DOUBLE_BINARY)
 
-$(DOUBLE_BINARY): ries.c verify/verify.h verify/index.h verify/select.h $(VERIFY_LIB)
+$(DOUBLE_BINARY): ries.c verify/verify.h verify/machine.h verify/index.h verify/select.h $(VERIFY_LIB)
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -URIES_WANT_LDBL $(LDFLAGS) -o $@ $< $(LDLIBS) $(VERIFY_LINK)
 
