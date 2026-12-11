@@ -3,6 +3,7 @@ mod decimal;
 mod eval;
 mod format;
 mod forms;
+mod history;
 mod index;
 mod native;
 mod profile;
@@ -20,6 +21,7 @@ use std::{
 };
 
 pub struct Verifier {
+    history: history::History,
     target: Float,
     angles: Angles,
     trig_scale: Option<Float>,
@@ -68,6 +70,7 @@ impl Verifier {
             angles: Angles::default(),
             trig_scale,
             match_radius,
+            history: history::History::default(),
             best: None,
         })
     }

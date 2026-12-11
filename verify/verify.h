@@ -32,6 +32,11 @@ struct ries_match_limits {
   double minimum, maximum;
   int complexity, refine;
 };
+int ries_seen_equation(const struct ries_verifier *, const unsigned char *lhs,
+                       const unsigned char *rhs);
+int ries_seen_delta(const struct ries_verifier *, double delta);
+size_t ries_remember_match(struct ries_verifier *, double delta,
+                           const unsigned char *const sides[3][2], size_t remaining);
 enum { RIES_REJECT = 0, RIES_RECORD = 1, RIES_SIMPLER = 2 };
 int ries_verify_candidate(struct ries_verifier *verifier,
                           const unsigned char *lhs, const unsigned char *rhs,

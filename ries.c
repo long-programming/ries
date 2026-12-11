@@ -3242,9 +3242,6 @@ ries_val exec_x;   /* the value exec() uses for 'x' symbol (differs from
 b001 got_exact;
 stats_count g_num_matches;
 stats_count g_max_matches;
-symbol * g_matches = 0;
-size_t g_mtch_alloc = 0;
-ries_val * g_nr_deltas = 0;
 
 /* PHSYM_xxx are 'phanton symbols' used to handle special cases
    in output formatting.
@@ -3585,8 +3582,6 @@ int symstrtrail(symbol * big, symbol * little);
 int bothtrail(symbol * a, symbol * b, symbol *tr);
 void symstrclip(symbol * s, unsigned int len);
 int symstrcmp(symbol * a, symbol * b);
-int symstrneq(symbol * a, symbol * b, unsigned int n);
-symbol * symstrsymstr(symbol * haystack, symbol * needle);
 int symstrncpy0(symbol *to, symbol *from, int len);
 void symstrncat(symbol *to, symbol *from, long len);
 void str_remap(char *s, char from, char to);
@@ -3643,7 +3638,6 @@ void somesyms_set(symbol * s, s16 n);
 void set_anagram(char * anagram);
 void init1(void);
 void init2(void);
-int unique_eqn(symbol * lhs, symbol * rhs, int addit);
 void set_debug_opts(char * str);
 void set_restrict_rat(void);
 void set_restrict_alg(int restrict_trig);
@@ -5928,59 +5922,6 @@ int symstrcmp(symbol * a, symbol * b)
   return -1;
 }
 
-/* symstrneq compares the first n symbols in two strings; it returns 1 only
-   of that many symbols exist in both strings and all are equal. */
-int symstrneq(symbol * a, symbol * b, unsigned int n)
-{
-  unsigned int i;
-  i = 0;
-  while((*a) && (*b) && (*a == *b) && (i<n)) {
-    a++;
-    b++;
-    i++;
-  }
-  if (i== n) {
-    return 1;
-  }
-  return 0;
-}
-
-/* sym.strsymstr is like strstr for symbol strings. */
-symbol * symstrsymstr(symbol * haystack, symbol * needle)
-{
-  symbol * hs = haystack;
-  symbol c1;
-  unsigned int l;
-  /* unsigned int n; n = 0; */
-  if ((hs == 0) || (needle == 0)) {
-    return 0;
-  }
-  l = symstrlen(needle);
-  /* The null string occurs at the beginning of every string */
-  if (l == 0) {
-    /* printf("symstrsymstr: r1\n"); */
-    return haystack;
-  }
-  c1 = *needle;
-  /* General case */
-  while(hs && (*hs)) {
-    hs = symstrsym(hs, c1);
-    /* n++; */
-    if (hs == 0) {
-      /* printf("symstrsymstr: r0a\n"); */
-      return 0;
-    }
-    if (symstrneq(hs, needle, l)) {
-      /* printf("symstrsymstr: r2\n"); */
-      return hs;
-    }
-    hs++;
-  }
-  /* printf("symstrsymstr: r0b '%s' n=%d '%s'\n",
-      (char*)needle,n,(char*)haystack); */
-  return 0;
-}
-
 /* symstrncpy0 is kind of like strncpy for symbol strings, except
    that it ensures the last symbol copied will be 0. */
 int symstrncpy0(symbol *to, symbol *from, int len)
@@ -7028,34 +6969,6 @@ void check_exit(int is_exact)
   print_end(EXIT_SUCCESS);
 }
 
-/* unique.eqn takes an equation (in the form of LHS and RHS) and searches the
-   list g.matches (which gets filled with all equations that we have decided
-   to report as a match) */
-int unique_eqn(symbol * lhs, symbol * rhs, int addit)
-{
-  symbol te[TS_ALLOC_R];
-  symbol *where;
-
-  te[0] = 0;
-  symstrncat(te, ((symbol *) " "), TS_ALLOC_R);
-  symstrncat(te, lhs, TS_ALLOC_R);
-  symstrncat(te, ((symbol *) "="), TS_ALLOC_R);
-  symstrncat(te, rhs, TS_ALLOC_R);
-  symstrncat(te, ((symbol *) " "), TS_ALLOC_R);
-
-  if ((where = symstrsymstr(g_matches, te)), where) {
-    /* printf("unique.eqn: found '%s' at position %ld in '%s'\n",
-                (char *) te, (long)(where-g_matches), (char *) g_matches); */
-    return 0;
-  }
-  if (addit) {
-    symstrncat(g_matches, te+1, (long) g_mtch_alloc);
-    /* printf("unique.eqn: added '%s', result '%s'\n",
-       (char *) te+1, (char *) g_matches); */
-  }
-  return 1;
-}
-
 /* This field size is big enough for certain parts of a result output,
    including the "delta" part of an answer like "1.23456789 = T + 0.1234"
    and the "(1 part in 1023)" bit of a wide output */
@@ -7121,33 +7034,16 @@ int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton)
   }
   root = g_target + (ries_val) delta;
 
-  /* If not doing refinement, prune based on the delta */
-  if (!(g_refinement)) {
-    stats_count i;
-    ries_val * closeness;
-    closeness = g_nr_deltas;
-    for(i=0; i<g_num_matches; i++) {
-      if (*closeness == delta) {
-        if (debug_o) {
-          printf("reject4 [%s]=[%s], duplicte delta value\n",
-                                                   (char *)lhs, (char *)rhs);
-        }
-        return 0;
-      }
-      closeness++;
+  if (!g_refinement && ries_seen_delta(g_verifier, delta)) {
+    if (debug_o) {
+      printf("reject4 [%s]=[%s], duplicte delta value\n", (char *)lhs, (char *)rhs);
     }
-    /* It's a new delta value, save it. NOTE: other conditions later in
-    /  this routine may cause us to exit, in which case g_num_matches
-    /  won't get incremented and this saved delta will get overwritten
-    /  later, but that's okay because we only care about saving the
-    /  deltas of results that actually get reported. */
-    *closeness = delta;
-
+    return 0;
   }
 
   /* If we are not doing refinement, then we should prune duplicate eqns */
   if(!(g_refinement)) {
-    if (!(unique_eqn(lhs, rhs, 1))) {
+    if (ries_seen_equation(g_verifier, lhs, rhs)) {
       if (debug_o) {
         printf("reject1 [%s]=[%s], already reported\n",
                                                    (char *)lhs, (char *)rhs);
@@ -7199,7 +7095,7 @@ int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton)
     /* If not doing refinement, do the duplicate pruning again. This catches
        duplicates that were not duplicates in their pre-solved state. */
     if(!(g_refinement)) {
-      if (!(unique_eqn(le, re, 1))) {
+      if (ries_seen_equation(g_verifier, le, re)) {
         if (debug_o) {
           printf("reject2 [%s]=[%s], already reported\n",
                                                    (char *)lhs, (char *)rhs);
@@ -7247,7 +7143,7 @@ int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton)
     /* Now we have both sides reformatted to infix. If we are not doing
        refinement, we should add this to the list. */
     if(!(g_refinement)) {
-      if (!(unique_eqn((symbol *)l_fscratch, (symbol *)r_fscratch, 1))) {
+      if (ries_seen_equation(g_verifier, (symbol *)l_fscratch, (symbol *)r_fscratch)) {
         if (debug_o) {
           printf("reject3 [%s]=[%s], already reported\n",
                                 (char *) l_fscratch, (char *) r_fscratch);
@@ -7292,6 +7188,17 @@ int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton)
 
   if (debug_s) {
     printf("therefore:\n");
+  }
+
+  if (!g_refinement) {
+    int infix = out_expr_format == OF_CONDENSED || out_expr_format == OF_NORMAL;
+    const symbol *sides[3][2] = {
+      {lhs, rhs}, {le, re},
+      {infix ? (symbol *)l_fscratch : NULL, infix ? (symbol *)r_fscratch : NULL}
+    };
+    size_t growth = ries_remember_match(g_verifier, delta, sides, search_limit - search_reserved);
+    if (growth == SIZE_MAX) memory_limit_reached();
+    if (growth) record_reservation(growth);
   }
 
   /* Display the LHS and RHS as an equation, nicely centered. If either side
@@ -7489,7 +7396,7 @@ int check_match(expr * lhs, expr * rhs)
      those that have been reported.
      %%% This might actually slow things down! */
   if(!(g_refinement)) {
-    if (!(unique_eqn(lhs->sym, rhs->sym, 0))) {
+    if (ries_seen_equation(g_verifier, lhs->sym, rhs->sym)) {
       if (debug_o) {
         printf("            already reported\n");
       }
@@ -7560,8 +7467,6 @@ static int compare_values(expr *a, expr *b)
 static void free_index(void)
 {
   ries_index_free(value_index);
-  free(g_nr_deltas);
-  free(g_matches);
   while (expr_blocks) {
     struct expr_block *prev = expr_blocks->previous;
     free(expr_blocks);
@@ -7577,34 +7482,7 @@ static void init_search_storage(void)
   record_reservation(index_reserved);
   atexit(free_index);
 
-  if (!g_refinement) {
-    /* Keep one delta and the formatted equations for each reported match. */
-    size_t forms = 1 + !!g_solve_for_x;
-    size_t bytes_per_match, count;
-    if (out_expr_format == OF_CONDENSED || out_expr_format == OF_NORMAL) { forms += 4; }
-    bytes_per_match = forms * (MAX_ELEN + 1) * sizeof(symbol);
-    if (ceil(g_max_matches) >= (stats_count)(LONG_MAX / bytes_per_match) ||
-        ceil(g_max_matches) >= (stats_count)(SIZE_MAX / sizeof(ries_val))) {
-      fprintf(stderr, "%s: match limit exceeds addressable storage.\n", g_argv0);
-      exit(-1);
-    }
-    count = (size_t)ceil(g_max_matches);
-    g_nr_deltas = (ries_val *) search_alloc(count * sizeof(ries_val));
-    if (!g_nr_deltas) {
-      fprintf(stderr, "%s: Could not allocate match deltas.\n", g_argv0);
-      exit(-1);
-    }
-    g_mtch_alloc = count * bytes_per_match / sizeof(symbol);
-    g_matches = (symbol *) search_alloc(g_mtch_alloc * sizeof(symbol));
-    if (g_matches == 0) {
-      fprintf(stderr, "%s: Could not allocate %ld bytes for %ld matches.\n"
-               "\n\n", g_argv0, (long)(g_mtch_alloc * sizeof(symbol)),
-               (long)g_max_matches);
-      exit(-1);
-    }
-    g_matches[0] = 0;
-    symstrncat(g_matches, ((symbol *) " "), 2);
-  }
+
 }
 
 static void print_index_value(expr *it, size_t ordinal)
@@ -7677,7 +7555,7 @@ void check_exact_match(expr * it, ries_dif new_dx, pe *ex)
   }
 
   if(!(g_refinement)) {
-    if (!(unique_eqn(lhs, rhs, 0))) {
+    if (ries_seen_equation(g_verifier, lhs, rhs)) {
       return;
     }
   }

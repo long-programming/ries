@@ -445,3 +445,17 @@ fn nested_profiles_keep_arguments_alive_after_returning_to_the_cli() {
     let text = search_text(&out).unwrap();
     assert!(text.contains("2 x = circle pi"), "{text}");
 }
+
+#[test]
+fn solved_equation_can_repeat_its_own_input_without_refinement() {
+    for bin in [binary(), double_binary()] {
+        for fmt in ["-F0", "-F1", "-F2", "-F3"] {
+            let out = run(
+                &bin,
+                &["0.5", "--one-sided", "-Sx2r", "--no-refinement", "-s", fmt],
+            );
+            let text = search_text(&out).unwrap();
+            assert_eq!(text.matches("('exact' match)").count(), 1, "{text}");
+        }
+    }
+}
