@@ -150,20 +150,9 @@ fn single(last: u8) -> u32 {
     }
 }
 
-/// # Safety
-/// The caller supplies len initialized prefix bytes and len + 1 shape bytes.
-#[no_mangle]
-pub unsafe extern "C" fn ries_prefix_attrs(
-    shape: *const u8,
-    expr: *const u8,
-    len: usize,
-    arg1: i16,
-    rhs: i32,
-    trace: i32,
-) -> u32 {
-    let form = unsafe { std::slice::from_raw_parts(shape, len + 1) };
-    let prefix = unsafe { std::slice::from_raw_parts(expr, len) };
-    let mut attrs = if rhs != 0 { RHS } else { 0 };
+pub(super) fn prefix_attrs(form: &[u8], prefix: &[u8], arg1: i16, rhs: bool, trace: bool) -> u32 {
+    let len = prefix.len();
+    let mut attrs = if rhs { RHS } else { 0 };
     let Some(&last) = prefix.last() else {
         return attrs;
     };
@@ -201,7 +190,7 @@ pub unsafe extern "C" fn ries_prefix_attrs(
         }
     }
     attrs |= single(last);
-    if trace != 0 {
+    if trace {
         let print = |fmt: &CStr, bytes: &[u8]| unsafe {
             printf(fmt.as_ptr(), bytes.len() as c_int, bytes.as_ptr());
         };
@@ -209,7 +198,7 @@ pub unsafe extern "C" fn ries_prefix_attrs(
             printf(
                 c"attributes for [%.*s)%c: ".as_ptr(),
                 len as c_int,
-                expr,
+                prefix.as_ptr(),
                 i32::from(form[len]),
             );
         }
