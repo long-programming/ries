@@ -2,6 +2,7 @@
 mod decimal;
 mod eval;
 mod index;
+mod profile;
 mod rules;
 mod select;
 mod structure;
