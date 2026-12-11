@@ -6746,13 +6746,13 @@ static void trace_rewrite(symbol *lhs, symbol *rhs, size_t left,
 }
 
 /* Keep the branch choice at the native evaluator's current x and precision. */
-static int negative_sqrt_branch(symbol *lhs, symbol *rhs)
+static int negative_sqrt_branch(symbol *lhs, symbol *rhs, int announce)
 {
   ries_val left, right;
   eval(lhs, &left, 0, 0, 0, 0);
   eval(rhs, &right, 0, 0, 0, 0);
   if (left * right < 0) {
-    if (debug_S) printf("  then negating the right side so the signs agree\n");
+    if (debug_S && announce) printf("  then negating the right side so the signs agree\n");
     return 1;
   }
   return 0;

@@ -2,7 +2,7 @@
 use crate::structure::postfix_splits;
 use std::ffi::{c_char, c_int};
 
-type NegativeRoot = extern "C" fn(*mut u8, *mut u8) -> c_int;
+type NegativeRoot = extern "C" fn(*mut u8, *mut u8, c_int) -> c_int;
 type Trace = extern "C" fn(*mut u8, *mut u8, usize, *const c_char, *const c_char);
 
 fn append(rhs: &mut [u8], end: usize, symbols: &[u8]) -> usize {
@@ -49,11 +49,23 @@ fn solve(
         // A rewrite must fit completely before changing either expression.
         let needed = match op {
             b'W' => end + 2,
-            b's' => 2,       // q and the possible n that selects the negative branch
             _ => len - left, // the right operand followed by the inverse
         };
         if needed > rhs.len() - end - 1 {
             break;
+        }
+        // When just q fits, stage the exact inputs used by the native sign check.
+        // Restore both strings before announcing or committing the transformation.
+        let last_slot = op == b's' && rhs.len() - end == 2;
+        if last_slot {
+            lhs[left] = 0;
+            append(rhs, end, b"q");
+            let negative = negative_root(lhs.as_mut_ptr(), rhs.as_mut_ptr(), 0) != 0;
+            lhs[left] = op;
+            rhs[end] = 0;
+            if negative {
+                break;
+            }
         }
         if let Some(trace) = trace {
             trace(
@@ -81,7 +93,7 @@ fn solve(
         end = append(rhs, end, &[inverse]);
         len = left;
         lhs[len] = 0;
-        if op == b's' && negative_root(lhs.as_mut_ptr(), rhs.as_mut_ptr()) != 0 {
+        if op == b's' && !last_slot && negative_root(lhs.as_mut_ptr(), rhs.as_mut_ptr(), 1) != 0 {
             end = append(rhs, end, b"n");
         }
     }
@@ -119,7 +131,7 @@ mod tests {
 
     #[test]
     fn respects_operand_order_square_root_sign_and_lambert_capacity() {
-        extern "C" fn negative(_: *mut u8, _: *mut u8) -> c_int {
+        extern "C" fn negative(_: *mut u8, _: *mut u8, _: c_int) -> c_int {
             1
         }
         for (input, effects, capacity, lhs_out, rhs_out) in [
@@ -153,5 +165,19 @@ mod tests {
                 assert_eq!(result.to_bytes(), expected.as_bytes(), "{input}");
             }
         }
+    }
+    #[test]
+    fn positive_square_root_can_use_the_last_slot() {
+        extern "C" fn positive(_: *mut u8, _: *mut u8, _: c_int) -> c_int {
+            0
+        }
+        let mut lhs = *b"xsW\0";
+        let mut rhs = *b"2r\0\0\0\0\0\0";
+        assert_eq!(
+            solve(&mut lhs, b"abb", &mut [0; 3], &mut rhs, positive, None),
+            1
+        );
+        assert_eq!(&lhs[..2], b"x\0");
+        assert_eq!(&rhs, b"2r2rE*q\0");
     }
 }

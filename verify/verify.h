@@ -10,7 +10,7 @@ int ries_parse_decimal(const char *input, int (*native)(char *, size_t));
    print optional debug output while both strings are terminated. */
 ptrdiff_t ries_solve_for_x(unsigned char *lhs, size_t len, const unsigned char *effects,
                           size_t *left_lengths, unsigned char *rhs, size_t capacity,
-                          int (*negative_root)(unsigned char *, unsigned char *),
+                          int (*negative_root)(unsigned char *, unsigned char *, int announce),
                           void (*trace)(unsigned char *, unsigned char *, size_t,
                                         const char *, const char *));
 
