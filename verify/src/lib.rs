@@ -10,6 +10,7 @@ mod index;
 mod native;
 mod passes;
 mod profile;
+mod report;
 mod rules;
 mod select;
 mod solve;

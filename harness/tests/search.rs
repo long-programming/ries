@@ -403,6 +403,47 @@ fn output_formats_render_the_same_equation() {
 }
 
 #[test]
+fn wide_output_aligns_exact_and_approximate_matches() {
+    for bin in [binary(), double_binary()] {
+        for (target, value, ratio) in [
+            ("2", "('exact' match)", "infinity"),
+            ("1.57", "= T + 0.000796327", "1972"),
+        ] {
+            let out = run(&bin, &["--wide-output", "-Sx2p*", "-l-2", target]);
+            let text = search_text(&out).unwrap();
+            let row = text
+                .lines()
+                .find(|l| l.contains("(1 part in "))
+                .expect(text);
+            assert_eq!(row.rfind("x = "), Some(49), "{row}");
+            assert_eq!(row.find(value), Some(75), "{row}");
+            assert_eq!(row.find(&format!("(1 part in {ratio})")), Some(98), "{row}");
+        }
+    }
+}
+
+#[test]
+fn symbol_list_reports_custom_names_and_weights() {
+    let out = run(
+        &binary(),
+        &[
+            "-S",
+            "--symbol-names",
+            ":x:quantity",
+            "--symbol-weights",
+            "97:x",
+        ],
+    );
+    let text = search_text(&out).unwrap();
+    let row = "  x    a   97   quantity the variable of the equation";
+    assert!(text.lines().any(|line| line == row), "{text}");
+    assert!(
+        text.find(row) < text.find("Functions of one argument:"),
+        "{text}"
+    );
+}
+
+#[test]
 fn infix_rendering_preserves_operand_order_and_names() {
     let out = run(
         &binary(),
