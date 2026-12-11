@@ -3,6 +3,13 @@
 
 #include <stddef.h>
 
+/* Argument strings remain mutable and live until all profiles are freed. */
+struct ries_profile;
+enum { RIES_PROFILE_OPEN_ERROR = 1, RIES_PROFILE_READ_ERROR = 2 };
+int ries_profile_read(const char *filename, struct ries_profile **profiles,
+                      size_t *argc, char ***argv);
+void ries_profiles_free(struct ries_profile *profiles);
+
 int ries_parse_decimal(const char *input, int (*native)(char *, size_t));
 
 /* Rewrite the two postfix buffers in place. Return the original LHS stack depth,
@@ -29,5 +36,14 @@ enum { RIES_REJECT = 0, RIES_RECORD = 1, RIES_SIMPLER = 2 };
 int ries_verify_candidate(struct ries_verifier *verifier,
                           const unsigned char *lhs, const unsigned char *rhs,
                           const struct ries_match_limits *limits, double *offset);
+
+void ries_format_digits(char *out, size_t length, unsigned char sign, int exponent,
+                        const char *digits, size_t precision);
+double ries_powi64(double base, int exponent);
+double ries_square64(double base, double dx, double *derivative);
+/* On x86-64 glibc Linux only. Exchange the ten x87 value bytes by address so
+   padding and the ABI for long-double arguments never cross this boundary. */
+void ries_powi80(const void *base, int exponent, void *result);
+void ries_square80(const void *base, double dx, void *result, double *derivative);
 
 #endif

@@ -2655,6 +2655,7 @@ all three have to be within 10^-6 of each other.
 #include "verify/display.h"
 #include "verify/index.h"
 #include "verify/select.h"
+#include "verify/forms.h"
 #include <float.h>
 #include <stdint.h>
 #include <limits.h>
@@ -3168,23 +3169,17 @@ typedef struct pe {
    by executing an operation without enough operands, or an expression
    that leaves extra stuff on the stack when it's done.) */
 typedef struct form {
-  s16    min_weight;       /* min attainable complexity with this form */
-  s16    max_weight;       /* max attainable complexity with this form */
-  s16    stack;            /* stack depth at end of form */
-  s16    flen;             /* number of symbols in form */
-  symbol sym[EXPR_ALLOC];  /* the form, e.g. "aabc" */
-  s16    stk[EXPR_ALLOC];  /* stack height after applying this symbol */
-  s16    arg1[EXPR_ALLOC]; /* ptr to first arg of any 'c' symbols in sym */
+  s16 flen;
+  const symbol *sym;
+  const s16 *arg1;
 } form;
-#define ARG1_NA -1
 
-typedef s32 attr_bits; /* Attribute bits for symbol rules */
+static uint32_t rule_masks[SYMBOL_RANGE];
 
 typedef struct sym_attr_block {
   symbol seft;       /* the symbol's stack effect */
   s16    sa_wgt;     /* for scoring */
   s16    preempt_weight;
-  attr_bits sa_mask; /* Attributes, masked with this, must be 0 */
   s16    sa_alwd;    /* Number of symbols allowed in each expression */
   s16    sa_ct;      /* used in ge.2() to keep track of how many symbols
                         are in expression; part of -O option. */
@@ -3194,7 +3189,6 @@ typedef struct sym_attr_block {
   s16    def_needed;
   const char * sa_name; /* The "normal" (infix ASCII) symbol name */
   const char * name_forth;/* The symbol's postfix (FORTH) name */
-  attr_bits amkey;      /* "easy" attributes */
   s16    sa_known;
 } sym_attr_block;
 
@@ -3220,10 +3214,7 @@ static struct ries_index *value_index;
 static size_t index_reserved, search_reserved, search_limit = SIZE_MAX;
 static expr *pending_expr;
 
-s16 lmax;          /* current complexity maximum limit for LHS */
-s16 rmax;          /* current complexity maximum limit for RHS */
-s16 lmin;          /* current complexity minimum limit for LHS */
-s16 rmin;          /* current complexity minimum limit for RHS */
+static struct ries_search search;
 
 double tlevel;     /* The maximum level (depth) of the search. The search
                       ends when LHS + RHS > tlevel */
@@ -3293,29 +3284,6 @@ b001 g_wide_output; /* true if wide output mode is selected (perhaps
                           a bitmask in the future, but not yet) */
 b001 g_explicit_multiply; /* Always show '*' symbol for multiplication */
 
-/* attribute masks */
-#define AM_KK  0x0001 /* K K - */
-#define AM_1   0x0002 /* 1 - */
-#define AM_2   0x0004 /* 2 - */
-#define AM_n   0x0008 /* n - */
-#define AM_r   0x0010 /* r - */
-#define AM_55  0x0020 /* J K -   where J and K are both 5 or less */
-#define AM_jK  0x0040 /* J K -   where J < K */
-#define AM_RHS 0x0080 /* set only when filling RHS list */
-#define AM_sq  0x0100 /* op -   where op is 's' or 'q' */
-#define AM_1K  0x0200 /* 1 K - */
-#define AM_l    0x0400 /* l - */
-#define AM_E    0x0800 /* E - */
-#define AM_pi   0x1000 /* p - */
-#define AM_KxK   0x2000 /* K * K - */
-#define AM_KpK   0x4000 /* K + K - */
-#define AM_plus  0x8000 /* + - */
-#define AM_mul  0x10000 /* * - */
-#define AM_pow  0x20000 /* ^ - */
-#define AM_a1_e 0x40000 /* e <expr> <seft_c_op> */
-#define AM_a1_1 0x80000 /* 1 <expr> <seft_c_op> */
-#define AM_a1_r 0x100000 /* r <expr> <seft_c_op> */
-
 #define MAX_SEFT_POP 20
 _Static_assert(MAX_SEFT_POP <= 32, "symbol selection uses a 32-bit mask");
 symbol g_asym[MAX_SEFT_POP];   /* the valid seft 'a' symbols */
@@ -3325,7 +3293,6 @@ s16 g_a_maxw;        /* maximum weight of seft 'a' symbols */
 
 symbol g_bsym[MAX_SEFT_POP];   /* the valid seft 'b' symbols */
 s16 n_bsym;
-b001 g_used_identity;
 s16 g_b_minw;        /* minimum weight of seft 'b' symbols */
 s16 g_b_maxw;        /* maximum weight of seft 'b' symbols */
 
@@ -3493,7 +3460,7 @@ ries_val  best_match;
 
 stats_count g_ne;
 long insert_count;
-stats_count prune_count, lhs_prune, rhs_prune;
+stats_count prune_count;
 long mem_used_KiB;
 int out_expr_format;
 #define OF_POSTFIX 0
@@ -3501,9 +3468,6 @@ int out_expr_format;
 #define OF_NORMAL 2
 #define OF_FORTH 3
 
-long lhs_insert, rhs_insert;
-stats_count lhs_gen, rhs_gen;
-stats_count gen_total;
 
 /* Counters used by thrash_check to estimate how long it should have taken
    us to use a given chunk of memory */
@@ -3578,9 +3542,6 @@ void brief_help(void);
 void ries_strncpy(char * to, char * fr, int n);
 ries_val ries_intpow(ries_val x, int p);
 void ries_to_digits(ries_val x, char *s, int *expn, int *sign, int precision);
-void ries_snprinf_int(char * to, int len, int x);
-int ries_strlen(char * s);
-void ries_bltr0(char * s);
 void ries_spfg(char *s1, int length, char sign_flag, int precision,
   ries_val x);
 void spfg(int prec, ries_val x);
@@ -3589,8 +3550,6 @@ void ries_spfg_test(char *s1, int length, char sign_flag, int precision,
   ries_val x);
 void msal_test_spfg(void);
 
-char * file_read(const char * filename);
-void delimit_args(const char *rawbuf, size_t * nargs, char * * * argv);
 
 const char * err_string(s16 err);
 const char * tagname(int t);
@@ -3653,15 +3612,6 @@ void decanon(metastack * ms, s16 muc);
 stats_count ge_2(form *base, pe *bpe, s16 e_minw, s16 e_maxw,
                  metastack *ms, s16 using_x);
 
-stats_count ge_1(form *base, s16 e_minw, s16 e_maxw, s16 using_x,
-  s16 a_minw, s16 a_maxw, s16 b_minw, s16 b_maxw, s16 c_minw, s16 c_maxw);
-stats_count gf_1(form *base, s16 minw, s16 maxw, s16 using_x,
-  s16 a_minw, s16 a_maxw, s16 b_minw, s16 b_maxw, s16 c_minw, s16 c_maxw);
-stats_count gen_forms(s16 minw, s16 maxw, s16 using_x,
-  s16 a_minw, s16 a_maxw, s16 b_minw, s16 b_maxw, s16 c_minw, s16 c_maxw);
-
-void def_amkey(const char * syms, attr_bits mask);
-void define_amkeys(void);
 
 void add_symbol(symbol sym, const char *name_forth, const char *name_infix,
   symbol type, s16 weight,
@@ -3674,7 +3624,6 @@ void add_symbol(symbol sym, const char *name_forth, const char *name_infix,
 void setup_abc_mmw(void);
 
 void show_symset(void);
-void add_rule(const char * symset, char sym, attr_bits mask);
 void init_numerics(void);
 void init_symbol_names(void);
 void allsyms_set(s16 n, int include_x);
@@ -3800,46 +3749,50 @@ void ries_strncpy(char * to, char * fr, int n)
   }
 }
 
-/* Raise any value to an integer power. */
+#if !defined(RIES_VAL_LDBL) || (LDBL_MANT_DIG == DBL_MANT_DIG && LDBL_MAX_EXP == DBL_MAX_EXP)
+# define RIES_NATIVE_F64
+#elif defined(__linux__) && defined(__GLIBC__) && defined(__x86_64__) && !defined(__ILP32__) \
+    && LDBL_MANT_DIG == 64 && LDBL_MAX_EXP == 16384
+# define RIES_NATIVE_X87
+#endif
+
+/* Raise a native value to an integer power. Other long-double formats
+   continue to execute at their own precision, including IEEE binary128. */
 ries_val ries_intpow(ries_val x, int p)
 {
-  int i;
-  ries_val rv;
-  ries_val pow2;
-  int recip = 0;
-
-  pow2 = x;
-
-  if (p < 0) {
-    p = -p;
-    recip = 1;
-    if (p < 0) {
-      /* p was MININT */
-      p = p / 2;
-      p = -p;
-      pow2 = x * x;
-    }
+#if defined(RIES_NATIVE_F64)
+  return ries_powi64((double)x, p);
+#elif defined(RIES_NATIVE_X87)
+  ries_val result;
+  ries_powi80(&x, p, &result);
+  return result;
+#else
+  unsigned int n = p < 0 ? 0U - (unsigned int)p : (unsigned int)p;
+  ries_val value = 1;
+  if (p == 2) { return x * x; }
+  while (n) {
+    if (n & 1U) { value *= x; }
+    n >>= 1;
+    if (n) { x *= x; }
   }
+  return p < 0 ? 1 / value : value;
+#endif
+}
 
-  rv = 1.0;
-  pow2 = x;
-  i = p;
-  while(i > 0) {
-    if (i & 1) {
-      rv = rv * pow2;
-    }
-    i >>= 1;
-    if (i) {
-      /* We could do better here by a special-case for x near 1.0 */
-      pow2 = pow2 * pow2;
-    }
-  }
-
-  if (recip) {
-    return(1.0 / rv);
-  }
-  return(rv);
-} /* End of ries_intpow */
+/* The square and its optional derivative share a single native operation. */
+static ries_val square_value(ries_val a, double da, double *derivative)
+{
+#if defined(RIES_NATIVE_F64)
+  return ries_square64((double)a, da, derivative);
+#elif defined(RIES_NATIVE_X87)
+  ries_val result;
+  ries_square80(&a, da, &result, derivative);
+  return result;
+#else
+  if (derivative) { *derivative = (double)(2 * a * da); }
+  return a * a;
+#endif
+}
 
 /* This routine returns the first N significant digits of an ries_val
    value. It goes to fairly thorough measures to ensure that rounding
@@ -3964,296 +3917,27 @@ void ries_to_digits(ries_val x, char *s, int *expn, int *sign, int precision)
   if (expn) *expn = e;
 } /* End of ries_to_digits */
 
-/* Format an int into a string as if by snprintf */
-void ries_snprinf_int(char * to, int len, int x)
+/* Format a native search value with the historical RIES decimal notation. */
+void ries_spfg(char *out, int length, char sign_flag, int precision, ries_val x)
 {
-  char * s;
-  int x2, i;
-  char c;
-
-  s = to;
-  if(len <= 0) {
+  char digits[36] = {0};
+  int exponent = 0, negative = 0;
+  if (length <= 0) { return; }
+  if (length < 8) {
+    memset(out, '!', (size_t)length - 1);
+    out[length - 1] = 0;
     return;
   }
-  /* Reserve space for trailing null */
-  len--;
-  if (len <= 0) {
-    /* If that's all we have, leave now */
-    *s++ = 0;
+  if (!isfinite(x)) {
+    snprintf(out, (size_t)length, "%s", isnan(x) ? "NaN" : (x < 0 ? "-inf" : "+inf"));
     return;
   }
-  if (x<0) {
-    *s++ = '-'; len--;
-    x = -x;
-  }
-  if (len <= 0) { *s++ = 0; return; }
-
-  /* Handle 0 */
-  if (x == 0) {
-    *s++ = '0';
-    *s = 0;
-    return;
-  }
-
-  /* Find out if int will fit */
-  x2 = x;
-  while(x2>0) {
-    len--;
-    x2 = x2 / 10;
-  }
-  if (len <= 0) { *s++ = 0; return; }
-
-  /* Write digits in reverse order */
-  len = 0; /* len now counts number of digits output */
-  x2 = x;
-  while(x2 > 0) {
-    s[len] = ((char)(((int)'0') + (x2 % 10)));
-    len++;
-    x2 = x2 / 10;
-  }
-  /* Trailing null */
-  s[len] = 0;
-
-  /* Reverse the string in place */
-  for(i=0; i<len/2; i++) {
-    c = s[i]; s[i] = s[len-1-i]; s[len-1-i] = c;
-  }
-
-  /* We're done */
-} /* End of ries_snprinf_int */
-
-/* Measure the length of a string as if by strlen */
-int ries_strlen(char * s)
-{
-  int i;
-  for(i=0; s[i]; i++) {
-  }
-  return i;
+  if (precision < 1) { precision = 1; }
+  if (precision > 35) { precision = 35; }
+  ries_to_digits(x, digits, &exponent, &negative, precision);
+  ries_format_digits(out, (size_t)length, negative ? '-' : (sign_flag == '+' ? '+' : 0),
+                     exponent, digits, (size_t)precision);
 }
-
-/* Blank out trailing '0' digits in a string */
-void ries_bltr0(char * s)
-{
-  char *t;
-
-  /* Return right away on null inputs */
-  if ((s == 0) || (!(*s))) {
-    return;
-  }
-
-  /* Find the end of s */
-  for(t=s; *t; t++) { }
-
-  /* Back up one character */
-  t--;
-
-  /* Keep backing up and nulling out chars as long as they're 0's */
-  while((t >= s) && (*t == '0')) {
-    *t = 0;
-    t--;
-  }
-}
-
-/* ries_spfg prints an ries_val into a string, using format similar to
-   the standard C library printf("%10.3g", val). There is a length field,
-   controlling the maximum length of output and a precision field
-   specifying how many digits you want. For best results the length should
-   be at least precision+8, to allow for the worst case of the sign,
-   decimal point, "e", exponent sign, and 3-digit exponent plus the trailing
-   null. For example, the string "-1.23e-123" has "precision" 3, but is
-   7 characters longer than the precision.
-
-   The parameters are:
-
-   char * s1       - output string. Must have at least as many bytes as the
-                     parameter 'length'
-   length          - length of the buffer s1. No more than length-1 printable
-                     chars will be emitted, followed by a null.
-   sign_flag       - pass in '+' if you want explicit + signs; pass anything
-                     else to have no '+' signs.
-   precision       - number of significant digits to generate.
-   ries_val x      - the number to format.
-
-   For the opposite conversion, use ries_sscan.
- */
-void ries_spfg(char *s1, int length, char sign_flag, int precision,
-  ries_val x)
-{
-  char *s;
-  int sign;
-  int exponent;
-  int i;
-  char s2[40];
-  char sexp[8]; /* Signed exponent as a string */
-
-  s = s1;
-
-  /* Handle unreasonably short output buffers */
-  if (length <= 0) {
-    return;
-  } else if (length < 8) {
-    for(i=0; i<(length-1); i++) {
-      s[i] = '!';
-    }
-    s[i] = 0;
-    return;
-  }
-
-  if (x <= k_d_ninf) {
-    ries_strncpy(s, (char *) "-inf", precision);
-    return;
-  } else if (x >= k_d_inf) {
-    ries_strncpy(s, (char *) "+inf", precision);
-    return;
-  } else if (!((x > k_d_ninf) && (x < k_d_inf))) {
-    ries_strncpy(s, (char *) "NaN", precision);
-    return;
-  }
-
-  if (precision > 35) {
-    precision = 35;
-  } else if (precision < 1) {
-    precision = 1;
-  }
-
-  ries_to_digits(x, s2, &exponent, &sign, precision);
-
-  if (sign) {
-    *s++ = '-'; length--;
-  } else if (sign_flag == '+') {
-    *s++ = '+'; length--;
-  }
-
-  if ((exponent > 0) && (exponent < precision)) {
-    /* It can be formatted as a normal number without an exponent field */
-    /* length needs to be at least enough for lead digits and trailing null */
-    if (length < exponent+2) {
-      ries_strncpy(s, (char *) "fmt-err", length);
-      return;
-    }
-    i = 0;
-    /* Emit lead digit */
-    *s++ = s2[i++]; length--;
-    /* Emit the rest of the digits before the decimal point */
-    while (exponent) {
-      *s++ = s2[i++]; length--;
-      exponent--;
-    }
-
-    /* Check the rest of the digits for trailing 0's */
-    ries_bltr0(s2);
-    if (*s2 == 0) {
-      *s++ = 0;
-      return;
-    }
-
-    if (length > 1) {
-      *s++ = '.'; length--;
-    }
-    for(; s2[i] && (i<precision) && (length > 1); i++) {
-      *s++ = s2[i]; length--;
-    }
-    *s++ = 0;
-    return;
-
-  } else if (exponent == 0) {
-    /* Values from 1.00000 to 9.99999 */
-    /* length needs to be at least enough for lead digit, decimal point
-       and trailing null */
-    if (length < 3) {
-      ries_strncpy(s, (char *) "!!!", length);
-      return;
-    }
-    *s++ = s2[0]; length--; /* Lead digit */
-
-    /* Check the rest of the digits for trailing 0's */
-    ries_bltr0(s2+1);
-    if (s2[1] == 0) {
-      *s++ = 0;
-      return;
-    }
-
-    *s++ = '.'; length--;
-    for(i=1; s2[i] && (i<precision) && (length > 1); i++) {
-      *s++ = s2[i]; length--;
-    }
-    *s++ = 0;
-    return;
-
-  } else if ((exponent < 0) && (exponent > -5)) {
-    /* Values like 0.12345, 0.012345, etc. */
-    /* Length needs to be enough for leading 0's, decimal point, one
-       significant digit, and trailing null */
-    if (length+exponent < 3) {
-      ries_strncpy(s, (char *) "fmt-err", length);
-      return;
-    }
-
-    /* Add a suitable number of zeros */
-    *s++ = '0'; length--;
-    *s++ = '.'; length--;
-    exponent++;
-    while ((exponent < 0) && (length > 1)) {
-      *s++ = '0'; length--;
-      exponent++;
-    }
-
-    /* Remove extra trailing 0's */
-    ries_bltr0(s2);
-    if (*s2 == 0) {
-      *s++ = 0;
-      return;
-    }
-
-    for(i=0; s2[i] && (i<precision) && (length > 1); i++) {
-      *s++ = s2[i]; length--;
-    }
-    *s++ = 0;
-    return;
-
-  }
-
-  /* General case: use scientific notation */
-
-  /* Get the exponent as a string */
-  if (exponent >= 0) {
-    sexp[0] = '+';
-    ries_snprinf_int(sexp+1, sizeof(sexp)-1, exponent);
-  } else {
-    /* ries_snprinf_int will print the '-' sign */
-    ries_snprinf_int(sexp, sizeof(sexp), exponent);
-  }
-
-  /* Here we are a little forgiving about the length: We'll deduct the
-     space we need for the signed exponent and 'e', then emit as many
-     digits as we can. Note that s2[] already has the requested number
-     of digits. So we just need to make sure the length can accommodate
-     the lead digit, decimal point and exponent. */
-  if (length - (1 + 1 + 1 + ries_strlen(sexp)) < 1) {
-    ries_strncpy(s, (char *) "fmt-err", length);
-    return;
-  }
-
-  /* Reserve space for 'e' and exponent and null */
-  length = length - (1 + ries_strlen(sexp) + 1);
-
-  *s++ = s2[0]; length--; /* Lead digit */
-
-  ries_bltr0(s2+1);
-  if (s2[1]) {
-    /* We have some nonzero digits to print */
-    *s++ = '.'; length--;
-    for(i=1; (i<precision) && s2[i] && (length > 0); i++) {
-      *s++ = s2[i]; length--;
-    }
-  }
-  *s++ = 'e'; length--;
-  /* We now have just enough room for the exponent */
-  for(i=0; sexp[i]; i++) {
-    *s++ = sexp[i];
-  }
-  *s++ = 0;
-} /* End of ries_spfg */
 
 /* Print a ries_val as if by printf("%.23g", x) where the precision is
 given by the parameter 'prec'. */
@@ -4363,163 +4047,6 @@ void msal_test_spfg(void)
 }
 
 #endif /* RIES_USE_SA_M64 */
-
-/* -------------- profiles and argument parsing --------------------------- */
-
-#define FILE_READ_SIZE 1024
-#define FILE_READ_MAX 10*1024*1024
-char * file_read(const char * filename)
-{
-  FILE * in;
-  size_t buf_sz;
-  char * base_ptr;
-  size_t t_len;
-
-  /* We read in binary mode to avoid having the OS change anything. In
-     particular, by definition the RIES profile format is not a "text" file
-     format, it is "a sequence of text-like tokens separated by
-     non-text bytes". Right now we treat all control characters as
-     token-delimiters (and additionally as an end-of-comment delimiter in
-     most cases if after a '#') but I may want to change that in the future.
-   */
-  in = fopen(filename, "rb");
-  if (in == NULL) {
-    char * name_ext;
-    /* Try appending ".ries"
-       (Allocation and UNIX compatibility by Markus Milleder, 20120428) */
-    /* The typecast to "(char *)" avoids the warning "request for implicit
-       conversion from 'void *' to 'char *' not permitted in C++" given by
-       the option -Wc++-compat */
-    t_len = strlen(filename) + 6; /* + ".ries\0" */
-    name_ext = (char *) malloc(t_len);
-    if (name_ext) {
-      snprintf(name_ext, t_len, "%s.ries", filename);
-      in = fopen(name_ext, "rb");
-      free(name_ext);
-    }
-  }
-
-  if (in == NULL) {
-    fprintf(stderr, "%s: Could not open '%s' or '%s.ries' for reading.\n"
-      "\n\n", g_argv0, filename, filename);
-    brief_help();
-    print_end(-1);
-  }
-
-  buf_sz = FILE_READ_SIZE;
-  base_ptr = (char *) malloc(buf_sz);
-  t_len = 0;
-
-  while (!feof(in) && !ferror(in)) {
-    if (t_len + FILE_READ_SIZE > buf_sz) {
-      /* The next read might go beyond the allocated memory, so we need to
-         reallocate */
-      if (buf_sz > FILE_READ_MAX) break;
-      buf_sz = buf_sz * 2;
-      base_ptr = (char *) realloc(base_ptr, buf_sz);
-    }
-    {
-      /* Now read a little bit more */
-      char * p = base_ptr + t_len;
-      t_len += fread(p, 1, FILE_READ_SIZE, in);
-    }
-  }
-
-  fclose(in);
-
-  /* Reallocate again to free up the memory we didn't use. */
-  base_ptr = (char *) realloc(base_ptr, t_len + 1);
-
-  /* It needs a trailing null byte */
-  base_ptr[t_len] = 0;
-
-  return base_ptr;
-} /* End of file_read */
-
-/* "A RIES argument-file is a sequence of one or more non-blank words
-   separated by blanks." */
-void delimit_args(const char *rawbuf, size_t * nargs, char * * * argv)
-{
-  size_t n;
-  char ** av;
-
-  n = 0;
-  av = 0;
-
-  if (nargs) { *nargs = n; }
-  if (argv) { *argv = av; }
-
-  if (rawbuf) {
-    unsigned char * p;
-
-    n = 0;
-
-    /* Scan for and canonicize whitespace. */
-    p = (unsigned char *) rawbuf;
-    while(*p) {
-      /* Skip any leading space */
-      while(*p && ((*p <= ' ') || (*p == '\177'))) { *p = ' '; p++; }
-      if (*p == '#') {
-        /* Comment delimiter. Change everything to space until we get to
-           a non-tab control character, which we assume is an end of line */
-        while(*p && ((*p == '\t') || (*p >= ' '))) { *p = ' '; p++; }
-      } else if (*p && (*p > ' ')) {
-        /* A word that doesn't start with '#' is an arg; skip it */
-        while(*p && (*p > ' ')) { p++; }
-      }
-
-      /* We are now at a null or a delimiter; loop can now continue. */
-    }
-
-    /* Count up the strings */
-    p = (unsigned char *) rawbuf;
-    while(*p) {
-      /* Skip any leading space */
-      while(*p == ' ') { p++; }
-
-      /* If there is an arg, count it */
-      if (*p) {
-        n++;
-        /* Skip the nonspace */
-        while(*p && (*p != ' ')) { p++; }
-      }
-
-      /* We are now at a null or a blank space; loop can now continue. */
-    }
-
-    /* Now n is the number of args, and we can allocate the argv */
-    av = (char **) malloc(n * sizeof(char *));
-    if (av == 0) {
-      fprintf(stderr, "%s: Cannot alloate argv block.\n", g_argv0);
-      print_end(-1);
-    }
-    if (nargs) { *nargs = n; }
-    if (argv) { *argv = av; }
-
-    /* Set pointers, marking with nulls as we go */
-    p = (unsigned char *) rawbuf;
-
-    while(*p) {
-      /* Skip any leading space and turn it into nulls */
-      while(*p == ' ') { *p = 0; p++; }
-
-      /* If there is an arg, count it */
-      if (*p) {
-        /* Save a pointer to this string, with (paranoid) check to avoid
-           overwriting the argv */
-        if (n > 0) {
-          *av = (char *) p;
-          av++;
-          n--;
-        }
-        /* Skip the nonspace */
-        while(*p && (*p != ' ')) { p++; }
-      }
-
-      /* We are now at a null or a blank space; loop can now continue. */
-    }
-  }
-} /* End of delimit_args */
 
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
   Error codes and strings
@@ -5357,10 +4884,7 @@ s16 exec(metastack *ms, symbol op, s16 *undo_count, s16 do_dx)
 
   case 's' :        /* squared */
     a = ms_pop(ms, &da, &tga);
-    if (do_dx) {
-      drv = (ries_dif) (k_2 * a * da);
-    }
-    rv = a * a;
+    rv = square_value(a, da, do_dx ? &drv : NULL);
     trv = tga;
     ms_push(ms, rv, drv, trv); *undo_count = 2;
     break;
@@ -6793,20 +6317,20 @@ void print_end(int exit_code)
     describe_symbols();
   }
 
-  total_insert = lhs_insert + rhs_insert;
+  total_insert = search.lhs.inserted + search.rhs.inserted;
   if (total_insert && g_enable_output) {
     printf("\n");
     printf("                         --LHS--      --RHS--      -Total-\n");
-    printf("     max complexity: %11d  %11d  %11d\n", lmax, rmax, lmax+rmax);
-    printf("          dead-ends: %11s", pf_intfloat_wid(lhs_prune, 11));
-                       printf("  %11s", pf_intfloat_wid(rhs_prune, 11));
-                 printf("  %11s", pf_intfloat_wid(lhs_prune + rhs_prune, 11));
+    printf("     max complexity: %11d  %11d  %11d\n", search.lhs.high, search.rhs.high, search.lhs.high+search.rhs.high);
+    printf("          dead-ends: %11s", pf_intfloat_wid(search.lhs.pruned, 11));
+                       printf("  %11s", pf_intfloat_wid(search.rhs.pruned, 11));
+                 printf("  %11s", pf_intfloat_wid(search.lhs.pruned + search.rhs.pruned, 11));
                        printf("  Time: %.3f\n", tsec);
-    printf("        expressions: %11s", pf_intfloat_wid(lhs_gen, 11));
-                       printf("  %11s", pf_intfloat_wid(rhs_gen, 11));
-                      printf("  %11s\n", pf_intfloat_wid(gen_total, 11));
+    printf("        expressions: %11s", pf_intfloat_wid(search.lhs.generated, 11));
+                       printf("  %11s", pf_intfloat_wid(search.rhs.generated, 11));
+                      printf("  %11s\n", pf_intfloat_wid(search.total, 11));
     printf("           distinct: %11ld  %11ld  %11ld",
-                                        lhs_insert, rhs_insert, total_insert);
+                                        search.lhs.inserted, search.rhs.inserted, total_insert);
     if (mem_used_KiB > 1024L) {
       printf("  Memory: %ldKiB\n", mem_used_KiB);
     } else {
@@ -6817,7 +6341,7 @@ void print_end(int exit_code)
 
     /* tell them how much work we did. */
     printf("\n");
-    combos = ((stats_count) lhs_insert) * ((stats_count) rhs_insert);
+    combos = ((stats_count) search.lhs.inserted) * ((stats_count) search.rhs.inserted);
     printf("        Pair comparisons: %llu\n", pair_comparisons);
     printf("        Possible retained pairs:   %20s",
                                                  pf_intfloat_wid(combos, 20));
@@ -7581,7 +7105,7 @@ static void bt_stats(void)
 {
   unsigned int depth = ries_index_visit(value_index, debug_0 ? print_index_value : NULL);
   printf("Current tree stats:\n");
-  printf("       Nodes: %ld\n", lhs_insert + rhs_insert);
+  printf("       Nodes: %ld\n", search.lhs.inserted + search.rhs.inserted);
   printf("  Page depth: %u\n", depth);
 }
 
@@ -7905,7 +7429,6 @@ stats_count ge_2(
   s16    rminw, rmaxw;
   s16    ip;
   stats_count n;
-  attr_bits atts;
   s16    muc;     /* metastack undo count */
   ries_val curtop; ries_dif ctdx; ries_tgs cttg;
   s16    err;
@@ -8199,56 +7722,8 @@ stats_count ge_2(
    the special patterns used for pruning.
    ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " */
 
-  const symbol *prefix = bpe->sym;
-  const int triple = ip >= 3 && base->sym[ip-3] == 'a' &&
-                     base->sym[ip-2] == 'c' && base->sym[ip-1] == 'a';
-  const int pair = ip >= 2 && base->sym[ip-2] == 'a' && base->sym[ip-1] == 'a';
-  atts = using_x ? 0 : AM_RHS;
-  if (triple && prefix[ip-3] == prefix[ip-1]) {
-    if (prefix[ip-2] == '*') atts |= AM_KxK;
-    if (prefix[ip-2] == '+') atts |= AM_KpK;
-  }
-  if (ip >= 2 && seft == 'c' && base->arg1[ip] >= 0) {
-    symbol first = prefix[base->arg1[ip]];
-    if (first == 'e') atts |= AM_a1_e;
-    if (first == '1') atts |= AM_a1_1;
-    if (first == 'r') atts |= AM_a1_r;
-  }
-  if (pair) {
-    symbol a = prefix[ip-2], b = prefix[ip-1];
-    if (a == b) atts |= AM_KK;
-    if (a < '6' && b < '6') atts |= AM_55;
-    if (a == '1') atts |= AM_1K;
-    if (a < b) atts |= AM_jK; /* Noninteger constants sort after digits. */
-  }
-  if (ip) atts |= sym_attrs[prefix[ip-1]].amkey;
-  if (ip && (debug_H & g_dbg_side)) {
-    printf("attributes for [%.*s)%c: ", ip, prefix, seft);
-    if (triple) printf(" (%c%c%c)", prefix[ip-3], prefix[ip-2], prefix[ip-1]);
-    if (atts & AM_KxK) printf(" K*K");
-    if (atts & AM_KpK) printf(" K+K");
-    if (atts & AM_a1_e) printf(" e..<op>");
-    if (atts & AM_a1_1) printf(" 1..<op>");
-    if (atts & AM_a1_r) printf(" r..<op>");
-    if (pair) printf(" (%c%c)", prefix[ip-2], prefix[ip-1]);
-    if (atts & AM_KK) printf(" KK");
-    if (atts & AM_55) printf(" 55");
-    if (atts & AM_1K) printf(" 1K");
-    if (atts & AM_jK) printf(" jK");
-    printf(" (%c)", prefix[ip-1]);
-    if (atts & AM_1) printf(" 1");
-    if (atts & AM_2) printf(" 2");
-    if (atts & AM_n) printf(" n");
-    if (atts & AM_r) printf(" r");
-    if (atts & AM_l) printf(" l");
-    if (atts & AM_E) printf(" E");
-    if (atts & AM_pi) printf(" p");
-    if (atts & AM_sq) printf(" sq");
-    if (atts & AM_plus) printf(" +");
-    if (atts & AM_mul) printf(" *");
-    if (atts & AM_pow) printf(" ^");
-    putchar('\n');
-  }
+  uint32_t atts = ries_prefix_attrs(base->sym, bpe->sym, ip, base->arg1[ip],
+                                    !using_x, debug_H & g_dbg_side);
 
   /* ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' "
                             Symbol-append loop
@@ -8295,7 +7770,7 @@ stats_count ge_2(
             if (ip > 1) putchar(bpe->sym[ip-2]);
             if (ip > 0) putchar(bpe->sym[ip-1]);
             printf(":%c atts %x & mask %x == %x reject\n", sym, atts,
-                   sym_attrs[sym].sa_mask, atts & sym_attrs[sym].sa_mask);
+                   rule_masks[sym], atts & rule_masks[sym]);
           }
         } else if (using_x && !ip && sym != 'x') {
           if (debug_K & g_dbg_side) printf("prune LHS must start with 'x'\n");
@@ -8327,365 +7802,57 @@ stats_count ge_2(
   return n;
 } /* End of ge.2 */
 
-/* ge.1() takes a complete form like "aabacbc" and sets up the data
-   structures needed by ge.2() to generate and execute all valid
-   expressions (like [32s1+s*]) that fit that form. This includes a
-   metastack, lists of complexity ranges, etc. */
-stats_count ge_1(form *base, s16 e_minw, s16 e_maxw, s16 using_x,
-  s16 a_minw, s16 a_maxw, s16 b_minw, s16 b_maxw, s16 c_minw, s16 c_maxw)
-  /* %%% For proper solve-for-x with restricted symbol sets, the
-  {a|b|c}_{min|max}w variables will have been generated from two sets of
-  {a|b|c}_{min|max}w variables depending on whether we are generating an
-  RHS or an LHS  */
+/* Rust owns form enumeration. These views are valid for this callback. */
+static void expand_form(const struct form_search *cfg, const symbol *shape,
+    const s16 *arg1, s16 len, s16 min, s16 max)
 {
-  pe  bpe;
+  form base = {len, shape, arg1};
+  pe bpe;
   metastack ms;
-  s16 blen;
-  stats_count n;
-  s16 i, rminw, rmaxw;
-  symbol sym;
-  long start_ins_count;
-
-  blen = base->flen;
-
-  /* put a null at the end, used by the debug prints */
-  (*base).sym[blen] = 0;
-
+  bpe.elen = bpe.cplx = 0;
   if (debug_t) {
-    printf("ge_1 on form {%s}\n", (char *) (&((*base).sym[0])));
-    printf("%3d >= %3d <= {%s} <= %3d >= %3d\n", e_maxw, base->min_weight,
-           (char *) (&((*base).sym[0])), base->max_weight, e_minw);
+    printf("ge_1 on form {%s}\n", shape);
+    printf("%3d >= %3d <= {%s} <= %3d >= %3d\n", cfg->high, min, shape, max, cfg->low);
   }
-
-  n = 0;
-
-  /* set up the pe struct */
-  bpe.cplx = 0;
-  bpe.elen = 0;
-
-  /* calculate and fill in the rmimw (remaining minimum weight) and
-  rmaxw (remaining maximum weight) fields. For example, if the form
-  is [abac] (length 4), the pe_rminw and pe_rmaxw arrays get set up
-  like this:
-               i    0   1   2   3   4
-      symbol seft   a   b   a   c   -
-      pe_rminw[i]  31  21  14   4   0
-      pe_rmaxw[i]  63  44  28   9   0
-
-  Each element of the array tells how much complexity might be added
-  by the symbols at that position and later in the expression. For example,
-  position 3 is seft c, and the minw and maxw values are 4 and 9. This
-  is the symbol weight range for seft c (ranging from 4 points for [*]
-  to 9 points for [L])
-    %%% For proper solve-for-x with restricted symbol sets, the
-  {a|b|c}_{min|max}w variables will have been generated from two sets of
-  {a|b|c}_{min|max}w variables depending on whether we are generating an
-  RHS or an LHS  */
   if (debug_u) {
-    printf("setting up rminw and rmaxw arrays for form [%s] (length %d):\n",
-      (*base).sym, blen);
+    printf("setting up rminw and rmaxw arrays for form [%s] (length %d):\n", shape, len);
+    printf("  position %d (no sym): rminw[%d] = 0, rmaxw[%d] = 0.\n", len, len, len);
   }
-  rminw = rmaxw = 0;
-  i=blen;
-  if (debug_u) {
-    printf("  position %d (no sym): rminw[%d] = %d, rmaxw[%d] = %d.\n",
-      i, i, rminw, i,rmaxw);
-  }
-  bpe.pe_rminw[i] = rminw;
-  bpe.pe_rmaxw[i] = rmaxw;
-  while(i>0) {
-    i--;
-    sym = (*base).sym[i];
-    switch(sym) {
-    case 'a':
-      rminw = (s16)(rminw + a_minw);
-      rmaxw = (s16)(rmaxw + a_maxw);
-      break;
-    case 'b':
-      rminw = (s16)(rminw + b_minw);
-      rmaxw = (s16)(rmaxw + b_maxw);
-      break;
-    case 'c':
-      rminw = (s16)(rminw + c_minw);
-      rmaxw = (s16)(rmaxw + c_maxw);
-      break;
-    }
+  bpe.pe_rminw[len] = bpe.pe_rmaxw[len] = 0;
+  for (int i = len - 1; i >= 0; i--) {
+    const s16 *weight = cfg->weight[shape[i] - 'a'];
+    bpe.pe_rminw[i] = (s16)(bpe.pe_rminw[i+1] + weight[0]);
+    bpe.pe_rmaxw[i] = (s16)(bpe.pe_rmaxw[i+1] + weight[1]);
     if (debug_u) {
       printf("  position %d, seft %c:  rminw[%d] = %d, rmaxw[%d] = %d.\n",
-        i, sym, i, rminw, i,rmaxw);
+             i, shape[i], i, bpe.pe_rminw[i], i, bpe.pe_rmaxw[i]);
     }
-    bpe.pe_rminw[i] = rminw;
-    bpe.pe_rmaxw[i] = rmaxw;
   }
-
-  /* set up the metastack */
   ms_init(&ms);
-
-  /* generate! */
-  start_ins_count = insert_count;
-  n = ge_2(base, &bpe, e_minw, e_maxw, &ms, using_x); /* this is in ge_1 */
-
-  if(debug_v) {
-    printf("form %s generated %ld expressions", base->sym, (long) n);
-    if (insert_count > start_ins_count) {
-      printf(" and inserted %ld", insert_count - start_ins_count);
-    }
+  long start = insert_count;
+  stats_count n = ge_2(&base, &bpe, cfg->low, cfg->high, &ms, cfg->using_x);
+  if (debug_v) {
+    printf("form %s generated %ld expressions", shape, (long)n);
+    if (insert_count > start) printf(" and inserted %ld", insert_count - start);
     printf(".\n");
   }
-  return n;
+  g_ne += n;
 }
 
-/* long g_dstats[MAX_ELEN]; */
-
-/* generate forms by simple recursive algorithm.
-
-   ------base------  ------next------
-   flen sym-- stack  flen sym-- stack  Comments
-   0    -     0                        Initial call
-   0    -     0      1    a     1      Setting up call to myself
-   1    a     1                        Entering recursive invocation
-   1    a     1      2    aa    2      Setting up call to myself
-    . . .                              (. . .)
-   1    a     1                        Entering recursive invocation
-   1    a     1      2    ab    1      Setting up another call to myself
-*/
-stats_count gf_1(form *base, s16 e_minw, s16 e_maxw, s16 using_x,
-  s16 a_minw, s16 a_maxw, s16 b_minw, s16 b_maxw, s16 c_minw, s16 c_maxw)
-  /* %%% For proper solve-for-x with restricted symbol sets, the
-  {a|b|c}_{min|max}w variables will have been generated from two sets of
-  {a|b|c}_{min|max}w variables depending on whether we are generating an
-  RHS or an LHS  */
+static stats_count gen_forms(s16 low, s16 high, s16 using_x)
 {
-  s16 blen;
-  form next;
-  s16 i, recurse_forms, gen_expr;
-  symbol s, slim;
-  stats_count n;
-
-/* The "No identity optimization" skips the use of the 'I' operator and
-   instead avoids using the 'b' seft in gf_1. */
-#define NO_IDENTITY_OPTIMIZATION /* enable when brave */
-
-#ifdef NO_IDENTITY_OPTIMIZATION
-  int sincr;
-#endif
-
-  n = 0;
-
-  /* copy base form */
-  blen = base->flen;
-  for(i=0; i<blen; i++) {
-    next.sym[i] = (*base).sym[i];
-    next.stk[i] = (*base).stk[i];
-    next.arg1[i] = (*base).arg1[i];
-  }
-  next.sym[i] = 0;
-
-  if (debug_w) {
-    printf("gf_1 [%s)\n", next.sym);
-  }
-
-  /* set up and generate forms elaborating by one symbol on the base */
-  next.flen = (s16)(blen + 1);
-  /* Find out if any seft-c symbols are enabled */
-  if (n_csym == 0) {
-    /* No: Use just 'a' and 'b' */
-    slim = (symbol)'b';
-  } else {
-    /* Yes: Use all three sefts */
-    slim = (symbol)'c';
-  }
-#ifdef NO_IDENTITY_OPTIMIZATION
-  /* We have no seft-b symbols, not even the identity 'I', thus we can
-     loop on just seft 'a' and 'c'. */
-  sincr = 1;
-  if (n_bsym == 0) {
-    sincr = 2;
-  }
-  for ( s=((symbol)'a'); s <= slim; s=((symbol)(s+sincr)) ) {
-#else
-  for(s=((symbol)'a'); s <= slim; s++) {
-#endif
-    next.sym[blen] = s;
-    if (debug_w) {
-      next.sym[blen+1] = 0;
-    }
-    /* Stack changes by 1 for a, 0 for b, -1 for c */
-    next.stack = (s16)(base->stack + (((symbol)'b') - s));
-
-    /* Compute the minimum and maximum possible weights, including the
-       symbols we got from base plus the symbol we just added */
-    if (s == 'a') {
-      next.min_weight = (s16)(base->min_weight + a_minw);
-      next.max_weight = (s16)(base->max_weight + a_maxw);
-    } else if (s == 'b') {
-      next.min_weight = (s16)(base->min_weight + b_minw);
-      next.max_weight = (s16)(base->max_weight + b_maxw);
-    } else {
-      next.min_weight = (s16)(base->min_weight + c_minw);
-      next.max_weight = (s16)(base->max_weight + c_maxw);
-    }
-
-    /* check form symtax */
-    recurse_forms = 1;
-    if (next.stack < 1) {
-      /* stack can't be zero or underflow */
-      if (debug_w) {
-        printf("gf_1 prune [%s) stack would underflow\n", next.sym);
-      }
-      recurse_forms = 0;
-    } else if (next.min_weight + s_minw > e_maxw) {
-      /* adding this symbol would make a form that can't possibly generate
-         any expressions within the given complexity range. */
-      if (debug_w) {
-        printf("gf_1 prune [%s) complexity\n", next.sym);
-      }
-      recurse_forms = 0;
-    } else if (blen > MAX_ELEN) {
-      /* limits expression length to our physical allocation size. If this
-         actually triggers at runtime, it implies that the weights are too
-         spread out or that MAX_ELEN is just too darn small. */
-      if (debug_w) {
-        printf("gf_1 prune [%s) length\n", next.sym);
-      }
-      recurse_forms = 0;
-    } else if ((next.flen + next.stack) > MAX_ELEN + 1) {
-      /* in this case it would have no way of getting the stack down to one
-         item before exceeding MAX_ELEN */
-      if (debug_w) {
-        printf("gf_1 prune [%s) stack too high\n", next.sym);
-      }
-      recurse_forms = 0;
-    }
-
-    /* Fill in the stack-height and arg1 arrays. Here are some examples:
-    expr  xsE1Exs^-   xsEexs^-   34+
-    ix    012345678   01234567   012
-    form  abbababcc   abbaabcc   aac
-    stk   111223321   11123321   121
-    arg1  .......42   ......32   ..0
-     */
-    next.stk[blen] = next.stack;
-    next.arg1[blen] = ARG1_NA; /* Default value is "not applicable" */
-    if (s == ((symbol)'c')) {
-      /* Find where the first argument is */
-      for (i=(s16)(blen-2); i>=0; i--) {
-        if (next.stk[i] == next.stack) {
-          next.arg1[blen] = i;
-          i = -1; /* we found it, make the loop exit */
-        }
-      }
-    }
-
-    /* check viability for expressions */
-    gen_expr = 0;
-    if (next.stack == 1) {
-      gen_expr = 1;
-      /* if (next.flen < MAX_ELEN) { g_dstats[next.flen]++; } */
-      if (next.min_weight > e_maxw) {
-        if (debug_w) {
-          printf("gf_1 [%s] min weight too big for expressions\n", next.sym);
-        }
-        gen_expr = 0;
-      } else if (next.max_weight < e_minw) {
-        if (debug_w) {
-          printf("gf_1 [%s] max weight too small for expressions\n", next.sym);
-        }
-        gen_expr = 0;
-      }
-    }
-
-    if (gen_expr) {
-      if (debug_w) {
-        printf("gf_1 generating expressions on form [%s]\n", next.sym);
-      }
-
-      g_ne += ge_1(&next, e_minw, e_maxw, using_x,
-        a_minw, a_maxw, b_minw, b_maxw, c_minw, c_maxw); /* this is in gf_1 */
-    }
-
-    /* recurse, if appropriate */
-    if (recurse_forms) {
-      n += gf_1(&next, e_minw, e_maxw, using_x,
-        a_minw, a_maxw, b_minw, b_maxw, c_minw, c_maxw); /* gf_1 self-recursive */
-    }
-
-    /* count the leaf nodes... leaf. huh-huh. heh huh heh-heh. */
-    if (gen_expr) {
-      n++;
-    }
-  }
-
-  return(n);
-} /* End of gf.1 */
-
-/* generate forms on-the-fly, given a minimum and maxmum complexity score.
- * It will generate all expressions with valid forms that lie within the
- * complexity limits. */
-stats_count gen_forms(s16 e_minw, s16 e_maxw, s16 using_x,
-  s16 a_minw, s16 a_maxw, s16 b_minw, s16 b_maxw, s16 c_minw, s16 c_maxw)
-  /* %%% For proper solve-for-x with restricted symbol sets, the
-  {a|b|c}_{min|max}w variables will have been generated from two sets of
-  {a|b|c}_{min|max}w variables depending on whether we are generating an
-  RHS or an LHS  */
-{
-  form base;
-  stats_count n;
-/* int i; for(i=0; i<MAX_ELEN; i++) { g_dstats[i] = 0; } */
-
-  n = 0;
-  base.flen = 0;
-  base.stack = 0;
-  base.min_weight = 0;
-  base.max_weight = 0;
-  n = gf_1(&base, e_minw, e_maxw, using_x,
-                          a_minw, a_maxw, b_minw, b_maxw, c_minw, c_maxw);
-
-/*  if (debug_y) {
-    printf("%s", "nforms[i] >= {");
-    for(i=0; i<MAX_ELEN; i++) {
-      if (i > 0) { printf(", "); }
-      printf("%ld", g_dstats[i]);
-    }
-    printf(", ...}\n");
-  } */
-
-  return(n);
-} /* End of gen.forms */
+  const struct form_search cfg = {
+    low, high, using_x, s_minw, MAX_ELEN,
+    {{g_a_minw, g_a_maxw}, {g_b_minw, g_b_maxw}, {g_c_minw, g_c_maxw}},
+    n_bsym != 0, n_csym != 0, debug_w != 0
+  };
+  return ries_forms(&cfg, expand_form);
+}
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
   Routines for initializing the data structures and variables used for the
   search.
 */
-
-/* The amkey is a bitmask of all the single-symbol pattern flag bits
- * for a symbol. For example, the symbol 'n' has a single bit, AM_n. This
- * is all just a lookup-table optimization for ge.2(), which would
- * otherwise have to compare the current symbol against all the
- * single-symbol flags. */
-void def_amkey(const char * syms, attr_bits mask)
-{
-  symbol * s = (symbol *) syms;
-  while(*s) {
-    sym_attrs[*s].amkey |= mask;
-    s++;
-  }
-}
-
-void define_amkeys(void)
-{
-  def_amkey("1", AM_1);
-  def_amkey("2", AM_2);
-  def_amkey("n", AM_n);
-  def_amkey("r", AM_r);
-  def_amkey("sq", AM_sq);
-  def_amkey("l", AM_l);
-  def_amkey("E", AM_E);
-  def_amkey("p", AM_pi);
-  def_amkey("+", AM_plus);
-  def_amkey("*", AM_mul);
-  def_amkey("^", AM_pow);
-}
 
 void add_symbol(symbol sym, const char * name_forth, const char * name_infix,
   symbol seft, s16 weight,
@@ -8729,7 +7896,6 @@ void add_symbol(symbol sym, const char * name_forth, const char * name_infix,
   }
 
   sym_attrs[sym].sa_wgt = weight;
-  sym_attrs[sym].sa_mask = 0;
 
   if (sym_attrs[sym].sa_alwd == 0) {
     return;
@@ -8844,55 +8010,6 @@ void show_symset(void)
     printf("\n");
   }
 } /* End of show.symset */
-
-/* add.rule compares a pruning rule's attributes to the list of valid
-symbols; if the rule matches (i.e. if the set of permitted symbols
-include the necessary substitute symbols), the rule's trigger-bitmask
-gets added to the bitmask for the symbol that this rule blocks.
-
-For example, executing the rule ("-", '+', AM_n) blocks the '+' symbol
-and is triggered by the bitmask AM_n. If this rule is enabled, '+'
-will never get appended to any partial expression ending in 'n'. This
-is because the sequence [n+] is equivalent to [-]. Therefore, this
-rule can only be used if the permitted symbols include '-'. So this
-function adds the bit AM_n to the rule bitmask for '+' only if the
-sym_allowed list contains '-'.
-
-The parameters are:
-
-  ss       Substitute symbols
-  sy       Symbol to prohibit
-  mask     Flag bits that trigger the rule
-*/
-void add_rule(const char * ss, char sy, attr_bits mask)
-{
-  symbol * symset = (symbol *) ss;
-  symbol sym = (symbol) sy;
-  symbol sreq;
-  s16 allowed;
-  symbol * s;    /* Copy of 'symset' for loop */
-
-  /* The rule is allowed unless one or more in its symbolset are restricted
-     in number by our symbol frequency options. */
-
-  /* %%% solve-for-x: The ss (substitute symbols) need to be compared
-     against the INTERSECTION of the LHS and RHS symbol sets */
-  allowed = 1;
-  s = symset;
-  while((sreq = *s++)) {
-    if (sym_attrs[sreq].sa_alwd < MAX_ELEN) {
-      allowed = 0;
-    }
-  }
-  if (allowed) {
-    if (debug_x) {
-      printf("Using rule %8s %c %4x\n", symset, sym, mask);
-    }
-
-    /*  */
-    sym_attrs[sym].sa_mask |= mask;
-  }
-} /* End of add.rule */
 
 /* Initialize numerics (values of constants)
    For initialization of printf format strings, see init_formats */
@@ -9207,12 +8324,10 @@ void init2(void)
     sym_attrs[i].desc = 0;
     sym_attrs[i].def_given = 0;
     sym_attrs[i].def_needed = 0;
-    sym_attrs[i].amkey = 0;
     sym_attrs[i].sa_known = 0;
   }
   used_trig = used_atan1 = used_atan2 = 0;
   n_asym = n_bsym = n_csym = 0;
-  g_used_identity = B_FALSE;
   weight_base = 10;
   g_addsym_seq = 0;
 
@@ -9360,15 +8475,6 @@ void init2(void)
       brief_help();
       print_end(1);
     }
-#ifdef NO_IDENTITY_OPTIMIZATION
-    /* With the "no identity" optimization we don't need this kludge. */
-#else
-    /* Add "identity" operator if there are no type B symbols */
-    sym_attrs['I'].sa_alwd = MAX_ELEN;
-    add_symbol(ADDSYM_NAMES('I', "nop", "I"),
-      'b', 10, "I = identity", 0, "identity");
-    g_used_identity = B_TRUE;
-#endif
   }
 
   for (i = 0; i < SYMBOL_RANGE; i++) {
@@ -9383,145 +8489,9 @@ void init2(void)
   /* If there are no type C symbols, gf_1 will notice n_csym and
      will skip generating forms with 'c's */
 
-  define_amkeys();
-
-  /* operators have masks for pruning (optimization). These are commented
-   * with reasons, given as "transformation" equations. A transformation
-   * looks like this: [KK*] => [Ks], and represents two sequences of operators
-   * that have the same value or have the same effect in an expression. The
-   * form to the left of the '=>' is the form being eliminated by the rule,
-   * and the form to the right is shown to demonstrate why the form on the
-   * left is eliminated. When the transformation has a shorter form on the
-   * right than on the left, as with [1r] => [1], the reason for the rule
-   * is obvious. In other cases it is important to eliminate only the form
-   * that has a higher complexity score. If the scores are equal, such as
-   * [rn] => [nr], we pick one that interacts favorably with other rules.
-   * The form on the right is said to be "forced", meaning that any expressions
-   * involving this type of calculation are "forced" to do it in the right-hand
-   * form.
-   *    You must not "force" a form that is also eliminated by another rule!
-   * For example, the following two rules are OK by themselves, but together
-   * cause a problem:
-   *          [sr] => [rs]
-   *          [rs] => [sr]
-   * However, you can also "force" a form that is also "forced" into another
-   * form by another rule. The following two rules exemplify this:
-   *          [rn] => [nr]
-   *          [rq] => [qr]
-   * These two rules, combined, make sure that 'r' never comes before 'n'
-   * or 'q'; this will cause the combinations of 'r', 'n', and 'q' to be
-   * reduced from six {[rnq], [rqn], [nrq], [nqr], [qrn], [qnr]} to
-   * two {[nqr], [qnr]}
-   *    Each rule has a symbolset which must be present in order for that
-   * rule to be used (in a few cases this symset is null).
-   *      symset   sym  mask  mval          */
-  add_rule("",     'x', AM_RHS);
-  add_rule("nr",   'n', AM_r);  /* [rn] => [nr]             */
-  add_rule("",     'n', AM_n);  /* [nn] => []               */
-  add_rule("1",    'r', AM_1);  /* [1r] => [1]              */
-  add_rule("",     'r', AM_r);  /* [rr] => []               */
-  add_rule("1",    's', AM_1);  /* [1s] => [1]              */
-  add_rule("4",    's', AM_2);  /* [2s] => [4]              */
-  add_rule("s",    's', AM_n);  /* [ns] => [s]              */
-  add_rule("rs",   's', AM_r);  /* [rs] => [sr]             */
-  add_rule("4^",   's', AM_sq); /* [qs] => []; [ss] => [4^] */
-  add_rule("1",    'q', AM_1);  /* [1q] => [1]              */
-  add_rule("rq",   'q', AM_r);  /* [rq] => [qr]             */
-  add_rule("4v",   'q', AM_sq); /* [sq] => []; [qq] => [4v] */
-  add_rule("",     'l', AM_1);  /* [1l] => 0                */
-  add_rule("ln",   'l', AM_r);  /* [rl] => [ln]             */
-  add_rule("",     'l', AM_E);  /* [El] => []               */
-  add_rule("",     'E', AM_l);  /* [lE] => []               */
-  add_rule("Er",   'E', AM_n);  /* [nE] => [Er]             */
-  add_rule("Sn",   'S', AM_n);  /* [nS] => [Sn]             */
-  add_rule("C",    'C', AM_n);  /* [nC] => [C]              */
-
-  /* The operators are not included in their own require-symset string
-     unless they are also used in the target of the forced transformation.
-     This is important with the -O option. For example, if they specify
-     -O+, the '+' rules will have the effect of "saving" the '+' for
-     "a more important", i.e. irreducible, use. Of course, it doesn't
-     actually prevent solutions from being found, it just makes them get
-     found sooner. */
-  add_rule("2*",   '+', AM_KK); /* [KK+] => [K2*]           */
-  add_rule("*23456789", /* If our integers maxed out at an even number we
-                           wouldn't need the "*" here */
-                   '+', AM_55); /* [25+]=>[7]; [55+]=>[52*] */
-  add_rule("+",    '+', AM_jK); /* [jK+] => [Kj+]           */
-  add_rule("-",    '+', AM_n);  /* [n+] => [-]              */
-  add_rule("",     '-', AM_KK); /* [KK-] => 0               */
-  add_rule("1234n",'-', AM_55); /* [JK-] => [L] or [Ln]     */
-  add_rule("12345678n",
-                   '-', AM_jK); /* [35-] => [2n]            */
-  add_rule("+",    '-', AM_n);  /* [n-] => [+]              */
-  add_rule("s",    '*', AM_KK); /* [KK*] => [Ks]            */
-  add_rule("*",    '*', AM_jK); /* [jK*] => [Kj*]           */
-  add_rule("*",    '*', AM_1);  /* [1*] => []               */
-  add_rule("*n",   '*', AM_n);  /* [n*] => [*n]             */
-  add_rule("/",    '*', AM_r);  /* [r*] => [/]              */
-  add_rule("1",    '/', AM_KK); /* [KK/] => [1]             */
-  add_rule("r",    '/', AM_1K); /* [1K/] => [Kr]            */
-  add_rule("",     '/', AM_1);  /* [1/] => []               */
-  add_rule("/n",   '/', AM_n);  /* [n/] => [/n]             */
-  add_rule("*",    '/', AM_r);  /* [r/] => [*]              */
-  add_rule("",     '^', AM_1);  /* [1^] => []               */
-  add_rule("s",    '^', AM_2);  /* [2^] => [s]              */
-  add_rule("^r",   '^', AM_n);  /* [n^] => [^r]             */
-  add_rule("1",    '^', AM_1K); /* [1K^] => [1]             */
-  add_rule("v",    '^', AM_r);  /* [r^] => [v]              */
-  add_rule("",     'v', AM_1);  /* [1v] => []               */
-  add_rule("q",    'v', AM_2);  /* [2v] => [q]              */
-  add_rule("vr",   'v', AM_n);  /* [nv] => [vr]             */
-  add_rule("1",    'v', AM_1K); /* [1Kv] => [1]             */
-  add_rule("^",    'v', AM_r);  /* [rv] => [^]              */
-  add_rule("1",    'L', AM_KK); /* [KKL] => [1]             */
-  add_rule("",     'L', AM_1);  /* [1L] => undefined        */
-  add_rule("Ln",   'L', AM_r);  /* [rL] => [Ln]             */
-  add_rule("",     'L', AM_1K); /* [1KL] => 0               */
-
-  if (k_sincos_arg_scale == 1.0) {
-    /* Added on 20070511 */
-    add_rule("",     'S', AM_pi); /* [pS] => 0              */
-    /* Added on 20090513 */
-    add_rule("1n",   'C', AM_pi); /* [pC] => [1n]           */
-  }
-
-  /* Added on 20090513 */
-  add_rule("",     '/', AM_KxK);/* [K*K/] -> []             */
-
-  /* Added on 20111230 */
-  add_rule("",     '-', AM_KpK);/* [K+K-] -> []             */
-
-  /* 20130130: The commutative operators + and * have the property
-     that A+(B+C) = (A+B)+C. Thus, we can add a rule that forces
-     one or the other of these two forms; the easier one to force
-     is left-hand associative, i.e. do each operation as soon as
-     possible. */
-  add_rule("",     '+', AM_plus); /* [ABC++] -> [AB+C+]     */
-  add_rule("",     '*', AM_mul);  /* [ABC**] -> [AB*C*]     */
-
-  /* 20130130: Here we force A^(B*C) into the equivalent form
-     (A^B)^C, which is only available if more than one ^ symbol
-     is allowed. */
-  add_rule("^",    '^', AM_mul);  /* [ABC*^] -> [AB^C^]     */
-
-  /* 20130130: [AB^q] = sqrt(A^B) is the same as [AqB^] = sqrt(A)^B */
-  add_rule("",     'q', AM_pow);  /* [AB^q] -> [AqB^]       */
-
-  /* 20141212: [2E]->[es], e.g. 1.07822380518236 finds xfLr = 2E1- */
-  add_rule("es",   'E', AM_2);    /* [2E] => [es]           */
-  add_rule("E",    '^', AM_a1_e); /* [e..^] => [..E]        */
-
-  /* 20141213 If I disable these I can find examples with the
-     #search1# script, e.g. the command ./search1 es '1ab/'
-     found that "ries 3.31130856083748 -F0 -n999 -l3 --no-refinement --max-match-distance 1e-6" gave the result "x4xr-+ = 31pq/v" */
-  add_rule("",     '*', AM_a1_1); /* [1..*] => [..]         */
-  add_rule("r",    '/', AM_a1_1); /* [1../] => [..r]        */
-
-  /* 20141215 More redundancy found via ./search1 es '[1r]ab*[v^]' */
-  add_rule("",     'v', AM_a1_r); /* [r..v] => [..vr]       */
-  add_rule("",     '^', AM_a1_r); /* [r..^] => [..^r]       */
-  add_rule("e",    'E', AM_1);    /* [1E] => [e]            */
+  s16 allowed[SYMBOL_RANGE];
+  for (i = 0; i < SYMBOL_RANGE; i++) allowed[i] = sym_attrs[i].sa_alwd;
+  ries_pruning_rules(allowed, MAX_ELEN, k_sincos_arg_scale == 1.0, debug_x, rule_masks);
 
   /* Compute the weight of the most complex expression that could possibly
      fit in the available MAX_ELEN symbols */
@@ -9697,6 +8667,12 @@ void set_restrict_alg(int restrict_trig)
 # define MAX_FILE_DEPTH 27
 size_t stk_nargs[MAX_FILE_DEPTH];
 char * * stk_argv[MAX_FILE_DEPTH];
+static struct ries_profile *profiles;
+
+static void free_profiles(void)
+{
+  ries_profiles_free(profiles);
+}
 int pa_sp;
 char * pa_this_arg;
 int pa_argnum;
@@ -9823,6 +8799,7 @@ void parse_args(size_t nargs, char *argv[])
     stk_argv[pa_sp] = argv;
   }
 
+  atexit(free_profiles);
   pa_def_path = pa_defaults_path();
 
   while(pa_sp >= 0) {
@@ -9895,11 +8872,19 @@ void parse_args(size_t nargs, char *argv[])
         pa_this_arg += 2;   /* skip the "-p" */
       }
       if (pa_this_arg && *pa_this_arg) {
-        char * filebuf;
         size_t n;
-        char * * av;
-        filebuf = file_read(pa_this_arg);
-        delimit_args(filebuf, &n, &av);
+        char **av;
+        int status = ries_profile_read(pa_this_arg, &profiles, &n, &av);
+        if (status) {
+          if (status == RIES_PROFILE_OPEN_ERROR) {
+            fprintf(stderr, "%s: Could not open '%s' or '%s.ries' for reading.\n\n\n",
+                    g_argv0, pa_this_arg, pa_this_arg);
+          } else {
+            fprintf(stderr, "%s: Could not read profile '%s'.\n", g_argv0, pa_this_arg);
+          }
+          brief_help();
+          print_end(-1);
+        }
         if (n) {
           if ((pa_sp+1) < MAX_FILE_DEPTH) {
             /* Push new set of args onto the stack */
@@ -10750,8 +9735,6 @@ int main(int nargs, char *argv[])
   stats_count genf;
   ries_val tgt_to_print;
   stats_count lim_gentotal;
-  stats_count lim_prune;
-  int ml_going, lhs_done = 0, rhs_done = 0;
 
   validate_types();
   ieee_paranoia();
@@ -11057,8 +10040,6 @@ int main(int nargs, char *argv[])
   if (tlevel >= -2.0) {
     lim_gentotal *= pow(4.0, tlevel);
   }
-  lim_prune = lim_gentotal * 15.0;
-  gen_total = 0;
   if (debug_y) {
     printf("Will stop after generating searchmax=%g expressions\n",
       lim_gentotal);
@@ -11083,84 +10064,29 @@ int main(int nargs, char *argv[])
       symbol sym = alphabet[kind].list[i];
       uint32_t bit = UINT32_C(1) << i;
       ries_filter_add(&alphabet[kind].filter, bit, sym,
-                      sym_attrs[sym].sa_wgt, sym_attrs[sym].sa_mask);
+                      sym_attrs[sym].sa_wgt, rule_masks[sym]);
       if (sym_attrs[sym].sa_alwd <= 0) { alphabet[kind].exhausted |= bit; }
     }
   }
   init_search_storage();
-  lmin = rmin = 1;
-  lmax = rmax = PASS_GRAN;
-  rhs_gen = lhs_gen = 0;
-  rhs_insert = lhs_insert = 0;
-  rhs_prune = lhs_prune = 0;
+  search.lhs.high = search.rhs.high = PASS_GRAN;
   got_exact = B_FALSE;
   g_num_matches = 0;
-  ml_going = 1;
-  while (ml_going) {
-    /* We increase the complexity limit of whichever side has generated
-       the least number of expressions so far. This is to ensure that we
-       stay near the optimal point where the search time is O(sqrt(K^N)).
-       If we let one side outnumber the other by a lot, the search gets
-       to be more like O(K^N), and we don't want that (-:
-
-       Note that we are going by the actual number of LHS and RHS items
-       in the database, rather than maintaining an equal complexity limit
-       for both types of expressions. This is to adapt gracefully to
-       changes in the symbol
-       set, which of course can be specified on the command line. For
-       example, if they significantly limit the number of constants,
-       the LHS will grow at a faster rate than the RHS because its one
-       additional type-a symbol ('x') becomes a significant factor in how
-       many expressions there are of each complexity.
-
-       Since LHS and RHS are stored in the same struct type, there is no
-       memory savings from storing fewer LHS's, however there might be
-       a bit of speed cost from evaluating the derivatives.
-       storing them. Some kind of benchmarking would be in order.
-
-       For the --one.sided option, the main test is altered so that
-       it inserts x as the sole LHS expression and then performs RHS
-       passes from then on.
-    */
-
+  for (;;) {
+    int lhs = ries_next_pass(&search, PASS_GRAN);
+    s16 high = lhs ? search.lhs.high : search.rhs.high;
+    s16 low = (s16)(high - PASS_GRAN + 1);
     g_ne = 0; insert_count = 0; prune_count = 0;
-    if (lhs_done || (!rhs_done && lhs_insert > rhs_insert)) {
-      rmin = (s16)(rmin + PASS_GRAN);
-      rmax = (s16)(rmax + PASS_GRAN);
-
-      /* Generate RHS expressions */
-      g_dbg_side = DBG_RHS;
-      genf = gen_forms(rmin, rmax, 0,
-                  g_a_minw, g_a_maxw, g_b_minw, g_b_maxw, g_c_minw, g_c_maxw);
-      if (debug_y) {
-        printf("finished RHS from {%d} to {%d}: %g forms expanded, %g expressions.\n",
-               rmin, rmax, genf, g_ne);
-      }
-      rhs_gen += g_ne;
-      rhs_insert += insert_count;
-      rhs_prune += prune_count;
-      rhs_done = rmax >= g_exhaust_cpx;
-    } else {
-      lmin = (s16)(lmin + PASS_GRAN);
-      lmax = (s16)(lmax + PASS_GRAN);
-
-      /* Generate LHS expressions */
-      g_dbg_side = DBG_LHS;
-      genf = gen_forms(lmin, lmax, 1,
-                  g_a_minw, g_a_maxw, g_b_minw, g_b_maxw, g_c_minw, g_c_maxw);
-      if (debug_y) {
-        printf("finished LHS from {%d} to {%d}: %g forms expanded, %g expressions.\n",
-               lmin, lmax, genf, g_ne);
-        printf("\n");
-      }
-      lhs_gen += g_ne;
-      lhs_insert += insert_count;
-      lhs_prune += prune_count;
-      lhs_done = lmax >= g_exhaust_cpx || (g_one_sided && lhs_insert > 0);
+    g_dbg_side = lhs ? DBG_LHS : DBG_RHS;
+    genf = gen_forms(low, high, (s16)lhs);
+    if (debug_y) {
+      printf("finished %s from {%d} to {%d}: %g forms expanded, %g expressions.\n",
+             lhs ? "LHS" : "RHS", low, high, genf, g_ne);
+      if (lhs) putchar('\n');
     }
-    gen_total += g_ne;
-
-    if (lhs_done && rhs_done) {
+    int status = ries_finish_pass(&search, lhs, insert_count, g_ne, prune_count,
+                                  g_exhaust_cpx, g_one_sided, lim_gentotal);
+    if (status == 2) {
       /* If no actual results have been given, report some reasons why this
          might happen. Otherwise, we'll assume they know what they're doing.
          For example, "ries 17 '-S+*-/' --numeric-anagram 4444 -Ox" prints
@@ -11170,7 +10096,7 @@ int main(int nargs, char *argv[])
         printf(
           "Search space exhausted (complexity LHS {%d}, RHS {%d}). Possible causes:\n"
           "  MAX_ELEN %d too small\n",
-          lmax, rmax, MAX_ELEN);
+          search.lhs.high, search.rhs.high, MAX_ELEN);
 
         if (NOS_options) {
           printf("  too many symbols excluded via -N, -O or -S\n");
@@ -11183,12 +10109,11 @@ int main(int nargs, char *argv[])
         }
       }
       g_reported_exhaustion = B_TRUE;
-      ml_going = 0;
     }
 
     if (debug_y || debug_0) {
       printf("gen_total %g (lhs %ld rhs %ld) searchmax %g gnm %ld\n",
-        gen_total, lhs_insert, rhs_insert, lim_gentotal, (long) g_num_matches);
+        search.total, search.lhs.inserted, search.rhs.inserted, lim_gentotal, (long) g_num_matches);
       bt_stats();
     }
 
@@ -11201,28 +10126,13 @@ int main(int nargs, char *argv[])
       if (debug_y
       || ((tsec > 2.0) && g_allow_slow_message)) {
         printf("  Still searching: %11s expr and %.3f sec so far...     \r",
-          pf_intfloat_wid(gen_total, 11), tsec);
+          pf_intfloat_wid(search.total, 11), tsec);
         fflush(stdout);
       }
     }
 
-    /* The main loop exits based on how much work we've done, as measured
-       by counting how many expressions were generated (or pruned) rather
-       than just looking at how high the complexity score has gotten.
-         We measure how much work we've done in two different ways: number
-       of "dead-ends" that were discarded (pruned), and number of valid
-       complete expressions (not necessarily with distinct values). Having
-       these two different exit conditions is important so that a "level N"
-       search takes about the same amount of time in normal unrestricted
-       search (bi-directional, full symbolset) and in uni-directional search
-       modes (e.g. for --numeric-anagram). */
-    if ((lhs_prune+rhs_prune) >= lim_prune) {
-      ml_going = 0;
-    }
-    if (gen_total >= lim_gentotal) {
-      ml_going = 0;
-    }
-  } /* End of if(ml_going) */
+    if (status) break;
+  }
 
   if (debug_y) {
     printf("Level %.g search complete.\n",

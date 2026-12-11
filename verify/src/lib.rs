@@ -2,7 +2,13 @@
 mod decimal;
 mod display;
 mod eval;
+mod format;
+mod forms;
 mod index;
+mod native;
+mod passes;
+mod profile;
+mod rules;
 mod select;
 mod solve;
 mod structure;
