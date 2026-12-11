@@ -3177,13 +3177,12 @@ typedef struct form {
 } form;
 #define ARG1_NA -1
 
-typedef s32 attr_bits; /* Attribute bits for symbol rules */
+static uint32_t rule_masks[SYMBOL_RANGE];
 
 typedef struct sym_attr_block {
   symbol seft;       /* the symbol's stack effect */
   s16    sa_wgt;     /* for scoring */
   s16    preempt_weight;
-  attr_bits sa_mask; /* Attributes, masked with this, must be 0 */
   s16    sa_alwd;    /* Number of symbols allowed in each expression */
   s16    sa_ct;      /* used in ge.2() to keep track of how many symbols
                         are in expression; part of -O option. */
@@ -3193,7 +3192,6 @@ typedef struct sym_attr_block {
   s16    def_needed;
   const char * sa_name; /* The "normal" (infix ASCII) symbol name */
   const char * name_forth;/* The symbol's postfix (FORTH) name */
-  attr_bits amkey;      /* "easy" attributes */
   s16    sa_known;
 } sym_attr_block;
 
@@ -3291,29 +3289,6 @@ b001 g_relative_x;  /* true if X values should be given relative to T */
 b001 g_wide_output; /* true if wide output mode is selected (perhaps
                           a bitmask in the future, but not yet) */
 b001 g_explicit_multiply; /* Always show '*' symbol for multiplication */
-
-/* attribute masks */
-#define AM_KK  0x0001 /* K K - */
-#define AM_1   0x0002 /* 1 - */
-#define AM_2   0x0004 /* 2 - */
-#define AM_n   0x0008 /* n - */
-#define AM_r   0x0010 /* r - */
-#define AM_55  0x0020 /* J K -   where J and K are both 5 or less */
-#define AM_jK  0x0040 /* J K -   where J < K */
-#define AM_RHS 0x0080 /* set only when filling RHS list */
-#define AM_sq  0x0100 /* op -   where op is 's' or 'q' */
-#define AM_1K  0x0200 /* 1 K - */
-#define AM_l    0x0400 /* l - */
-#define AM_E    0x0800 /* E - */
-#define AM_pi   0x1000 /* p - */
-#define AM_KxK   0x2000 /* K * K - */
-#define AM_KpK   0x4000 /* K + K - */
-#define AM_plus  0x8000 /* + - */
-#define AM_mul  0x10000 /* * - */
-#define AM_pow  0x20000 /* ^ - */
-#define AM_a1_e 0x40000 /* e <expr> <seft_c_op> */
-#define AM_a1_1 0x80000 /* 1 <expr> <seft_c_op> */
-#define AM_a1_r 0x100000 /* r <expr> <seft_c_op> */
 
 #define MAX_SEFT_POP 20
 _Static_assert(MAX_SEFT_POP <= 32, "symbol selection uses a 32-bit mask");
@@ -3670,8 +3645,6 @@ stats_count gf_1(form *base, s16 minw, s16 maxw, s16 using_x,
 stats_count gen_forms(s16 minw, s16 maxw, s16 using_x,
   s16 a_minw, s16 a_maxw, s16 b_minw, s16 b_maxw, s16 c_minw, s16 c_maxw);
 
-void def_amkey(const char * syms, attr_bits mask);
-void define_amkeys(void);
 
 void add_symbol(symbol sym, const char *name_forth, const char *name_infix,
   symbol type, s16 weight,
@@ -3684,7 +3657,6 @@ void add_symbol(symbol sym, const char *name_forth, const char *name_infix,
 void setup_abc_mmw(void);
 
 void show_symset(void);
-void add_rule(const char * symset, char sym, attr_bits mask);
 void init_numerics(void);
 void init_symbol_names(void);
 void allsyms_set(s16 n, int include_x);
@@ -8735,7 +8707,6 @@ stats_count ge_2(
   s16    rminw, rmaxw;
   s16    ip;
   stats_count n;
-  attr_bits atts;
   s16    muc;     /* metastack undo count */
   ries_val curtop; ries_dif ctdx; ries_tgs cttg;
   s16    err;
@@ -9029,56 +9000,8 @@ stats_count ge_2(
    the special patterns used for pruning.
    ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " */
 
-  const symbol *prefix = bpe->sym;
-  const int triple = ip >= 3 && base->sym[ip-3] == 'a' &&
-                     base->sym[ip-2] == 'c' && base->sym[ip-1] == 'a';
-  const int pair = ip >= 2 && base->sym[ip-2] == 'a' && base->sym[ip-1] == 'a';
-  atts = using_x ? 0 : AM_RHS;
-  if (triple && prefix[ip-3] == prefix[ip-1]) {
-    if (prefix[ip-2] == '*') atts |= AM_KxK;
-    if (prefix[ip-2] == '+') atts |= AM_KpK;
-  }
-  if (ip >= 2 && seft == 'c' && base->arg1[ip] >= 0) {
-    symbol first = prefix[base->arg1[ip]];
-    if (first == 'e') atts |= AM_a1_e;
-    if (first == '1') atts |= AM_a1_1;
-    if (first == 'r') atts |= AM_a1_r;
-  }
-  if (pair) {
-    symbol a = prefix[ip-2], b = prefix[ip-1];
-    if (a == b) atts |= AM_KK;
-    if (a < '6' && b < '6') atts |= AM_55;
-    if (a == '1') atts |= AM_1K;
-    if (a < b) atts |= AM_jK; /* Noninteger constants sort after digits. */
-  }
-  if (ip) atts |= sym_attrs[prefix[ip-1]].amkey;
-  if (ip && (debug_H & g_dbg_side)) {
-    printf("attributes for [%.*s)%c: ", ip, prefix, seft);
-    if (triple) printf(" (%c%c%c)", prefix[ip-3], prefix[ip-2], prefix[ip-1]);
-    if (atts & AM_KxK) printf(" K*K");
-    if (atts & AM_KpK) printf(" K+K");
-    if (atts & AM_a1_e) printf(" e..<op>");
-    if (atts & AM_a1_1) printf(" 1..<op>");
-    if (atts & AM_a1_r) printf(" r..<op>");
-    if (pair) printf(" (%c%c)", prefix[ip-2], prefix[ip-1]);
-    if (atts & AM_KK) printf(" KK");
-    if (atts & AM_55) printf(" 55");
-    if (atts & AM_1K) printf(" 1K");
-    if (atts & AM_jK) printf(" jK");
-    printf(" (%c)", prefix[ip-1]);
-    if (atts & AM_1) printf(" 1");
-    if (atts & AM_2) printf(" 2");
-    if (atts & AM_n) printf(" n");
-    if (atts & AM_r) printf(" r");
-    if (atts & AM_l) printf(" l");
-    if (atts & AM_E) printf(" E");
-    if (atts & AM_pi) printf(" p");
-    if (atts & AM_sq) printf(" sq");
-    if (atts & AM_plus) printf(" +");
-    if (atts & AM_mul) printf(" *");
-    if (atts & AM_pow) printf(" ^");
-    putchar('\n');
-  }
+  uint32_t atts = ries_prefix_attrs(base->sym, bpe->sym, ip, base->arg1[ip],
+                                    !using_x, debug_H & g_dbg_side);
 
   /* ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' "
                             Symbol-append loop
@@ -9125,7 +9048,7 @@ stats_count ge_2(
             if (ip > 1) putchar(bpe->sym[ip-2]);
             if (ip > 0) putchar(bpe->sym[ip-1]);
             printf(":%c atts %x & mask %x == %x reject\n", sym, atts,
-                   sym_attrs[sym].sa_mask, atts & sym_attrs[sym].sa_mask);
+                   rule_masks[sym], atts & rule_masks[sym]);
           }
         } else if (using_x && !ip && sym != 'x') {
           if (debug_K & g_dbg_side) printf("prune LHS must start with 'x'\n");
@@ -9488,35 +9411,6 @@ stats_count gen_forms(s16 e_minw, s16 e_maxw, s16 using_x,
   search.
 */
 
-/* The amkey is a bitmask of all the single-symbol pattern flag bits
- * for a symbol. For example, the symbol 'n' has a single bit, AM_n. This
- * is all just a lookup-table optimization for ge.2(), which would
- * otherwise have to compare the current symbol against all the
- * single-symbol flags. */
-void def_amkey(const char * syms, attr_bits mask)
-{
-  symbol * s = (symbol *) syms;
-  while(*s) {
-    sym_attrs[*s].amkey |= mask;
-    s++;
-  }
-}
-
-void define_amkeys(void)
-{
-  def_amkey("1", AM_1);
-  def_amkey("2", AM_2);
-  def_amkey("n", AM_n);
-  def_amkey("r", AM_r);
-  def_amkey("sq", AM_sq);
-  def_amkey("l", AM_l);
-  def_amkey("E", AM_E);
-  def_amkey("p", AM_pi);
-  def_amkey("+", AM_plus);
-  def_amkey("*", AM_mul);
-  def_amkey("^", AM_pow);
-}
-
 void add_symbol(symbol sym, const char * name_forth, const char * name_infix,
   symbol seft, s16 weight,
   const char * def_terse, const char * def_normal, const char * description)
@@ -9559,7 +9453,6 @@ void add_symbol(symbol sym, const char * name_forth, const char * name_infix,
   }
 
   sym_attrs[sym].sa_wgt = weight;
-  sym_attrs[sym].sa_mask = 0;
 
   if (sym_attrs[sym].sa_alwd == 0) {
     return;
@@ -9674,55 +9567,6 @@ void show_symset(void)
     printf("\n");
   }
 } /* End of show.symset */
-
-/* add.rule compares a pruning rule's attributes to the list of valid
-symbols; if the rule matches (i.e. if the set of permitted symbols
-include the necessary substitute symbols), the rule's trigger-bitmask
-gets added to the bitmask for the symbol that this rule blocks.
-
-For example, executing the rule ("-", '+', AM_n) blocks the '+' symbol
-and is triggered by the bitmask AM_n. If this rule is enabled, '+'
-will never get appended to any partial expression ending in 'n'. This
-is because the sequence [n+] is equivalent to [-]. Therefore, this
-rule can only be used if the permitted symbols include '-'. So this
-function adds the bit AM_n to the rule bitmask for '+' only if the
-sym_allowed list contains '-'.
-
-The parameters are:
-
-  ss       Substitute symbols
-  sy       Symbol to prohibit
-  mask     Flag bits that trigger the rule
-*/
-void add_rule(const char * ss, char sy, attr_bits mask)
-{
-  symbol * symset = (symbol *) ss;
-  symbol sym = (symbol) sy;
-  symbol sreq;
-  s16 allowed;
-  symbol * s;    /* Copy of 'symset' for loop */
-
-  /* The rule is allowed unless one or more in its symbolset are restricted
-     in number by our symbol frequency options. */
-
-  /* %%% solve-for-x: The ss (substitute symbols) need to be compared
-     against the INTERSECTION of the LHS and RHS symbol sets */
-  allowed = 1;
-  s = symset;
-  while((sreq = *s++)) {
-    if (sym_attrs[sreq].sa_alwd < MAX_ELEN) {
-      allowed = 0;
-    }
-  }
-  if (allowed) {
-    if (debug_x) {
-      printf("Using rule %8s %c %4x\n", symset, sym, mask);
-    }
-
-    /*  */
-    sym_attrs[sym].sa_mask |= mask;
-  }
-} /* End of add.rule */
 
 /* Initialize numerics (values of constants)
    For initialization of printf format strings, see init_formats */
@@ -10037,7 +9881,6 @@ void init2(void)
     sym_attrs[i].desc = 0;
     sym_attrs[i].def_given = 0;
     sym_attrs[i].def_needed = 0;
-    sym_attrs[i].amkey = 0;
     sym_attrs[i].sa_known = 0;
   }
   used_trig = used_atan1 = used_atan2 = 0;
@@ -10207,145 +10050,9 @@ void init2(void)
   /* If there are no type C symbols, gf_1 will notice n_csym and
      will skip generating forms with 'c's */
 
-  define_amkeys();
-
-  /* operators have masks for pruning (optimization). These are commented
-   * with reasons, given as "transformation" equations. A transformation
-   * looks like this: [KK*] => [Ks], and represents two sequences of operators
-   * that have the same value or have the same effect in an expression. The
-   * form to the left of the '=>' is the form being eliminated by the rule,
-   * and the form to the right is shown to demonstrate why the form on the
-   * left is eliminated. When the transformation has a shorter form on the
-   * right than on the left, as with [1r] => [1], the reason for the rule
-   * is obvious. In other cases it is important to eliminate only the form
-   * that has a higher complexity score. If the scores are equal, such as
-   * [rn] => [nr], we pick one that interacts favorably with other rules.
-   * The form on the right is said to be "forced", meaning that any expressions
-   * involving this type of calculation are "forced" to do it in the right-hand
-   * form.
-   *    You must not "force" a form that is also eliminated by another rule!
-   * For example, the following two rules are OK by themselves, but together
-   * cause a problem:
-   *          [sr] => [rs]
-   *          [rs] => [sr]
-   * However, you can also "force" a form that is also "forced" into another
-   * form by another rule. The following two rules exemplify this:
-   *          [rn] => [nr]
-   *          [rq] => [qr]
-   * These two rules, combined, make sure that 'r' never comes before 'n'
-   * or 'q'; this will cause the combinations of 'r', 'n', and 'q' to be
-   * reduced from six {[rnq], [rqn], [nrq], [nqr], [qrn], [qnr]} to
-   * two {[nqr], [qnr]}
-   *    Each rule has a symbolset which must be present in order for that
-   * rule to be used (in a few cases this symset is null).
-   *      symset   sym  mask  mval          */
-  add_rule("",     'x', AM_RHS);
-  add_rule("nr",   'n', AM_r);  /* [rn] => [nr]             */
-  add_rule("",     'n', AM_n);  /* [nn] => []               */
-  add_rule("1",    'r', AM_1);  /* [1r] => [1]              */
-  add_rule("",     'r', AM_r);  /* [rr] => []               */
-  add_rule("1",    's', AM_1);  /* [1s] => [1]              */
-  add_rule("4",    's', AM_2);  /* [2s] => [4]              */
-  add_rule("s",    's', AM_n);  /* [ns] => [s]              */
-  add_rule("rs",   's', AM_r);  /* [rs] => [sr]             */
-  add_rule("4^",   's', AM_sq); /* [qs] => []; [ss] => [4^] */
-  add_rule("1",    'q', AM_1);  /* [1q] => [1]              */
-  add_rule("rq",   'q', AM_r);  /* [rq] => [qr]             */
-  add_rule("4v",   'q', AM_sq); /* [sq] => []; [qq] => [4v] */
-  add_rule("",     'l', AM_1);  /* [1l] => 0                */
-  add_rule("ln",   'l', AM_r);  /* [rl] => [ln]             */
-  add_rule("",     'l', AM_E);  /* [El] => []               */
-  add_rule("",     'E', AM_l);  /* [lE] => []               */
-  add_rule("Er",   'E', AM_n);  /* [nE] => [Er]             */
-  add_rule("Sn",   'S', AM_n);  /* [nS] => [Sn]             */
-  add_rule("C",    'C', AM_n);  /* [nC] => [C]              */
-
-  /* The operators are not included in their own require-symset string
-     unless they are also used in the target of the forced transformation.
-     This is important with the -O option. For example, if they specify
-     -O+, the '+' rules will have the effect of "saving" the '+' for
-     "a more important", i.e. irreducible, use. Of course, it doesn't
-     actually prevent solutions from being found, it just makes them get
-     found sooner. */
-  add_rule("2*",   '+', AM_KK); /* [KK+] => [K2*]           */
-  add_rule("*23456789", /* If our integers maxed out at an even number we
-                           wouldn't need the "*" here */
-                   '+', AM_55); /* [25+]=>[7]; [55+]=>[52*] */
-  add_rule("+",    '+', AM_jK); /* [jK+] => [Kj+]           */
-  add_rule("-",    '+', AM_n);  /* [n+] => [-]              */
-  add_rule("",     '-', AM_KK); /* [KK-] => 0               */
-  add_rule("1234n",'-', AM_55); /* [JK-] => [L] or [Ln]     */
-  add_rule("12345678n",
-                   '-', AM_jK); /* [35-] => [2n]            */
-  add_rule("+",    '-', AM_n);  /* [n-] => [+]              */
-  add_rule("s",    '*', AM_KK); /* [KK*] => [Ks]            */
-  add_rule("*",    '*', AM_jK); /* [jK*] => [Kj*]           */
-  add_rule("*",    '*', AM_1);  /* [1*] => []               */
-  add_rule("*n",   '*', AM_n);  /* [n*] => [*n]             */
-  add_rule("/",    '*', AM_r);  /* [r*] => [/]              */
-  add_rule("1",    '/', AM_KK); /* [KK/] => [1]             */
-  add_rule("r",    '/', AM_1K); /* [1K/] => [Kr]            */
-  add_rule("",     '/', AM_1);  /* [1/] => []               */
-  add_rule("/n",   '/', AM_n);  /* [n/] => [/n]             */
-  add_rule("*",    '/', AM_r);  /* [r/] => [*]              */
-  add_rule("",     '^', AM_1);  /* [1^] => []               */
-  add_rule("s",    '^', AM_2);  /* [2^] => [s]              */
-  add_rule("^r",   '^', AM_n);  /* [n^] => [^r]             */
-  add_rule("1",    '^', AM_1K); /* [1K^] => [1]             */
-  add_rule("v",    '^', AM_r);  /* [r^] => [v]              */
-  add_rule("",     'v', AM_1);  /* [1v] => []               */
-  add_rule("q",    'v', AM_2);  /* [2v] => [q]              */
-  add_rule("vr",   'v', AM_n);  /* [nv] => [vr]             */
-  add_rule("1",    'v', AM_1K); /* [1Kv] => [1]             */
-  add_rule("^",    'v', AM_r);  /* [rv] => [^]              */
-  add_rule("1",    'L', AM_KK); /* [KKL] => [1]             */
-  add_rule("",     'L', AM_1);  /* [1L] => undefined        */
-  add_rule("Ln",   'L', AM_r);  /* [rL] => [Ln]             */
-  add_rule("",     'L', AM_1K); /* [1KL] => 0               */
-
-  if (k_sincos_arg_scale == 1.0) {
-    /* Added on 20070511 */
-    add_rule("",     'S', AM_pi); /* [pS] => 0              */
-    /* Added on 20090513 */
-    add_rule("1n",   'C', AM_pi); /* [pC] => [1n]           */
-  }
-
-  /* Added on 20090513 */
-  add_rule("",     '/', AM_KxK);/* [K*K/] -> []             */
-
-  /* Added on 20111230 */
-  add_rule("",     '-', AM_KpK);/* [K+K-] -> []             */
-
-  /* 20130130: The commutative operators + and * have the property
-     that A+(B+C) = (A+B)+C. Thus, we can add a rule that forces
-     one or the other of these two forms; the easier one to force
-     is left-hand associative, i.e. do each operation as soon as
-     possible. */
-  add_rule("",     '+', AM_plus); /* [ABC++] -> [AB+C+]     */
-  add_rule("",     '*', AM_mul);  /* [ABC**] -> [AB*C*]     */
-
-  /* 20130130: Here we force A^(B*C) into the equivalent form
-     (A^B)^C, which is only available if more than one ^ symbol
-     is allowed. */
-  add_rule("^",    '^', AM_mul);  /* [ABC*^] -> [AB^C^]     */
-
-  /* 20130130: [AB^q] = sqrt(A^B) is the same as [AqB^] = sqrt(A)^B */
-  add_rule("",     'q', AM_pow);  /* [AB^q] -> [AqB^]       */
-
-  /* 20141212: [2E]->[es], e.g. 1.07822380518236 finds xfLr = 2E1- */
-  add_rule("es",   'E', AM_2);    /* [2E] => [es]           */
-  add_rule("E",    '^', AM_a1_e); /* [e..^] => [..E]        */
-
-  /* 20141213 If I disable these I can find examples with the
-     #search1# script, e.g. the command ./search1 es '1ab/'
-     found that "ries 3.31130856083748 -F0 -n999 -l3 --no-refinement --max-match-distance 1e-6" gave the result "x4xr-+ = 31pq/v" */
-  add_rule("",     '*', AM_a1_1); /* [1..*] => [..]         */
-  add_rule("r",    '/', AM_a1_1); /* [1../] => [..r]        */
-
-  /* 20141215 More redundancy found via ./search1 es '[1r]ab*[v^]' */
-  add_rule("",     'v', AM_a1_r); /* [r..v] => [..vr]       */
-  add_rule("",     '^', AM_a1_r); /* [r..^] => [..^r]       */
-  add_rule("e",    'E', AM_1);    /* [1E] => [e]            */
+  s16 allowed[SYMBOL_RANGE];
+  for (i = 0; i < SYMBOL_RANGE; i++) allowed[i] = sym_attrs[i].sa_alwd;
+  ries_pruning_rules(allowed, MAX_ELEN, k_sincos_arg_scale == 1.0, debug_x, rule_masks);
 
   /* Compute the weight of the most complex expression that could possibly
      fit in the available MAX_ELEN symbols */
@@ -11907,7 +11614,7 @@ int main(int nargs, char *argv[])
       symbol sym = alphabet[kind].list[i];
       uint32_t bit = UINT32_C(1) << i;
       ries_filter_add(&alphabet[kind].filter, bit, sym,
-                      sym_attrs[sym].sa_wgt, sym_attrs[sym].sa_mask);
+                      sym_attrs[sym].sa_wgt, rule_masks[sym]);
       if (sym_attrs[sym].sa_alwd <= 0) { alphabet[kind].exhausted |= bit; }
     }
   }
