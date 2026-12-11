@@ -5,6 +5,7 @@ mod forms;
 mod index;
 mod passes;
 mod profile;
+mod rules;
 mod select;
 mod structure;
 use decimal::Decimal;
