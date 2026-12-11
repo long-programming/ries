@@ -1,7 +1,9 @@
 //! High-precision verification at the C search engine's promotion boundary.
 mod decimal;
 mod eval;
+mod format;
 mod index;
+mod native;
 mod select;
 use decimal::Decimal;
 pub use eval::eval;
