@@ -6,8 +6,8 @@ type NegativeRoot = extern "C" fn(*mut u8, *mut u8) -> c_int;
 type Trace = extern "C" fn(*mut u8, *mut u8, usize, *const c_char, *const c_char);
 
 fn append(rhs: &mut [u8], end: usize, symbols: &[u8]) -> usize {
-    let n = symbols.len().min(rhs.len() - end - 1);
-    rhs[end..end + n].copy_from_slice(&symbols[..n]);
+    let n = symbols.len();
+    rhs[end..end + n].copy_from_slice(symbols);
     rhs[end + n] = 0;
     end + n
 }
@@ -43,11 +43,18 @@ fn solve(
             b'q' => (b's', c"squaring both sides", c""),
             b's' => (b'q', c"taking the square root of both sides", c""),
             b'r' => (b'r', c"taking the reciprocal of both sides", c""),
-            b'W' if end * 2 + 2 < rhs.len() => {
-                (b'*', c"replacing 'W(a) = b' with 'a = b e^b'", c"")
-            }
+            b'W' => (b'*', c"replacing 'W(a) = b' with 'a = b e^b'", c""),
             _ => break,
         };
+        // A rewrite must fit completely before changing either expression.
+        let needed = match op {
+            b'W' => end + 2,
+            b's' => 2,       // q and the possible n that selects the negative branch
+            _ => len - left, // the right operand followed by the inverse
+        };
+        if needed > rhs.len() - end - 1 {
+            break;
+        }
         if let Some(trace) = trace {
             trace(
                 lhs.as_mut_ptr(),
@@ -60,10 +67,9 @@ fn solve(
         let arg = &lhs[left..len - 1];
         if op == b'L' {
             // log_base(a) = rhs gives a = base ^ rhs.
-            let n = arg.len().min(rhs.len() - 1);
-            end = end.min(rhs.len() - n - 1);
+            let n = arg.len();
             rhs.copy_within(..end, n);
-            rhs[..n].copy_from_slice(&arg[..n]);
+            rhs[..n].copy_from_slice(arg);
             end += n;
         } else if op == b'W' {
             rhs.copy_within(..end, end);
@@ -122,6 +128,9 @@ mod tests {
             ("xWW", "abb", 7, "xW", "2r2rE*"),
             ("xW", "ab", 6, "xW", "2r"),
             ("xS", "ab", 12, "xS", "2r"),
+            ("x2+W", "aacb", 8, "x2+", "2r2rE*"),
+            ("x2LW", "aacb", 8, "x2L", "2r2rE*"),
+            ("xsW", "abb", 8, "xs", "2r2rE*"),
         ] {
             let mut lhs = input.as_bytes().to_vec();
             lhs.push(0);
