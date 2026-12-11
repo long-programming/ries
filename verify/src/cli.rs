@@ -101,14 +101,14 @@ unsafe fn format(value: Arg) -> c_int {
 
 #[repr(C)]
 pub struct Command {
-    option: OptionId,
-    spelling: Arg,
-    value: Arg,
-    count: usize,
-    words: *const Arg,
-    modifier: c_int,
-    separator: u8,
-    number: f64,
+    pub option: OptionId,
+    pub spelling: Arg,
+    pub value: Arg,
+    pub count: usize,
+    pub words: *const Arg,
+    pub modifier: c_int,
+    pub separator: u8,
+    pub number: f64,
 }
 
 impl Command {

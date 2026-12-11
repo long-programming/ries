@@ -1,27 +1,25 @@
 CC ?= cc
 CFLAGS ?= -O2
-HARNESS_MANIFEST = harness/Cargo.toml
+export CC CFLAGS CPPFLAGS LDFLAGS LDLIBS
 DOUBLE_BINARY = harness/target/ries-double
-VERIFY_LIB = target/release/libries_verify.a
-VERIFY_LINK = $(VERIFY_LIB) -ldl -lpthread -lm
+SOLVER_SOURCES = Cargo.toml Cargo.lock build.rs ries.c $(wildcard src/*.rs verify/*.h verify/*.inc verify/src/*.rs) verify/Cargo.toml verify/build.rs
 
 .PHONY: clean test bench
 
-ries: ries.c verify/verify.h verify/index.h verify/select.h verify/cli.h verify/cli-options.inc $(VERIFY_LIB)
-	$(CC) $(CPPFLAGS) -DRIES_WANT_LDBL $(CFLAGS) $(LDFLAGS) -o $@ $< $(LDLIBS) $(VERIFY_LINK)
+ries: $(SOLVER_SOURCES)
+	cargo build --locked --release -p ries --target-dir target
+	cp target/release/ries $@
 
-$(VERIFY_LIB): Cargo.toml Cargo.lock verify/Cargo.toml verify/build.rs verify/cli-options.inc $(wildcard verify/src/*.rs)
-	cargo build --locked --release -p ries-verify --target-dir target
+$(DOUBLE_BINARY): $(SOLVER_SOURCES)
+	cargo build --locked --release -p ries --features double --target-dir target/double
+	mkdir -p $(@D)
+	cp target/double/release/ries $@
 
 clean:
 	$(RM) ries $(DOUBLE_BINARY)
-
-$(DOUBLE_BINARY): ries.c verify/verify.h verify/index.h verify/select.h verify/cli.h verify/cli-options.inc $(VERIFY_LIB)
-	mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -URIES_WANT_LDBL $(LDFLAGS) -o $@ $< $(LDLIBS) $(VERIFY_LINK)
 
 test: ries $(DOUBLE_BINARY)
 	cargo test --locked --workspace
 
 bench: ries
-	cargo run --locked --quiet --manifest-path $(HARNESS_MANIFEST) -- $(REPEATS)
+	cargo run --locked --quiet -p ries-harness -- $(REPEATS)
