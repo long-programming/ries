@@ -2,6 +2,7 @@
 mod decimal;
 mod eval;
 mod index;
+mod select;
 use decimal::Decimal;
 pub use eval::eval;
 use eval::{eval_with_angles, Angles};
