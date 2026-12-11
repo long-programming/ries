@@ -2652,6 +2652,7 @@ all three have to be within 10^-6 of each other.
 #include <stdlib.h>
 #include <string.h>
 #include "verify/verify.h"
+#include "verify/cli.h"
 #include "verify/index.h"
 #include "verify/select.h"
 #include <float.h>
@@ -3695,11 +3696,6 @@ void set_debug_opts(char * str);
 void set_restrict_rat(void);
 void set_restrict_alg(int restrict_trig);
 char * pa_defaults_path(void);
-char * pa_next_peek(void);
-int pa_next_isparam(void);
-char * pa_get_arg(void);
-char * pa_stk_pop(void);
-void parse_args(size_t nargs, char *argv[]);
 void validate_types(void);
 ries_tgs guess_valtype(ries_val v);
 int main(int nargs, char *argv[]);
@@ -10359,18 +10355,12 @@ void set_restrict_alg(int restrict_trig)
   }
 } /* End of set.restrict_alg */
 
-# define MAX_FILE_DEPTH 27
-size_t stk_nargs[MAX_FILE_DEPTH];
-char * * stk_argv[MAX_FILE_DEPTH];
 static struct ries_profile *profiles;
 
 static void free_profiles(void)
 {
   ries_profiles_free(profiles);
 }
-int pa_sp;
-char * pa_this_arg;
-int pa_argnum;
 
 /* Look for a default setting file, and if one exists, return a pointer
    to its pathname with "-p" in front. This allocates a block of memory,
@@ -10415,232 +10405,18 @@ char * pa_defaults_path(void)
   return 0;
 } /* End of pa.defaults_path */
 
-/* Return a pointer to the next argument, or a null string if there
-   are no more arguments on the present stack. */
-char * pa_next_peek(void)
+/* Rust resolves spelling, order and operands. Apply each option immediately
+   to the live search settings, including native long-double conversions. */
+static void apply_option(enum ries_option option, char *spelling, char *value,
+                         size_t count, char *const *words, int modifier)
 {
-  if (pa_sp < 0) {
-    return ((char *) "");
-  }
-  if (stk_nargs[pa_sp] <= 0) {
-    /* No more arguments at this level. Note in particular we do not allow
-       an argument in a profile to take a parameter from the argument list
-       that included it. */
-    return ((char *) "");
-  }
-  return(*(stk_argv[pa_sp]));
-}
-
-/* Returns true if the next argument (as given by pa_next_peek) is a non-null
-   string beginning with '-' */
-int pa_next_isparam(void)
-{
-  char * p;
-
-  p = pa_next_peek();
-  if (p && p[0] && (p[0] != '-')) {
-    return 1;
-  }
-  return 0;
-}
-
-char * pa_get_arg(void)
-{
-  char * rv;
-  if (pa_sp < 0) {
-    rv = 0;
-  } else if (stk_nargs[pa_sp] <= 0) {
-    rv = 0;
-  } else {
-    rv = *(stk_argv[pa_sp]);
-    (stk_argv[pa_sp])++;
-    (stk_nargs[pa_sp])--;
-  }
-  pa_this_arg = rv;
-  return rv;
-}
-
-char * pa_stk_pop(void)
-{
-  pa_sp--;
-  if (pa_sp < 0) {
-    pa_this_arg = 0;
-  } else if (stk_nargs[pa_sp] <= 0) {
-    pa_this_arg = 0;
-  } else {
-    pa_this_arg = *(stk_argv[pa_sp]);
-  }
-  return pa_this_arg;
-} /* End of pa_stk_pop */
-
-/* Scan argv, parsing and executing arguments. When a --include/-p argument
-   is encountered, open and scan the indicated file. Recursion is implemented
-   by an explicit stack; this function does not call itself recursively. */
-void parse_args(size_t nargs, char *argv[])
-{
-  int nv; /* Number of values returned by a sscanf */
-  double tmp_dbl;
-  int do_getarg;
-
-  {
-    /* Skip our program name/path */
-    argv++;
-    nargs--;
-
-    /* Initialize the stack */
-    pa_sp = 0;
-    pa_argnum = 0;
-    stk_nargs[pa_sp] = nargs;
-    stk_argv[pa_sp] = argv;
-  }
-
-  atexit(free_profiles);
-  pa_def_path = pa_defaults_path();
-
-  while(pa_sp >= 0) {
-    /* First figure out if we're going to auto-load the defaults */
-    do_getarg = 1;
-    if (pa_argnum == 0) {
-      if (strcmp(pa_next_peek(), "-p") != 0) {
-        /* They did *not* give an initial '-p' */
-        if (pa_def_path) {
-          pa_this_arg = pa_def_path;
-          /* printf("Starting with defaults: %s\n", pa_this_arg); */
-          do_getarg = 0;
-        }
-      }
-    }
-
-    /* Get the next argument at the present stacklevel */
-    if (do_getarg) {
-      pa_get_arg(); /* Sets pa_this_arg */
-    }
-    pa_argnum++;
-
-    if (pa_this_arg == 0) {
-      /* This happens if pa_get_arg has run out of args or if it gets an
-         arg that is a null string. Either case means we should pop */
-      pa_stk_pop();
-    } else if (strcmp(pa_this_arg, "--ries-arguments-end") == 0) {
-      /* Ignore any more arguments at this level */
-      pa_stk_pop();
-
-    } else if ((strncmp(pa_this_arg, "-p", 2) == 0)
-            || (strcmp(pa_this_arg, "--include") == 0)) {
-      /* load Parameters (or "Profile") from a file */
-
-      /* First check for a bare '-p' and not on the first arg; if so and
-         if there is a defaults file, we use it. */
-      if (strcmp(pa_this_arg, "-p") == 0) {
-        if (pa_argnum <= 1) {
-          /* -p on the first arg means do not load the defaults; this will
-             have already been handled so all we need to do now is ignore
-             the option. */
-          pa_this_arg = 0;
-        } else {
-          if (pa_def_path) {
-            pa_this_arg = pa_def_path;
-          } else {
-            /* They gave a bare '-p' but there is no profile */
-            printf(
-                "%s: got -p option, but could not find .ries_profile or"
-                                                       " ries_profile.txt\n"
-                "in home directory.\n",
-                g_argv0);
-            brief_help();
-            print_end(-1);
-          }
-        }
-      }
-
-      if (pa_this_arg && strcmp(pa_this_arg, "--include") == 0) {
-        pa_get_arg();
-        if (pa_this_arg == 0) {
-          printf(
-            "%s: --include requires a filename, e.g. '--include trig.ries'\n"
-            "\n",
-            g_argv0);
-          brief_help();
-          print_end(-1);
-        }
-      } else if (pa_this_arg) {
-        pa_this_arg += 2;   /* skip the "-p" */
-      }
-      if (pa_this_arg && *pa_this_arg) {
-        size_t n;
-        char **av;
-        int status = ries_profile_read(pa_this_arg, &profiles, &n, &av);
-        if (status) {
-          if (status == RIES_PROFILE_OPEN_ERROR) {
-            fprintf(stderr, "%s: Could not open '%s' or '%s.ries' for reading.\n\n\n",
-                    g_argv0, pa_this_arg, pa_this_arg);
-          } else {
-            fprintf(stderr, "%s: Could not read profile '%s'.\n", g_argv0, pa_this_arg);
-          }
-          brief_help();
-          print_end(-1);
-        }
-        if (n) {
-          if ((pa_sp+1) < MAX_FILE_DEPTH) {
-            /* Push new set of args onto the stack */
-            pa_sp++;
-            stk_nargs[pa_sp] = n;
-            stk_argv[pa_sp] = av;
-          } else {
-            printf("%s: -p parameters nested too deep (max %d levels).\n"
-              "\n", g_argv0, MAX_FILE_DEPTH);
-            brief_help();
-            print_end(-1);
-          }
-        } else {
-          /* File had no tokens; we could complain but we let it pass. */
-        }
-      } else if (pa_this_arg) {
-        printf(
-            "%s: -p parameter requires a filename, e.g. '-ptrig.ries'\n"
-            "\n", g_argv0);
-          brief_help();
-          print_end(-1);
-      }
-
-    } else if (strcmp(pa_this_arg, "-") == 0) {
-        /* Null option, useful for ending a string of numeric arguments,
-           as e.g. after the --eval-expression option, before giving the
-           target number. */
-
-      /* First we check the "--foo-bar VAL" type options, in which the
-         "opcode" and its "arguments" are each separate elements of argv[].
-         These are used for special or rarely-used commands, like the
-         command that gives an expression's complexity score */
-
-
-    } else if (strcmp(pa_this_arg, "--any-exponents") == 0) {
-      g_restrict_exponents = TYPE_NONE;
-
-    } else if (strcmp(pa_this_arg, "--any-subexpressions") == 0) {
-      g_restrict_subexpr = TYPE_NONE;
-
-    } else if (strcmp(pa_this_arg, "--any-trig-args") == 0) {
-      g_restrict_trig_args = TYPE_NONE;
-
-    } else if (strcmp(pa_this_arg, "--canon-reduction") == 0) {
-      if (pa_next_isparam()) {
-        /* Set which types of canonval reduction to use. */
-        char * s;
-        s = pa_get_arg();
-        if (s) {
-          g_canon_ops = 0;
-          while(*s) {
-            switch(*s) {
-              case 'n': ; g_canon_ops |= CANONVAL_NEGATE; break;
-              case 'r': ; g_canon_ops |= CANONVAL_RECIPROCAL; break;
-              case '2': ; g_canon_ops |= CANONVAL_MUL2; break;
-              case '5': ; g_canon_ops |= CANONVAL_DIV2; break;
-              default: ; break;
-            }
-            s++;
-          }
-        }
+  switch (option) {
+    case AnyExponents: g_restrict_exponents = TYPE_NONE; return;
+    case AnySubexpressions: g_restrict_subexpr = TYPE_NONE; return;
+    case AnyTrigArgs: g_restrict_trig_args = TYPE_NONE; return;
+    case CanonReduction: {
+      if (value) {
+        g_canon_ops = modifier;
       } else {
         printf("%s: --canon-reduction requires a set of reduction types, "
             "e.g. 'nr25'\n"
@@ -10648,15 +10424,13 @@ void parse_args(size_t nargs, char *argv[])
         brief_help();
         print_end(-1);
       }
-
-    } else if (strcmp(pa_this_arg, "--canon-simplify") == 0) {
-      g_no_cv_simplify = B_FALSE;
-
-    } else if (strcmp(pa_this_arg, "--derivative-margin") == 0) {
+      return;
+    }
+    case CanonSimplify: g_no_cv_simplify = B_FALSE; return;
+    case DerivativeMargin: {
       /* Override default value of k_vanished.dx */
       ries_dif t;
-      pa_get_arg();
-      if (pa_this_arg && sscanf(pa_this_arg, "%lf", &t)) {
+      if (value && sscanf(value, "%lf", &t)) {
         if (t < 0) {
           printf("%s: --derivative-margin must be positive (I got %g).\n"
               "\n", g_argv0, t);
@@ -10680,71 +10454,44 @@ void parse_args(size_t nargs, char *argv[])
         brief_help();
         print_end(-1);
       }
-
-    } else if (strcmp(pa_this_arg, "--eval-expression") == 0) {
-      if (pa_next_isparam()) {
+      return;
+    }
+    case EvalExpression:
+    case FindExpression: {
+      if (count) {
         /* This is used to check FORTH expression syntax; it is a complement
            to --find-expression and some of the other command options
            like -F0 and -DGg */
-        while(pa_next_isparam()) {
-          if (g_num_find_expr > MAX_FIND_EXPR) {
-            printf("%s: --eval-expression takes at most %d arguments.\n",
-                g_argv0, MAX_FIND_EXPR);
+        for (size_t iarg = 0; iarg < count; ++iarg) {
+          if (g_num_find_expr >= MAX_FIND_EXPR) {
+            printf("%s: %s takes at most %d arguments.\n", g_argv0, spelling, MAX_FIND_EXPR);
             brief_help();
             print_end(-1);
           }
-          g_find_expr[g_num_find_expr] = (symbol *) pa_get_arg();
+          g_find_expr[g_num_find_expr] = (symbol *) words[iarg];
           g_num_find_expr++;
         }
         g_enable_output = 0;
-        g_eval_expr = 1;
+        if (option == EvalExpression) { g_eval_expr = 1; }
       } else {
-        printf("%s: --eval-expression should be followed by compact "
+        printf("%s: %s should be followed by compact "
             "postfix expression(s).\n"
-            "\n", g_argv0);
+            "\n", g_argv0, spelling);
         brief_help();
         print_end(-1);
       }
-
-    } else if (strcmp(pa_this_arg, "--explicit-multiply") == 0) {
-      g_explicit_multiply = B_TRUE;
-
-    } else if (strcmp(pa_this_arg, "--find-expression") == 0) {
-      if (pa_next_isparam()) {
-        /* This is used to scan for one of more expression(s) and print
-           out their stats, in whatever order they happen to be found. This
-           is an easier-to-use replacement for the -DGg option filtered
-           through grep. */
-        while(pa_next_isparam()) {
-          if (g_num_find_expr > MAX_FIND_EXPR) {
-            printf("%s: --find-expression takes at most %d arguments.\n",
-                g_argv0, MAX_FIND_EXPR);
-            brief_help();
-            print_end(-1);
-          }
-          g_find_expr[g_num_find_expr] = (symbol *) pa_get_arg();
-          g_num_find_expr++;
-        }
-        g_enable_output = 0;
-      } else {
-        printf("%s: --find-expression should be followed by compact "
-            "postfix expression(s).\n"
-            "\n", g_argv0);
-        brief_help();
-        print_end(-1);
-      }
-
-    } else if ((strcmp(pa_this_arg, "--match-all-digits") == 0)
-            || (strcmp(pa_this_arg, "--mad") == 0)
-    ) {
+      return;
+    }
+    case ExplicitMultiply: g_explicit_multiply = B_TRUE; return;
+    case MatchAllDigits: {
       g_match_all_digits = B_TRUE;
       k_max_match_dist = -0.01; /* This will be calculated from the target
                                    by init.2 */
-
-    } else if (strcmp(pa_this_arg, "--max-equate-value") == 0) {
+      return;
+    }
+    case MaxEquateValue: {
       ries_val t;
-      pa_get_arg();
-      if (pa_this_arg && sscanf(pa_this_arg, RV_SS_FMT, &t)) {
+      if (value && sscanf(value, RV_SS_FMT, &t)) {
         if (t <= g_min_equ_val) {
           printf("%s: --max-equate-value argument cannot be greater than "
               "--min-equate-value argument.\n", g_argv0);
@@ -10762,11 +10509,11 @@ void parse_args(size_t nargs, char *argv[])
         brief_help();
         print_end(-1);
       }
-
-    } else if (strcmp(pa_this_arg, "--max-match-distance") == 0) {
+      return;
+    }
+    case MaxMatchDistance: {
       ries_dif t;
-      pa_get_arg();
-      if (pa_this_arg && sscanf(pa_this_arg, "%lf", &t)) {
+      if (value && sscanf(value, "%lf", &t)) {
         k_max_match_dist = t;
         g_match_all_digits = B_FALSE; /* Cannot use both options together */
         if (k_max_match_dist < 0) {
@@ -10785,16 +10532,11 @@ void parse_args(size_t nargs, char *argv[])
         brief_help();
         print_end(-1);
       }
-
-    } else if ((strcmp(pa_this_arg, "--max-matches") == 0)
-           || (strncmp(pa_this_arg, "-n", 2) == 0)) {
+      return;
+    }
+    case MaxMatches: {
       double t;
-      if (pa_this_arg[1] == 'n') {
-        pa_this_arg += 2; /* Skip the '-n' */
-      } else {
-        pa_get_arg(); /* Get the next arg */
-      }
-      if (pa_this_arg && sscanf(pa_this_arg, "%lf", &t)) {
+      if (value && sscanf(value, "%lf", &t)) {
         if (t >= 1) {
           g_max_matches = (stats_count) t;
         } else {
@@ -10812,11 +10554,11 @@ void parse_args(size_t nargs, char *argv[])
         brief_help();
         print_end(-1);
       }
-
-    } else if (strcmp(pa_this_arg, "--max-memory") == 0) {
+      return;
+    }
+    case MaxMemory: {
       time_flt t;
-      pa_get_arg();
-      if (pa_this_arg && sscanf(pa_this_arg, "%lf", &t)) {
+      if (value && sscanf(value, "%lf", &t)) {
         g_max_memory = fabs(t);
         printf("Will not use more than %g bytes of memory.\n",
             g_max_memory);
@@ -10826,11 +10568,11 @@ void parse_args(size_t nargs, char *argv[])
         brief_help();
         print_end(-1);
       }
-
-    } else if (strcmp(pa_this_arg, "--memory-abort-threshold") == 0) {
+      return;
+    }
+    case MemoryAbortThreshold: {
       time_flt t;
-      pa_get_arg();
-      if (pa_this_arg && sscanf(pa_this_arg, "%lf", &t)) {
+      if (value && sscanf(value, "%lf", &t)) {
         if (t > 1.0) {
           g_mem_bad_ratio = t;
           printf("Memory slowness abort ratio: %g.\n",
@@ -10851,11 +10593,11 @@ void parse_args(size_t nargs, char *argv[])
         brief_help();
         print_end(-1);
       }
-
-    } else if (strcmp(pa_this_arg, "--min-equate-value") == 0) {
+      return;
+    }
+    case MinEquateValue: {
       ries_val t;
-      pa_get_arg();
-      if (pa_this_arg && sscanf(pa_this_arg, RV_SS_FMT, &t)) {
+      if (value && sscanf(value, RV_SS_FMT, &t)) {
         if (t >= g_max_equ_val) {
           printf("%s: --min-equate-value argument cannot be greater than "
               "--max-equate-value argument.\n", g_argv0);
@@ -10873,13 +10615,13 @@ void parse_args(size_t nargs, char *argv[])
         brief_help();
         print_end(-1);
       }
-
-    } else if (strcmp(pa_this_arg, "--min-match-distance") == 0) {
+      return;
+    }
+    case MinMatchDistance: {
       /* %%% I might want to have "-ee" be a synonym for
              "--max-match-distance 0" */
       ries_dif t;
-      pa_get_arg();
-      if (pa_this_arg && sscanf(pa_this_arg, "%lf", &t)) {
+      if (value && sscanf(value, "%lf", &t)) {
         g_min_matchsize = t;
         if (g_min_matchsize == 0.0) {
           printf("Will exit if an 'exact' match is found.\n");
@@ -10903,11 +10645,11 @@ void parse_args(size_t nargs, char *argv[])
         brief_help();
         print_end(-1);
       }
-
-    } else if (strcmp(pa_this_arg, "--max-trig-cycles") == 0) {
+      return;
+    }
+    case MaxTrigCycles: {
       ries_val t;
-      pa_get_arg();
-      if (pa_this_arg && sscanf(pa_this_arg, RV_SS_FMT, &t)) {
+      if (value && sscanf(value, RV_SS_FMT, &t)) {
         if ((t > 0.0) && (t <= 100.0)) {
           k_sincos_max_arg = (ries_val) t;
           printf("Arguments of trig functions will be restricted to ");
@@ -10926,11 +10668,11 @@ void parse_args(size_t nargs, char *argv[])
         brief_help();
         print_end(-1);
       }
-
-    } else if (strcmp(pa_this_arg, "--min-memory") == 0) {
+      return;
+    }
+    case MinMemory: {
       time_flt t;
-      pa_get_arg();
-      if (pa_this_arg && sscanf(pa_this_arg, "%lf", &t)) {
+      if (value && sscanf(value, "%lf", &t)) {
         g_min_memory = fabs(t);
         printf("Memory-hogging safeguard disabled for the first %g bytes.\n",
             g_min_memory);
@@ -10941,23 +10683,16 @@ void parse_args(size_t nargs, char *argv[])
         brief_help();
         print_end(-1);
       }
-
-    } else if (strcmp(pa_this_arg, "--no-canon-simplify") == 0) {
-      g_no_cv_simplify = B_TRUE;
-
-    } else if (strcmp(pa_this_arg, "--no-refinement") == 0) {
-      g_refinement = 0;
-
-    } else if (strcmp(pa_this_arg, "--no-slow-messages") == 0) {
-      g_allow_slow_message = 0;
-
-    } else if (strcmp(pa_this_arg, "--no-solve-for-x") == 0) {
-      g_solve_for_x = B_FALSE;
-
-    } else if (strcmp(pa_this_arg, "--numeric-anagram") == 0) {
-      if (pa_next_isparam()) {
+      return;
+    }
+    case NoCanonSimplify: g_no_cv_simplify = B_TRUE; return;
+    case NoRefinement: g_refinement = 0; return;
+    case NoSlowMessages: g_allow_slow_message = 0; return;
+    case NoSolveForX: g_solve_for_x = B_FALSE; return;
+    case NumericAnagram: {
+      if (value) {
         /* Remember the selected anagram string, we test this later */
-        g_anagram = (char *) pa_get_arg();
+        g_anagram = (char *) value;
         /* Set the sym_allowed values */
         set_anagram(g_anagram);
       } else {
@@ -10967,33 +10702,29 @@ void parse_args(size_t nargs, char *argv[])
         brief_help();
         print_end(-1);
       }
-
-    } else if (strcmp(pa_this_arg, "--one-sided") == 0) {
-      g_one_sided = B_TRUE;
-
-    } else if (strcmp(pa_this_arg, "--rational-exponents") == 0) {
-      g_restrict_exponents = TYPE_RAT;
-
-    } else if (strcmp(pa_this_arg, "--rational-trig-args") == 0) {
-      g_restrict_trig_args = TYPE_RAT;
-
-    } else if (strcmp(pa_this_arg, "--relative-roots") == 0) {
+      return;
+    }
+    case OneSided: g_one_sided = B_TRUE; return;
+    case RationalExponents: g_restrict_exponents = TYPE_RAT; return;
+    case RationalTrigArgs: g_restrict_trig_args = TYPE_RAT; return;
+    case RelativeRoots: {
       /* Show "x = T + epsilon" rather than absolute values  */
       if (g_match_all_digits) {
         printf("Note: Ignoring '%s' because '--match-all-digits' is set.\n",
-            pa_this_arg);
+            spelling);
       } else {
         g_relative_x = B_TRUE;
       }
-
-    } else if (strcmp(pa_this_arg, "--show-work") == 0) {
+      return;
+    }
+    case ShowWork: {
       /* Same as -Ds (sets debug_s flag) */
       set_debug_opts((char *) "s");
-
-    } else if (strcmp(pa_this_arg, "--significance-loss-margin") == 0) {
+      return;
+    }
+    case SignificanceLossMargin: {
       ries_dif t;
-      pa_get_arg();
-      if (pa_this_arg && sscanf(pa_this_arg, "%lf", &t)) {
+      if (value && sscanf(value, "%lf", &t)) {
         if ((t >= 0.0) && (t < 100.0)) {
           t = pow(10.0, -t);
           k_sig_loss = t;
@@ -11013,16 +10744,17 @@ void parse_args(size_t nargs, char *argv[])
         brief_help();
         print_end(-1);
       }
-
-    } else if (strcmp(pa_this_arg, "--symbol-names") == 0) {
-      if (pa_next_isparam()) {
+      return;
+    }
+    case SymbolNames: {
+      if (count) {
         char space_sym = ' ';
         /* Override the standard symbol names. Multiple arguments may
            be given. */
-        while(pa_next_isparam()) {
+        for (size_t iarg = 0; iarg < count; ++iarg) {
           char * a;
           symbol sym;
-          a = pa_get_arg();
+          a = words[iarg];
           if (  (a[0] == ':') && a[1]
              && (a[2] == ':') && (a[3]==a[1]) && (a[4] == 0)
              && (space_sym == ' ')) {
@@ -11056,16 +10788,17 @@ void parse_args(size_t nargs, char *argv[])
             "  :-:deme   to set name of '-' to 'deme'\n", g_argv0);
         print_end(-1);
       }
-
-    } else if (strcmp(pa_this_arg, "--symbol-weights") == 0) {
-      if (pa_next_isparam()) {
+      return;
+    }
+    case SymbolWeights: {
+      if (count) {
         /* Override the standard symbol weights. Multiple arguments may
            be given. */
-        while(pa_next_isparam()) {
+        for (size_t iarg = 0; iarg < count; ++iarg) {
           char * a;
           unsigned char argtmp[20];
           int i; ries_dif w;
-          a = pa_get_arg();
+          a = words[iarg];
           ries_strncpy((char *) argtmp, a, 20);
           /* Skip the numeric portion */
           for(i=0;
@@ -11098,14 +10831,14 @@ void parse_args(size_t nargs, char *argv[])
                              " 12:^   to set weight of '^' to 12\n", g_argv0);
         print_end(-1);
       }
-
-    } else if (strcmp(pa_this_arg, "--trig-argument-scale") == 0) {
+      return;
+    }
+    case TrigArgumentScale: {
       ries_val t;
-      pa_get_arg();
-      if (pa_this_arg && sscanf(pa_this_arg, RV_SS_FMT, &t)) {
+      if (value && sscanf(value, RV_SS_FMT, &t)) {
         if ((t >= 0.0) && (t < 100.0)) {
           k_sincos_arg_scale = (ries_val) t;
-          g_trig_scale_text = pa_this_arg;
+          g_trig_scale_text = value;
           g_trig_scale_default = (k_sincos_arg_scale == k_pi);
           printf("Argument of trig functions will be scaled by ");
           spfg(k_usable_digits, k_sincos_arg_scale); /* printf(fmt_g_usable, k_sincos_arg_scale); */
@@ -11124,64 +10857,35 @@ void parse_args(size_t nargs, char *argv[])
         brief_help();
         print_end(-1);
       }
-
-    } else if ((strncmp(pa_this_arg, "-s", 2) == 0)
-            || (strcmp(pa_this_arg, "--try-solve-for-x") == 0)) {
-      g_solve_for_x = B_TRUE;
-
-    } else if (strcmp(pa_this_arg, "--version") == 0) {
+      return;
+    }
+    case TrySolveForX: g_solve_for_x = B_TRUE; return;
+    case Version: {
       show_version();
       exit(0);
-
-    } else if ((strcmp(pa_this_arg, "--wide-output") == 0)
-            || (strcmp(pa_this_arg, "--wide") == 0)
-    ) {
+      return;
+    }
+    case WideOutput: {
       g_wide_output = B_TRUE;
       g_relative_x = B_TRUE;
-
-    /* Single-character arguments:
-     { %% those in braces are not yet implemented }
-       -0 to -9    target number with leading - sign
-       -a          Algebraic class
-       -c          Constructible class
-             -D    Debug
-     { -e          Elementary class (between algebraic and Liouvillian) }
-     { -ee         Exact exit (might be confused with -e plus 'exact') }
-             -F    Format
-       -i          Integer class (and -ie)
-       -l          Liouvillian (if bare); level (if with digit)
-             -N    Not these symbols
-             -O    Once-only symbols
-       -p          profile/parameters (parsed above)
-       -r          Rational class (and -re)
-       -s          (try to) solve for x
-             -S    Symbolset
-     { -t          Transcendental class (enable [W], [G], etc.) }
-       -x          Show X, not T+epsilon
-     */
-    /* Next we check the "-xN" type options, in which the "opcode" is a
-       single letter and its "arguments" follow it without a space in
-       between. These are used for the options you'll commonly want to
-       give when invoking ries to solve a problem. */
-
-
-    } else if ((strncmp(pa_this_arg, "-a", 2) == 0)
-           || (strcmp(pa_this_arg, "--algebraic-subexpressions") == 0)) {
+      return;
+    }
+    case AlgebraicSubexpressions: {
       /* Subexpressions must be algebraic numbers */
       set_restrict_alg(1);
-      if (pa_this_arg[2] == 'e') {
+      if (modifier) {
         /* They gave "-ae"
            %%% This should instead set an epsilon as with
            --min-match-distance with a negative argument proportional
            to the ULP as measured by init.formats */
         g_exact_exit = B_TRUE;
       }
-
-    } else if ((strncmp(pa_this_arg, "-c", 2) == 0)
-           || (strcmp(pa_this_arg, "--constructible-subexpressions") == 0)) {
+      return;
+    }
+    case ConstructibleSubexpressions: {
       /* Subexpressions must be constructible numbers */
       g_restrict_subexpr = TYPE_CONS;
-      if (pa_this_arg[2] == 'e') {
+      if (modifier) {
         /* They gave "-ce": exit on exact match.
            NOTE: We already set k_min_best_match proportionally
            to the target size */
@@ -11194,53 +10898,49 @@ void parse_args(size_t nargs, char *argv[])
       somesyms_set((symbol *) "x", 1);
       /* %%% Once I add an integer arguments option for ^, I can enable it
         on RHS and in non-x-containing subexpressions in LHS. */
-
-    } else if (strncmp(pa_this_arg, "-D", 2) == 0) {
+      return;
+    }
+    case Debug: {
       /* Debugging options */
-      set_debug_opts(pa_this_arg+2); /* +2 to skip the "-D" */
-
-    } else if (strncmp(pa_this_arg, "-E", 2) == 0) {
+      set_debug_opts(value); /* +2 to skip the "-D" */
+      return;
+    }
+    case EnableSymbols: {
       /* Enable these symbols: Like -S but doesn't clear everything else
          out */
       NOS_options = B_TRUE;
-      somesyms_set((symbol *) (pa_this_arg+2), MAX_ELEN); /* +2 skips "-E" */
-
-    } else if (strncmp(pa_this_arg, "-F", 2) == 0) {
-      /* Select expression display format */
-      pa_this_arg += 2;   /* skip the "-F" */
-      if (*pa_this_arg == 0) {
-        out_expr_format = OF_FORTH; /* default */
-      } else {
-        char *end;
-        long format = strtol(pa_this_arg, &end, 10);
-        if (end == pa_this_arg || format < OF_POSTFIX || format > OF_FORTH ||
-            end[strspn(end, " \t\r\n\v\f")] != '\0') {
-          printf("%s: -F requires an output format from 0 to 3.\n\n", g_argv0);
-          brief_help();
-          print_end(-1);
-        }
-        out_expr_format = (int)format;
+      somesyms_set((symbol *) (value), MAX_ELEN); /* +2 skips "-E" */
+      return;
+    }
+    case Format: {
+      if (modifier < 0) {
+        printf("%s: -F requires an output format from 0 to 3.\n\n", g_argv0);
+        brief_help();
+        print_end(-1);
       }
-
-    } else if ((strncmp(pa_this_arg, "-i", 2) == 0)
-            || (strcmp(pa_this_arg, "--integer-subexpressions") == 0)) {
+      out_expr_format = modifier;
+      return;
+    }
+    case IntegerSubexpressions: {
       /* Integer subexpressions */
       g_restrict_subexpr = TYPE_INT;
       somesyms_set((symbol *) "pefqASCTlvLEW", 0);
-      if (pa_this_arg[2] == 'e') {
+      if (modifier) {
         /* They gave "-ie" */
         g_exact_exit = B_TRUE;
       }
-
-    } else if (nv=sscanf(pa_this_arg, "-l%lf", &tmp_dbl), nv>0) {
-      /* They gave a level eg. "-l-1" or "-l5.5" */
-      g_levadj = tmp_dbl;
+      return;
+    }
+    case Level: {
+      if (!value || sscanf(value, "%lf", &g_levadj) != 1) {
+        printf("%s: -l parameter requires a number, e.g. '-l3'\n\n", g_argv0);
+        brief_help();
+        print_end(-1);
+      }
       tlevel = DEFAULT_LEV_BASE + g_levadj;
-    } else if ((strcmp(pa_this_arg, "-el") == 0)
-            || (strcmp(pa_this_arg, "-l") == 0)
-            || (strcmp(pa_this_arg, "--liouvillian-subexpressions") == 0)
-            || (strcmp(pa_this_arg, "-le") == 0)
-    ) {
+      return;
+    }
+    case LiouvillianSubexpressions: {
       /* We have "-el", a bare "-l", or "--liou..." without the "--"; in
          either case this means we want to restrict to Liouvillian roots */
       set_restrict_alg(0);
@@ -11257,77 +10957,94 @@ void parse_args(size_t nargs, char *argv[])
       g_restrict_subexpr = TYPE_TRAN;
       g_restrict_exponents = TYPE_TCEL;
       g_restrict_trig_args = TYPE_TCEL;
-      if (pa_this_arg[2] == 'e') {
+      if (modifier) {
         /* They gave "-le"
            %%% This should instead set an epsilon as with
            --min-match-distance with a negative argument proportional
            to the ULP as measured by init.formats */
         g_exact_exit = B_TRUE;
       }
-    } else if (strncmp(pa_this_arg, "-l", 2) == 0) {
-      printf("%s: -l parameter requires a number, e.g. '-l3'\n"
-          "\n", g_argv0);
-      brief_help();
-      print_end(-1);
-
-    } else if (strncmp(pa_this_arg, "-N", 2) == 0) {
+      return;
+    }
+    case DisableSymbols: {
       /* Not these symbols */
       NOS_options = B_TRUE;
-      somesyms_set((symbol *) (pa_this_arg+2), 0); /* +2 skips "-N" */
-
-    } else if (strncmp(pa_this_arg, "-O", 2) == 0) {
+      somesyms_set((symbol *) (value), 0); /* +2 skips "-N" */
+      return;
+    }
+    case OnceSymbols: {
       /* Once-only symbols */
       NOS_options = B_TRUE;
-      somesyms_set((symbol *) (pa_this_arg+2), 1); /* +2 skips "-O" */
-
-    } else if ((strncmp(pa_this_arg, "-r", 2) == 0)
-             || (strcmp(pa_this_arg, "--rational-subexpressions") == 0)) {
+      somesyms_set((symbol *) (value), 1); /* +2 skips "-O" */
+      return;
+    }
+    case RationalSubexpressions: {
       /* Rational subexpressions */
       set_restrict_rat();
-      if (pa_this_arg[2] == 'e') {
+      if (modifier) {
         /* They gave "-re" */
         g_exact_exit = B_TRUE;
       }
-
-    } else if (strncmp(pa_this_arg, "-S", 2) == 0) {
+      return;
+    }
+    case OnlySymbols: {
       /* Only these symbols */
-      pa_this_arg += 2;   /* skip the "-S" */
-      if (*pa_this_arg == 0) {
+      if (*value == 0) {
         /* Without args, show the symbols in use and their definitions */
         g_show_ss = B_TRUE;
       } else {
         S_option = B_TRUE;
         NOS_options = B_TRUE;
         allsyms_set(0, 0);
-        somesyms_set((symbol *) pa_this_arg, MAX_ELEN);
+        somesyms_set((symbol *) value, MAX_ELEN);
       }
-
-    } else if ((strcmp(pa_this_arg, "-x") == 0)
-            || (strcmp(pa_this_arg, "--absolute-roots") == 0)) {
+      return;
+    }
+    case AbsoluteRoots: {
       /* Show values of x rather than "x = T + epsilon" */
       if (g_wide_output) {
         /* -x is incompatible with wide mode (which shows both types of x
            value output) */
         printf("Note: '%s' option with '--wide' is redundant.\n",
-            pa_this_arg);
+            spelling);
       } else {
         g_relative_x = B_FALSE;
       }
-
-    /* The signed target is checked after named options. */
-    } else if (ries_parse_decimal(pa_this_arg, read_native_target)) {
-      g_got_target = 1;
-      g_target_text = pa_this_arg;
-    } else {
-      printf("%s: Invalid decimal target or unknown option '%s'\n\n", g_argv0, pa_this_arg);
-      brief_help();
-      print_end(-1);
+      return;
     }
+    case Target: {
+      if (ries_parse_decimal(spelling, read_native_target)) {
+        g_got_target = 1;
+        g_target_text = spelling;
+      } else {
+        printf("%s: Invalid decimal target or unknown option '%s'\n\n", g_argv0, spelling);
+        brief_help();
+        print_end(-1);
+      }
+      return;
+    }
+    case MissingDefault:
+      printf("%s: got -p option, but could not find .ries_profile or ries_profile.txt\nin home directory.\n", g_argv0);
+      break;
+    case MissingInclude:
+      printf("%s: --include requires a filename, e.g. '--include trig.ries'\n\n", g_argv0);
+      break;
+    case EmptyInclude:
+      printf("%s: -p parameter requires a filename, e.g. '-ptrig.ries'\n\n", g_argv0);
+      break;
+    case ProfileOpen:
+      fprintf(stderr, "%s: Could not open '%s' or '%s.ries' for reading.\n\n\n", g_argv0, value, value);
+      break;
+    case ProfileRead:
+      fprintf(stderr, "%s: Could not read profile '%s'.\n", g_argv0, value);
+      break;
+    case ProfileDepth:
+      printf("%s: -p parameters nested too deep (max %d levels).\n\n", g_argv0, modifier);
+      break;
   }
-  /* At this point pa_sp <= 0 and stk_nargs[pa_sp] == 0, so we're out of
-     args */
-
-} /* End of parse.args */
+  brief_help();
+  print_end(-1);
+}
 
 /* We use precise and sized datatypes (e.g. 16-bit integer), and
 /  in some cases (old compilers) we need to define these with a custom
@@ -11443,10 +11160,10 @@ int main(int nargs, char *argv[])
 
   g_got_target = 0;
 
-  /* parse arguments. Note that parse.args is a recursive algorithm with
-     its own stack, executing nested loops for the --include option. */
   if (nargs > 1) {
-    parse_args((size_t) nargs, argv);
+    atexit(free_profiles);
+    pa_def_path = pa_defaults_path();
+    ries_parse_args((size_t)nargs - 1, argv + 1, pa_def_path, &profiles, apply_option);
   } else {
     printf("%s: Please specify a target number.\n"
       "\n", g_argv0);

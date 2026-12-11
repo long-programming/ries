@@ -1,4 +1,5 @@
 //! High-precision verification at the C search engine's promotion boundary.
+mod cli;
 mod decimal;
 mod eval;
 mod index;
