@@ -6663,39 +6663,11 @@ void init_formats(void)
    and therefore this new match is the last useful output we'll get. */
 void check_exit(int is_exact)
 {
-  if (is_exact && (g_restrict_subexpr == TYPE_INT) && g_exact_exit) {
-    printf("  (Stopping now because -ie option was given.)\n");
-  } else if (is_exact && (g_restrict_subexpr == TYPE_RAT) && g_exact_exit) {
-    printf("  (Stopping now because -re option was given.)\n");
-  } else if (is_exact && (g_restrict_subexpr == TYPE_CONS) && g_exact_exit) {
-    printf("  (Stopping now because -ce option was given.)\n");
-  } else if (is_exact && (k_max_match_dist == 0)) {
-    printf("  (Stopping now because an exact match was found.)\n");
-  } else if (is_exact && g_exact_exit) {
-    printf(
-"  (Stopping now because --min-match-distance 0 or --max-match-distance 0\n"
-"  was given.)\n");
-  } else if (g_refinement && !is_exact &&
-             best_match * 0.999 < g_min_matchsize + k_min_best_match) {
-    /* Keep the native search's precision stopping margin, using only the
-       verified incumbent to decide whether the search can stop. */
-    ries_dif t = (ries_dif) best_match;
-    printf(
-      "  (Stopping now because best match is within %7.3g of target value.)\n",
-      t);
-  } else if (g_num_matches >= g_max_matches) {
-    if (g_num_matches == 1) {
-      printf("  (Stopping now because 1 match was found.)\n");
-    } else {
-      printf("  (Stopping now because %ld matches were found.)\n",
-                                                       (long) g_num_matches);
-    }
-  } else {
-    /* No exit condition was matched. */
-    return;
-  }
-
-  print_end(EXIT_SUCCESS);
+  int close = g_refinement && !is_exact &&
+      best_match * 0.999 < g_min_matchsize + k_min_best_match;
+  if (ries_stop_message(is_exact, g_restrict_subexpr, g_exact_exit, k_max_match_dist == 0,
+      close, (double) best_match, g_num_matches >= g_max_matches, (long) g_num_matches, write_output))
+    print_end(EXIT_SUCCESS);
 }
 
 /* unique.eqn takes an equation (in the form of LHS and RHS) and searches the
@@ -10518,15 +10490,9 @@ int main(int nargs, char *argv[])
   -------------------------------------------------------------------------- */
 
   if (g_enable_output) {
-    char fmt1[FMT_STR_SIZE];
-    printf("\n");
-    printf("   Your target value: T = ");
-    spff(k_usable_digits, tgt_to_print); /* printf(fmt_g_usa_fixed, tgt_to_print) */
-    /* If robustness were not important we could use the "%*" printf
-       extension to get the variable width */
-    snprintf(fmt1, FMT_STR_SIZE, "%s%d%s", "  %", 44 - k_usable_digits, "s"); /* "  %27s" */
-    printf(fmt1, "mrob.com/ries");
-    printf("%s", "\n\n");
+    char target[100] = {0};
+    ries_spfg(target, sizeof(target), 0, k_usable_digits, tgt_to_print);
+    ries_target_banner(target, k_usable_digits, write_output);
   }
 
   /* printing symbol weight limits for debugging */
@@ -10667,20 +10633,8 @@ int main(int nargs, char *argv[])
          a single result and then triggers this code before the default
          searchlevel is complete. */
       if (g_num_matches == 0) {
-        printf(
-          "Search space exhausted (complexity LHS {%d}, RHS {%d}). Possible causes:\n"
-          "  MAX_ELEN %d too small\n",
-          lmax, rmax, MAX_ELEN);
-
-        if (NOS_options) {
-          printf("  too many symbols excluded via -N, -O or -S\n");
-        }
-        if (g_anagram) {
-          printf("  --numeric-anagram too restrictive\n");
-        }
-        if (k_derivative_margin == 0) {
-          printf("  target too big or small for k_vanished_dx (use --derivative-margin)\n");
-        }
+        ries_search_exhausted(lmax, rmax, MAX_ELEN, NOS_options, g_anagram != NULL,
+                              k_derivative_margin == 0, write_output);
       }
       g_reported_exhaustion = B_TRUE;
       ml_going = 0;
@@ -10723,31 +10677,9 @@ int main(int nargs, char *argv[])
     }
   } /* End of if(ml_going) */
 
-  if (debug_y) {
-    printf("Level %.g search complete.\n",
-                                                              g_levadj);
-  }
-
-  /* Given appropriate advice about how to get more results */
-  if (g_enable_output) {
-    if (g_reported_exhaustion) {
-      /* Both sides are exhausted. Raising the search level will not help. */
-    } else if (g_num_matches == 0) {
-      printf("No solution was found (try using -l%d",
-                                                ((int) floor(g_levadj+1.0)));
-      if (g_init_match_dist < (0.001 * g_target)) {
-        printf(" or a larger --max-match-distance");
-      }
-      printf(").  \n");
-    } else if (g_exact_exit) {
-      printf(
-           "               No 'exact' solution was found (try using -l%d).\n",
-                                                ((int) floor(g_levadj+1.0)));
-    } else {
-      printf("                  (for more results, use the option '-l%d')\n",
-                                                ((int) floor(g_levadj+1.0)));
-    }
-  }
+  ries_search_advice(g_levadj, (int) floor(g_levadj + 1.0), debug_y,
+      g_enable_output && !g_reported_exhaustion, g_num_matches != 0, g_exact_exit,
+      g_init_match_dist < 0.001 * g_target, write_output);
 
   print_end(0);
 

@@ -40,4 +40,11 @@ void ries_print_eval_step(const char *expression, const char *value, double dx, 
 void ries_eval_heading(const uint8_t *expression, const char *target, int digits, ries_output);
 void ries_eval_result(const uint8_t *expression, const char *value, double dx, int tag,
                       int16_t error, int stack, int complexity, int digits, ries_output);
+void ries_target_banner(const char *target, int digits, ries_output);
+void ries_search_exhausted(int lhs, int rhs, int max_len, int restricted, int anagram,
+                           int default_margin, ries_output);
+void ries_search_advice(double level, int next_level, int debug, int show, int matched,
+                        int exact_exit, int narrow_distance, ries_output);
+int ries_stop_message(int exact, int restriction, int exact_exit, int zero_distance, int close,
+                      double best, int limit_reached, int64_t matches, ries_output);
 #endif
