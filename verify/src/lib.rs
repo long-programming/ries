@@ -6,6 +6,7 @@ mod forms;
 mod history;
 mod index;
 mod native;
+mod passes;
 mod profile;
 mod rules;
 mod select;
