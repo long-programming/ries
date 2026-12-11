@@ -413,3 +413,14 @@ fn anagram_search_restores_symbol_allowances_between_branches() {
         assert_eq!(generated(text).unwrap(), 188);
     }
 }
+
+#[test]
+fn nested_profiles_keep_arguments_alive_after_returning_to_the_cli() {
+    let out = command(&binary())
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"))
+        .args(["--include", "nested-profile"])
+        .output()
+        .unwrap();
+    let text = search_text(&out).unwrap();
+    assert!(text.contains("2 x = circle pi"), "{text}");
+}

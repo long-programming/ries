@@ -3,6 +3,13 @@
 
 #include <stddef.h>
 
+/* Argument strings remain mutable and live until all profiles are freed. */
+struct ries_profile;
+enum { RIES_PROFILE_OPEN_ERROR = 1, RIES_PROFILE_READ_ERROR = 2 };
+int ries_profile_read(const char *filename, struct ries_profile **profiles,
+                      size_t *argc, char ***argv);
+void ries_profiles_free(struct ries_profile *profiles);
+
 int ries_parse_decimal(const char *input, int (*native)(char *, size_t));
 
 /* Rewrite the two postfix buffers in place. Return the original LHS stack depth,
