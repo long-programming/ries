@@ -3541,9 +3541,6 @@ void brief_help(void);
 void ries_strncpy(char * to, char * fr, int n);
 ries_val ries_intpow(ries_val x, int p);
 void ries_to_digits(ries_val x, char *s, int *expn, int *sign, int precision);
-void ries_snprinf_int(char * to, int len, int x);
-int ries_strlen(char * s);
-void ries_bltr0(char * s);
 void ries_spfg(char *s1, int length, char sign_flag, int precision,
   ries_val x);
 void spfg(int prec, ries_val x);
@@ -3758,46 +3755,50 @@ void ries_strncpy(char * to, char * fr, int n)
   }
 }
 
-/* Raise any value to an integer power. */
+#if !defined(RIES_VAL_LDBL) || (LDBL_MANT_DIG == DBL_MANT_DIG && LDBL_MAX_EXP == DBL_MAX_EXP)
+# define RIES_NATIVE_F64
+#elif defined(__linux__) && defined(__GLIBC__) && defined(__x86_64__) && !defined(__ILP32__) \
+    && LDBL_MANT_DIG == 64 && LDBL_MAX_EXP == 16384
+# define RIES_NATIVE_X87
+#endif
+
+/* Raise a native value to an integer power. Other long-double formats
+   continue to execute at their own precision, including IEEE binary128. */
 ries_val ries_intpow(ries_val x, int p)
 {
-  int i;
-  ries_val rv;
-  ries_val pow2;
-  int recip = 0;
-
-  pow2 = x;
-
-  if (p < 0) {
-    p = -p;
-    recip = 1;
-    if (p < 0) {
-      /* p was MININT */
-      p = p / 2;
-      p = -p;
-      pow2 = x * x;
-    }
+#if defined(RIES_NATIVE_F64)
+  return ries_powi64((double)x, p);
+#elif defined(RIES_NATIVE_X87)
+  ries_val result;
+  ries_powi80(&x, p, &result);
+  return result;
+#else
+  unsigned int n = p < 0 ? 0U - (unsigned int)p : (unsigned int)p;
+  ries_val value = 1;
+  if (p == 2) { return x * x; }
+  while (n) {
+    if (n & 1U) { value *= x; }
+    n >>= 1;
+    if (n) { x *= x; }
   }
+  return p < 0 ? 1 / value : value;
+#endif
+}
 
-  rv = 1.0;
-  pow2 = x;
-  i = p;
-  while(i > 0) {
-    if (i & 1) {
-      rv = rv * pow2;
-    }
-    i >>= 1;
-    if (i) {
-      /* We could do better here by a special-case for x near 1.0 */
-      pow2 = pow2 * pow2;
-    }
-  }
-
-  if (recip) {
-    return(1.0 / rv);
-  }
-  return(rv);
-} /* End of ries_intpow */
+/* The square and its optional derivative share a single native operation. */
+static ries_val square_value(ries_val a, double da, double *derivative)
+{
+#if defined(RIES_NATIVE_F64)
+  return ries_square64((double)a, da, derivative);
+#elif defined(RIES_NATIVE_X87)
+  ries_val result;
+  ries_square80(&a, da, &result, derivative);
+  return result;
+#else
+  if (derivative) { *derivative = (double)(2 * a * da); }
+  return a * a;
+#endif
+}
 
 /* This routine returns the first N significant digits of an ries_val
    value. It goes to fairly thorough measures to ensure that rounding
@@ -3922,296 +3923,27 @@ void ries_to_digits(ries_val x, char *s, int *expn, int *sign, int precision)
   if (expn) *expn = e;
 } /* End of ries_to_digits */
 
-/* Format an int into a string as if by snprintf */
-void ries_snprinf_int(char * to, int len, int x)
+/* Format a native search value with the historical RIES decimal notation. */
+void ries_spfg(char *out, int length, char sign_flag, int precision, ries_val x)
 {
-  char * s;
-  int x2, i;
-  char c;
-
-  s = to;
-  if(len <= 0) {
+  char digits[36] = {0};
+  int exponent = 0, negative = 0;
+  if (length <= 0) { return; }
+  if (length < 8) {
+    memset(out, '!', (size_t)length - 1);
+    out[length - 1] = 0;
     return;
   }
-  /* Reserve space for trailing null */
-  len--;
-  if (len <= 0) {
-    /* If that's all we have, leave now */
-    *s++ = 0;
+  if (!isfinite(x)) {
+    snprintf(out, (size_t)length, "%s", isnan(x) ? "NaN" : (x < 0 ? "-inf" : "+inf"));
     return;
   }
-  if (x<0) {
-    *s++ = '-'; len--;
-    x = -x;
-  }
-  if (len <= 0) { *s++ = 0; return; }
-
-  /* Handle 0 */
-  if (x == 0) {
-    *s++ = '0';
-    *s = 0;
-    return;
-  }
-
-  /* Find out if int will fit */
-  x2 = x;
-  while(x2>0) {
-    len--;
-    x2 = x2 / 10;
-  }
-  if (len <= 0) { *s++ = 0; return; }
-
-  /* Write digits in reverse order */
-  len = 0; /* len now counts number of digits output */
-  x2 = x;
-  while(x2 > 0) {
-    s[len] = ((char)(((int)'0') + (x2 % 10)));
-    len++;
-    x2 = x2 / 10;
-  }
-  /* Trailing null */
-  s[len] = 0;
-
-  /* Reverse the string in place */
-  for(i=0; i<len/2; i++) {
-    c = s[i]; s[i] = s[len-1-i]; s[len-1-i] = c;
-  }
-
-  /* We're done */
-} /* End of ries_snprinf_int */
-
-/* Measure the length of a string as if by strlen */
-int ries_strlen(char * s)
-{
-  int i;
-  for(i=0; s[i]; i++) {
-  }
-  return i;
+  if (precision < 1) { precision = 1; }
+  if (precision > 35) { precision = 35; }
+  ries_to_digits(x, digits, &exponent, &negative, precision);
+  ries_format_digits(out, (size_t)length, negative ? '-' : (sign_flag == '+' ? '+' : 0),
+                     exponent, digits, (size_t)precision);
 }
-
-/* Blank out trailing '0' digits in a string */
-void ries_bltr0(char * s)
-{
-  char *t;
-
-  /* Return right away on null inputs */
-  if ((s == 0) || (!(*s))) {
-    return;
-  }
-
-  /* Find the end of s */
-  for(t=s; *t; t++) { }
-
-  /* Back up one character */
-  t--;
-
-  /* Keep backing up and nulling out chars as long as they're 0's */
-  while((t >= s) && (*t == '0')) {
-    *t = 0;
-    t--;
-  }
-}
-
-/* ries_spfg prints an ries_val into a string, using format similar to
-   the standard C library printf("%10.3g", val). There is a length field,
-   controlling the maximum length of output and a precision field
-   specifying how many digits you want. For best results the length should
-   be at least precision+8, to allow for the worst case of the sign,
-   decimal point, "e", exponent sign, and 3-digit exponent plus the trailing
-   null. For example, the string "-1.23e-123" has "precision" 3, but is
-   7 characters longer than the precision.
-
-   The parameters are:
-
-   char * s1       - output string. Must have at least as many bytes as the
-                     parameter 'length'
-   length          - length of the buffer s1. No more than length-1 printable
-                     chars will be emitted, followed by a null.
-   sign_flag       - pass in '+' if you want explicit + signs; pass anything
-                     else to have no '+' signs.
-   precision       - number of significant digits to generate.
-   ries_val x      - the number to format.
-
-   For the opposite conversion, use ries_sscan.
- */
-void ries_spfg(char *s1, int length, char sign_flag, int precision,
-  ries_val x)
-{
-  char *s;
-  int sign;
-  int exponent;
-  int i;
-  char s2[40];
-  char sexp[8]; /* Signed exponent as a string */
-
-  s = s1;
-
-  /* Handle unreasonably short output buffers */
-  if (length <= 0) {
-    return;
-  } else if (length < 8) {
-    for(i=0; i<(length-1); i++) {
-      s[i] = '!';
-    }
-    s[i] = 0;
-    return;
-  }
-
-  if (x <= k_d_ninf) {
-    ries_strncpy(s, (char *) "-inf", precision);
-    return;
-  } else if (x >= k_d_inf) {
-    ries_strncpy(s, (char *) "+inf", precision);
-    return;
-  } else if (!((x > k_d_ninf) && (x < k_d_inf))) {
-    ries_strncpy(s, (char *) "NaN", precision);
-    return;
-  }
-
-  if (precision > 35) {
-    precision = 35;
-  } else if (precision < 1) {
-    precision = 1;
-  }
-
-  ries_to_digits(x, s2, &exponent, &sign, precision);
-
-  if (sign) {
-    *s++ = '-'; length--;
-  } else if (sign_flag == '+') {
-    *s++ = '+'; length--;
-  }
-
-  if ((exponent > 0) && (exponent < precision)) {
-    /* It can be formatted as a normal number without an exponent field */
-    /* length needs to be at least enough for lead digits and trailing null */
-    if (length < exponent+2) {
-      ries_strncpy(s, (char *) "fmt-err", length);
-      return;
-    }
-    i = 0;
-    /* Emit lead digit */
-    *s++ = s2[i++]; length--;
-    /* Emit the rest of the digits before the decimal point */
-    while (exponent) {
-      *s++ = s2[i++]; length--;
-      exponent--;
-    }
-
-    /* Check the rest of the digits for trailing 0's */
-    ries_bltr0(s2);
-    if (*s2 == 0) {
-      *s++ = 0;
-      return;
-    }
-
-    if (length > 1) {
-      *s++ = '.'; length--;
-    }
-    for(; s2[i] && (i<precision) && (length > 1); i++) {
-      *s++ = s2[i]; length--;
-    }
-    *s++ = 0;
-    return;
-
-  } else if (exponent == 0) {
-    /* Values from 1.00000 to 9.99999 */
-    /* length needs to be at least enough for lead digit, decimal point
-       and trailing null */
-    if (length < 3) {
-      ries_strncpy(s, (char *) "!!!", length);
-      return;
-    }
-    *s++ = s2[0]; length--; /* Lead digit */
-
-    /* Check the rest of the digits for trailing 0's */
-    ries_bltr0(s2+1);
-    if (s2[1] == 0) {
-      *s++ = 0;
-      return;
-    }
-
-    *s++ = '.'; length--;
-    for(i=1; s2[i] && (i<precision) && (length > 1); i++) {
-      *s++ = s2[i]; length--;
-    }
-    *s++ = 0;
-    return;
-
-  } else if ((exponent < 0) && (exponent > -5)) {
-    /* Values like 0.12345, 0.012345, etc. */
-    /* Length needs to be enough for leading 0's, decimal point, one
-       significant digit, and trailing null */
-    if (length+exponent < 3) {
-      ries_strncpy(s, (char *) "fmt-err", length);
-      return;
-    }
-
-    /* Add a suitable number of zeros */
-    *s++ = '0'; length--;
-    *s++ = '.'; length--;
-    exponent++;
-    while ((exponent < 0) && (length > 1)) {
-      *s++ = '0'; length--;
-      exponent++;
-    }
-
-    /* Remove extra trailing 0's */
-    ries_bltr0(s2);
-    if (*s2 == 0) {
-      *s++ = 0;
-      return;
-    }
-
-    for(i=0; s2[i] && (i<precision) && (length > 1); i++) {
-      *s++ = s2[i]; length--;
-    }
-    *s++ = 0;
-    return;
-
-  }
-
-  /* General case: use scientific notation */
-
-  /* Get the exponent as a string */
-  if (exponent >= 0) {
-    sexp[0] = '+';
-    ries_snprinf_int(sexp+1, sizeof(sexp)-1, exponent);
-  } else {
-    /* ries_snprinf_int will print the '-' sign */
-    ries_snprinf_int(sexp, sizeof(sexp), exponent);
-  }
-
-  /* Here we are a little forgiving about the length: We'll deduct the
-     space we need for the signed exponent and 'e', then emit as many
-     digits as we can. Note that s2[] already has the requested number
-     of digits. So we just need to make sure the length can accommodate
-     the lead digit, decimal point and exponent. */
-  if (length - (1 + 1 + 1 + ries_strlen(sexp)) < 1) {
-    ries_strncpy(s, (char *) "fmt-err", length);
-    return;
-  }
-
-  /* Reserve space for 'e' and exponent and null */
-  length = length - (1 + ries_strlen(sexp) + 1);
-
-  *s++ = s2[0]; length--; /* Lead digit */
-
-  ries_bltr0(s2+1);
-  if (s2[1]) {
-    /* We have some nonzero digits to print */
-    *s++ = '.'; length--;
-    for(i=1; (i<precision) && s2[i] && (length > 0); i++) {
-      *s++ = s2[i]; length--;
-    }
-  }
-  *s++ = 'e'; length--;
-  /* We now have just enough room for the exponent */
-  for(i=0; sexp[i]; i++) {
-    *s++ = sexp[i];
-  }
-  *s++ = 0;
-} /* End of ries_spfg */
 
 /* Print a ries_val as if by printf("%.23g", x) where the precision is
 given by the parameter 'prec'. */
@@ -5158,10 +4890,7 @@ s16 exec(metastack *ms, symbol op, s16 *undo_count, s16 do_dx)
 
   case 's' :        /* squared */
     a = ms_pop(ms, &da, &tga);
-    if (do_dx) {
-      drv = (ries_dif) (k_2 * a * da);
-    }
-    rv = a * a;
+    rv = square_value(a, da, do_dx ? &drv : NULL);
     trv = tga;
     ms_push(ms, rv, drv, trv); *undo_count = 2;
     break;
