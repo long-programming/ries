@@ -4,6 +4,7 @@ mod eval;
 mod index;
 mod profile;
 mod select;
+mod structure;
 use decimal::Decimal;
 pub use eval::eval;
 use eval::{eval_with_angles, Angles};

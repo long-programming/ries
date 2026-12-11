@@ -12,6 +12,10 @@ void ries_profiles_free(struct ries_profile *profiles);
 
 int ries_parse_decimal(const char *input, int (*native)(char *, size_t));
 
+/* Record the first operand length at each complete postfix prefix.
+   Return the final stack depth, or -1 on underflow. Both arrays have len entries. */
+ptrdiff_t ries_postfix_splits(const unsigned char *effects, size_t *left_lengths, size_t len);
+
 /* The verifier owns the parsed decimal and trigonometric scale.
    A null scale selects sinpi/cospi/tanpi. The offset is relative to the
    search center, including the signed half-unit shift for --match-all-digits. */
