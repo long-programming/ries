@@ -2654,6 +2654,7 @@ all three have to be within 10^-6 of each other.
 #include "verify/verify.h"
 #include "verify/index.h"
 #include "verify/select.h"
+#include "verify/forms.h"
 #include <float.h>
 #include <stdint.h>
 #include <limits.h>
@@ -3167,15 +3168,10 @@ typedef struct pe {
    by executing an operation without enough operands, or an expression
    that leaves extra stuff on the stack when it's done.) */
 typedef struct form {
-  s16    min_weight;       /* min attainable complexity with this form */
-  s16    max_weight;       /* max attainable complexity with this form */
-  s16    stack;            /* stack depth at end of form */
-  s16    flen;             /* number of symbols in form */
-  symbol sym[EXPR_ALLOC];  /* the form, e.g. "aabc" */
-  s16    stk[EXPR_ALLOC];  /* stack height after applying this symbol */
-  s16    arg1[EXPR_ALLOC]; /* ptr to first arg of any 'c' symbols in sym */
+  s16 flen;
+  const symbol *sym;
+  const s16 *arg1;
 } form;
-#define ARG1_NA -1
 
 static uint32_t rule_masks[SYMBOL_RANGE];
 
@@ -3299,7 +3295,6 @@ s16 g_a_maxw;        /* maximum weight of seft 'a' symbols */
 
 symbol g_bsym[MAX_SEFT_POP];   /* the valid seft 'b' symbols */
 s16 n_bsym;
-b001 g_used_identity;
 s16 g_b_minw;        /* minimum weight of seft 'b' symbols */
 s16 g_b_maxw;        /* maximum weight of seft 'b' symbols */
 
@@ -3631,13 +3626,6 @@ void decanon(metastack * ms, s16 muc);
 
 stats_count ge_2(form *base, pe *bpe, s16 e_minw, s16 e_maxw,
                  metastack *ms, s16 using_x);
-
-stats_count ge_1(form *base, s16 e_minw, s16 e_maxw, s16 using_x,
-  s16 a_minw, s16 a_maxw, s16 b_minw, s16 b_maxw, s16 c_minw, s16 c_maxw);
-stats_count gf_1(form *base, s16 minw, s16 maxw, s16 using_x,
-  s16 a_minw, s16 a_maxw, s16 b_minw, s16 b_maxw, s16 c_minw, s16 c_maxw);
-stats_count gen_forms(s16 minw, s16 maxw, s16 using_x,
-  s16 a_minw, s16 a_maxw, s16 b_minw, s16 b_maxw, s16 c_minw, s16 c_maxw);
 
 
 void add_symbol(symbol sym, const char *name_forth, const char *name_infix,
@@ -8798,331 +8786,52 @@ stats_count ge_2(
   return n;
 } /* End of ge.2 */
 
-/* ge.1() takes a complete form like "aabacbc" and sets up the data
-   structures needed by ge.2() to generate and execute all valid
-   expressions (like [32s1+s*]) that fit that form. This includes a
-   metastack, lists of complexity ranges, etc. */
-stats_count ge_1(form *base, s16 e_minw, s16 e_maxw, s16 using_x,
-  s16 a_minw, s16 a_maxw, s16 b_minw, s16 b_maxw, s16 c_minw, s16 c_maxw)
-  /* %%% For proper solve-for-x with restricted symbol sets, the
-  {a|b|c}_{min|max}w variables will have been generated from two sets of
-  {a|b|c}_{min|max}w variables depending on whether we are generating an
-  RHS or an LHS  */
+/* Rust owns form enumeration. These views are valid for this callback. */
+static void expand_form(const struct form_search *cfg, const symbol *shape,
+    const s16 *arg1, s16 len, s16 min, s16 max)
 {
-  pe  bpe;
+  form base = {len, shape, arg1};
+  pe bpe;
   metastack ms;
-  s16 blen;
-  stats_count n;
-  s16 i, rminw, rmaxw;
-  symbol sym;
-  long start_ins_count;
-
-  blen = base->flen;
-
-  /* put a null at the end, used by the debug prints */
-  (*base).sym[blen] = 0;
-
+  bpe.elen = bpe.cplx = 0;
   if (debug_t) {
-    printf("ge_1 on form {%s}\n", (char *) (&((*base).sym[0])));
-    printf("%3d >= %3d <= {%s} <= %3d >= %3d\n", e_maxw, base->min_weight,
-           (char *) (&((*base).sym[0])), base->max_weight, e_minw);
+    printf("ge_1 on form {%s}\n", shape);
+    printf("%3d >= %3d <= {%s} <= %3d >= %3d\n", cfg->high, min, shape, max, cfg->low);
   }
-
-  n = 0;
-
-  /* set up the pe struct */
-  bpe.cplx = 0;
-  bpe.elen = 0;
-
-  /* calculate and fill in the rmimw (remaining minimum weight) and
-  rmaxw (remaining maximum weight) fields. For example, if the form
-  is [abac] (length 4), the pe_rminw and pe_rmaxw arrays get set up
-  like this:
-               i    0   1   2   3   4
-      symbol seft   a   b   a   c   -
-      pe_rminw[i]  31  21  14   4   0
-      pe_rmaxw[i]  63  44  28   9   0
-
-  Each element of the array tells how much complexity might be added
-  by the symbols at that position and later in the expression. For example,
-  position 3 is seft c, and the minw and maxw values are 4 and 9. This
-  is the symbol weight range for seft c (ranging from 4 points for [*]
-  to 9 points for [L])
-    %%% For proper solve-for-x with restricted symbol sets, the
-  {a|b|c}_{min|max}w variables will have been generated from two sets of
-  {a|b|c}_{min|max}w variables depending on whether we are generating an
-  RHS or an LHS  */
   if (debug_u) {
-    printf("setting up rminw and rmaxw arrays for form [%s] (length %d):\n",
-      (*base).sym, blen);
+    printf("setting up rminw and rmaxw arrays for form [%s] (length %d):\n", shape, len);
+    printf("  position %d (no sym): rminw[%d] = 0, rmaxw[%d] = 0.\n", len, len, len);
   }
-  rminw = rmaxw = 0;
-  i=blen;
-  if (debug_u) {
-    printf("  position %d (no sym): rminw[%d] = %d, rmaxw[%d] = %d.\n",
-      i, i, rminw, i,rmaxw);
-  }
-  bpe.pe_rminw[i] = rminw;
-  bpe.pe_rmaxw[i] = rmaxw;
-  while(i>0) {
-    i--;
-    sym = (*base).sym[i];
-    switch(sym) {
-    case 'a':
-      rminw = (s16)(rminw + a_minw);
-      rmaxw = (s16)(rmaxw + a_maxw);
-      break;
-    case 'b':
-      rminw = (s16)(rminw + b_minw);
-      rmaxw = (s16)(rmaxw + b_maxw);
-      break;
-    case 'c':
-      rminw = (s16)(rminw + c_minw);
-      rmaxw = (s16)(rmaxw + c_maxw);
-      break;
-    }
+  bpe.pe_rminw[len] = bpe.pe_rmaxw[len] = 0;
+  for (int i = len - 1; i >= 0; i--) {
+    const s16 *weight = cfg->weight[shape[i] - 'a'];
+    bpe.pe_rminw[i] = (s16)(bpe.pe_rminw[i+1] + weight[0]);
+    bpe.pe_rmaxw[i] = (s16)(bpe.pe_rmaxw[i+1] + weight[1]);
     if (debug_u) {
       printf("  position %d, seft %c:  rminw[%d] = %d, rmaxw[%d] = %d.\n",
-        i, sym, i, rminw, i,rmaxw);
+             i, shape[i], i, bpe.pe_rminw[i], i, bpe.pe_rmaxw[i]);
     }
-    bpe.pe_rminw[i] = rminw;
-    bpe.pe_rmaxw[i] = rmaxw;
   }
-
-  /* set up the metastack */
   ms_init(&ms);
-
-  /* generate! */
-  start_ins_count = insert_count;
-  n = ge_2(base, &bpe, e_minw, e_maxw, &ms, using_x); /* this is in ge_1 */
-
-  if(debug_v) {
-    printf("form %s generated %ld expressions", base->sym, (long) n);
-    if (insert_count > start_ins_count) {
-      printf(" and inserted %ld", insert_count - start_ins_count);
-    }
+  long start = insert_count;
+  stats_count n = ge_2(&base, &bpe, cfg->low, cfg->high, &ms, cfg->using_x);
+  if (debug_v) {
+    printf("form %s generated %ld expressions", shape, (long)n);
+    if (insert_count > start) printf(" and inserted %ld", insert_count - start);
     printf(".\n");
   }
-  return n;
+  g_ne += n;
 }
 
-/* long g_dstats[MAX_ELEN]; */
-
-/* generate forms by simple recursive algorithm.
-
-   ------base------  ------next------
-   flen sym-- stack  flen sym-- stack  Comments
-   0    -     0                        Initial call
-   0    -     0      1    a     1      Setting up call to myself
-   1    a     1                        Entering recursive invocation
-   1    a     1      2    aa    2      Setting up call to myself
-    . . .                              (. . .)
-   1    a     1                        Entering recursive invocation
-   1    a     1      2    ab    1      Setting up another call to myself
-*/
-stats_count gf_1(form *base, s16 e_minw, s16 e_maxw, s16 using_x,
-  s16 a_minw, s16 a_maxw, s16 b_minw, s16 b_maxw, s16 c_minw, s16 c_maxw)
-  /* %%% For proper solve-for-x with restricted symbol sets, the
-  {a|b|c}_{min|max}w variables will have been generated from two sets of
-  {a|b|c}_{min|max}w variables depending on whether we are generating an
-  RHS or an LHS  */
+static stats_count gen_forms(s16 low, s16 high, s16 using_x)
 {
-  s16 blen;
-  form next;
-  s16 i, recurse_forms, gen_expr;
-  symbol s, slim;
-  stats_count n;
-
-/* The "No identity optimization" skips the use of the 'I' operator and
-   instead avoids using the 'b' seft in gf_1. */
-#define NO_IDENTITY_OPTIMIZATION /* enable when brave */
-
-#ifdef NO_IDENTITY_OPTIMIZATION
-  int sincr;
-#endif
-
-  n = 0;
-
-  /* copy base form */
-  blen = base->flen;
-  for(i=0; i<blen; i++) {
-    next.sym[i] = (*base).sym[i];
-    next.stk[i] = (*base).stk[i];
-    next.arg1[i] = (*base).arg1[i];
-  }
-  next.sym[i] = 0;
-
-  if (debug_w) {
-    printf("gf_1 [%s)\n", next.sym);
-  }
-
-  /* set up and generate forms elaborating by one symbol on the base */
-  next.flen = (s16)(blen + 1);
-  /* Find out if any seft-c symbols are enabled */
-  if (n_csym == 0) {
-    /* No: Use just 'a' and 'b' */
-    slim = (symbol)'b';
-  } else {
-    /* Yes: Use all three sefts */
-    slim = (symbol)'c';
-  }
-#ifdef NO_IDENTITY_OPTIMIZATION
-  /* We have no seft-b symbols, not even the identity 'I', thus we can
-     loop on just seft 'a' and 'c'. */
-  sincr = 1;
-  if (n_bsym == 0) {
-    sincr = 2;
-  }
-  for ( s=((symbol)'a'); s <= slim; s=((symbol)(s+sincr)) ) {
-#else
-  for(s=((symbol)'a'); s <= slim; s++) {
-#endif
-    next.sym[blen] = s;
-    if (debug_w) {
-      next.sym[blen+1] = 0;
-    }
-    /* Stack changes by 1 for a, 0 for b, -1 for c */
-    next.stack = (s16)(base->stack + (((symbol)'b') - s));
-
-    /* Compute the minimum and maximum possible weights, including the
-       symbols we got from base plus the symbol we just added */
-    if (s == 'a') {
-      next.min_weight = (s16)(base->min_weight + a_minw);
-      next.max_weight = (s16)(base->max_weight + a_maxw);
-    } else if (s == 'b') {
-      next.min_weight = (s16)(base->min_weight + b_minw);
-      next.max_weight = (s16)(base->max_weight + b_maxw);
-    } else {
-      next.min_weight = (s16)(base->min_weight + c_minw);
-      next.max_weight = (s16)(base->max_weight + c_maxw);
-    }
-
-    /* check form symtax */
-    recurse_forms = 1;
-    if (next.stack < 1) {
-      /* stack can't be zero or underflow */
-      if (debug_w) {
-        printf("gf_1 prune [%s) stack would underflow\n", next.sym);
-      }
-      recurse_forms = 0;
-    } else if (next.min_weight + s_minw > e_maxw) {
-      /* adding this symbol would make a form that can't possibly generate
-         any expressions within the given complexity range. */
-      if (debug_w) {
-        printf("gf_1 prune [%s) complexity\n", next.sym);
-      }
-      recurse_forms = 0;
-    } else if (blen > MAX_ELEN) {
-      /* limits expression length to our physical allocation size. If this
-         actually triggers at runtime, it implies that the weights are too
-         spread out or that MAX_ELEN is just too darn small. */
-      if (debug_w) {
-        printf("gf_1 prune [%s) length\n", next.sym);
-      }
-      recurse_forms = 0;
-    } else if ((next.flen + next.stack) > MAX_ELEN + 1) {
-      /* in this case it would have no way of getting the stack down to one
-         item before exceeding MAX_ELEN */
-      if (debug_w) {
-        printf("gf_1 prune [%s) stack too high\n", next.sym);
-      }
-      recurse_forms = 0;
-    }
-
-    /* Fill in the stack-height and arg1 arrays. Here are some examples:
-    expr  xsE1Exs^-   xsEexs^-   34+
-    ix    012345678   01234567   012
-    form  abbababcc   abbaabcc   aac
-    stk   111223321   11123321   121
-    arg1  .......42   ......32   ..0
-     */
-    next.stk[blen] = next.stack;
-    next.arg1[blen] = ARG1_NA; /* Default value is "not applicable" */
-    if (s == ((symbol)'c')) {
-      /* Find where the first argument is */
-      for (i=(s16)(blen-2); i>=0; i--) {
-        if (next.stk[i] == next.stack) {
-          next.arg1[blen] = i;
-          i = -1; /* we found it, make the loop exit */
-        }
-      }
-    }
-
-    /* check viability for expressions */
-    gen_expr = 0;
-    if (next.stack == 1) {
-      gen_expr = 1;
-      /* if (next.flen < MAX_ELEN) { g_dstats[next.flen]++; } */
-      if (next.min_weight > e_maxw) {
-        if (debug_w) {
-          printf("gf_1 [%s] min weight too big for expressions\n", next.sym);
-        }
-        gen_expr = 0;
-      } else if (next.max_weight < e_minw) {
-        if (debug_w) {
-          printf("gf_1 [%s] max weight too small for expressions\n", next.sym);
-        }
-        gen_expr = 0;
-      }
-    }
-
-    if (gen_expr) {
-      if (debug_w) {
-        printf("gf_1 generating expressions on form [%s]\n", next.sym);
-      }
-
-      g_ne += ge_1(&next, e_minw, e_maxw, using_x,
-        a_minw, a_maxw, b_minw, b_maxw, c_minw, c_maxw); /* this is in gf_1 */
-    }
-
-    /* recurse, if appropriate */
-    if (recurse_forms) {
-      n += gf_1(&next, e_minw, e_maxw, using_x,
-        a_minw, a_maxw, b_minw, b_maxw, c_minw, c_maxw); /* gf_1 self-recursive */
-    }
-
-    /* count the leaf nodes... leaf. huh-huh. heh huh heh-heh. */
-    if (gen_expr) {
-      n++;
-    }
-  }
-
-  return(n);
-} /* End of gf.1 */
-
-/* generate forms on-the-fly, given a minimum and maxmum complexity score.
- * It will generate all expressions with valid forms that lie within the
- * complexity limits. */
-stats_count gen_forms(s16 e_minw, s16 e_maxw, s16 using_x,
-  s16 a_minw, s16 a_maxw, s16 b_minw, s16 b_maxw, s16 c_minw, s16 c_maxw)
-  /* %%% For proper solve-for-x with restricted symbol sets, the
-  {a|b|c}_{min|max}w variables will have been generated from two sets of
-  {a|b|c}_{min|max}w variables depending on whether we are generating an
-  RHS or an LHS  */
-{
-  form base;
-  stats_count n;
-/* int i; for(i=0; i<MAX_ELEN; i++) { g_dstats[i] = 0; } */
-
-  n = 0;
-  base.flen = 0;
-  base.stack = 0;
-  base.min_weight = 0;
-  base.max_weight = 0;
-  n = gf_1(&base, e_minw, e_maxw, using_x,
-                          a_minw, a_maxw, b_minw, b_maxw, c_minw, c_maxw);
-
-/*  if (debug_y) {
-    printf("%s", "nforms[i] >= {");
-    for(i=0; i<MAX_ELEN; i++) {
-      if (i > 0) { printf(", "); }
-      printf("%ld", g_dstats[i]);
-    }
-    printf(", ...}\n");
-  } */
-
-  return(n);
-} /* End of gen.forms */
+  const struct form_search cfg = {
+    low, high, using_x, s_minw, MAX_ELEN,
+    {{g_a_minw, g_a_maxw}, {g_b_minw, g_b_maxw}, {g_c_minw, g_c_maxw}},
+    n_bsym != 0, n_csym != 0, debug_w != 0
+  };
+  return ries_forms(&cfg, expand_form);
+}
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
   Routines for initializing the data structures and variables used for the
@@ -9603,7 +9312,6 @@ void init2(void)
   }
   used_trig = used_atan1 = used_atan2 = 0;
   n_asym = n_bsym = n_csym = 0;
-  g_used_identity = B_FALSE;
   weight_base = 10;
   g_addsym_seq = 0;
 
@@ -9751,15 +9459,6 @@ void init2(void)
       brief_help();
       print_end(1);
     }
-#ifdef NO_IDENTITY_OPTIMIZATION
-    /* With the "no identity" optimization we don't need this kludge. */
-#else
-    /* Add "identity" operator if there are no type B symbols */
-    sym_attrs['I'].sa_alwd = MAX_ELEN;
-    add_symbol(ADDSYM_NAMES('I', "nop", "I"),
-      'b', 10, "I = identity", 0, "identity");
-    g_used_identity = B_TRUE;
-#endif
   }
 
   /* Setup the g_{a|b|c}_{min|max}w variables */
@@ -11394,8 +11093,7 @@ int main(int nargs, char *argv[])
 
       /* Generate RHS expressions */
       g_dbg_side = DBG_RHS;
-      genf = gen_forms(rmin, rmax, 0,
-                  g_a_minw, g_a_maxw, g_b_minw, g_b_maxw, g_c_minw, g_c_maxw);
+      genf = gen_forms(rmin, rmax, 0);
       if (debug_y) {
         printf("finished RHS from {%d} to {%d}: %g forms expanded, %g expressions.\n",
                rmin, rmax, genf, g_ne);
@@ -11410,8 +11108,7 @@ int main(int nargs, char *argv[])
 
       /* Generate LHS expressions */
       g_dbg_side = DBG_LHS;
-      genf = gen_forms(lmin, lmax, 1,
-                  g_a_minw, g_a_maxw, g_b_minw, g_b_maxw, g_c_minw, g_c_maxw);
+      genf = gen_forms(lmin, lmax, 1);
       if (debug_y) {
         printf("finished LHS from {%d} to {%d}: %g forms expanded, %g expressions.\n",
                lmin, lmax, genf, g_ne);
