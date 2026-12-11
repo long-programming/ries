@@ -403,6 +403,60 @@ fn output_formats_render_the_same_equation() {
 }
 
 #[test]
+fn infix_rendering_preserves_operand_order_and_names() {
+    let out = run(
+        &binary(),
+        &[
+            "1.2",
+            "--explicit-multiply",
+            "--symbol-names",
+            ":x:t",
+            "--eval-expression",
+            "xn2+",
+            "x2/r",
+            "x1A",
+            "x2A",
+            "x2L",
+            "x23+*",
+        ],
+    );
+    let text = search_text(&out).unwrap();
+    for expected in [
+        "2-t",
+        "2/t",
+        "atan2(t)",
+        "atan2(t,2)",
+        "log_2(t)",
+        "(3+2)*t",
+    ] {
+        assert!(
+            text.lines()
+                .any(|line| line.trim_start().starts_with(&format!("{expected} = "))),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn long_custom_names_render_the_complete_nested_expression() {
+    let name = "abcdefghijklmnopqrstuvwx";
+    let expr = format!("x{}", "q".repeat(20));
+    let out = run(
+        &binary(),
+        &[
+            "1.2",
+            "--symbol-names",
+            &format!(":q:{name}"),
+            "--eval-expression",
+            &expr,
+        ],
+    );
+    let text = search_text(&out).unwrap();
+    let printed = format!("{}x{} = ", format!("{name}(").repeat(20), ")".repeat(20));
+    assert!(text.contains(&printed), "{text}");
+}
+
+#[test]
 fn invalid_output_formats_fail_before_search() {
     for option in [
         "-F9",

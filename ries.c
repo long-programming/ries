@@ -2652,6 +2652,7 @@ all three have to be within 10^-6 of each other.
 #include <stdlib.h>
 #include <string.h>
 #include "verify/verify.h"
+#include "verify/display.h"
 #include "verify/index.h"
 #include "verify/select.h"
 #include "verify/forms.h"
@@ -3566,10 +3567,6 @@ long double arctan2l(long double a, long double b);
 
 s16 exec(metastack *ms, symbol op, s16 *undo_count, s16 do_dx);
 
-s16 infix_1(symbol * expr, char * term, symbol * t_op);
-void cv_phantoms(symbol * s);
-void infix_preproc(symbol * expr, symbol * out);
-
 symbol * symstrsym(symbol * exp1, symbol sym);
 unsigned int symstrlen(symbol * s);
 int symstrtrail(symbol * big, symbol * little);
@@ -3580,9 +3577,6 @@ int symstrncpy0(symbol *to, symbol *from, int len);
 void symstrncat(symbol *to, symbol *from, long len);
 void str_remap(char *s, char from, char to);
 
-s16 infix_expand(char * input, char * output);
-s16 postfix(symbol * expr, char * term);
-s16 postfix_formatter(symbol * expr, char * out, s16 maxlen);
 s16 complexity(symbol * expr);
 
 void expr_print_infix(symbol * expr, int justify);
@@ -5442,387 +5436,30 @@ s16 exec(metastack *ms, symbol op, s16 *undo_count, s16 do_dx)
 } /* End of exec() */
 
 
-/* F_ALLOC is the size used for fscratch, suitable for single-character infix
-   format */
-#define F_ALLOC (MAX_ELEN * 4)
+#define TS_ALLOC_L EXPR_ALLOC
+#define TS_ALLOC_R (EXPR_ALLOC*4)
 
-/* infix.1 pulls one full subexpression off the end of an expression,
-   converts it to infix, and writes the result into the supplied "char * term".
-   It is a recursive function, calling itself to infix-ize subexpressions.
-   The result is still in one-character-per-symbol format.
-   It also modifies the input expression by moving its terminating 0 backwards.
-   It writes the term's final operator into t_op, which is to aid the caller
-   in determining whether precedence will require the use of parentheses.
-   infix.1 does not put parentheses around the term, however it
-   does parenthesize subterms within the term. */
-s16 infix_1(
-  symbol * expr,  /* The input */
-  char * term,    /* The output */
-  symbol * t_op   /* Output: final symbol from input ("top-level" symbol
-                  /  of resulting infix) */
-)
+/* Each unary adds at most four bytes, each binary eight including parentheses.
+   A binary also needs another atom, so five bytes per input symbol suffice. */
+#define INFIX_CAP(n) (5 * (n) + 1)
+#define DISPLAY_CAP(n) (MAX_SYM_NAME_LEN * INFIX_CAP(n) + 1)
+
+static struct ries_display_symbols display_symbols;
+
+static void display_trace(const uint8_t *text, size_t size)
 {
-  s16    iptr, optr;  /* input, output pointers */
-  symbol op;
-  /* st_a and st_b are allocated twice as large in case we're processing
-     an RHS after try.solve */
-  char   st_a[F_ALLOC*2];  /* subterm A */
-  symbol op_a;             /* and its operator */
-  char   st_b[F_ALLOC*2];  /* subterm B */
-  symbol op_b;
-  s16 swap;
-  char * term_a; /* for exchanging the two terms if we decide to do so */
-  char * term_b; /* for exchanging the two terms if we decide to do so */
-  symbol op_t;   /* for swapping op_a and op_b */
-  char * s;      /* for copying subterms to output */
-  s16 paren_a, paren_b; /* precedence flags for seft 'c' operators */
-  s16 atan2_show_denom;
-
-  optr = 0;
-  /* go to the end */
-  iptr = 0;
-  while(expr[iptr]) {
-    iptr++;
-  }
-  /* check for underrun */
-  if (iptr == 0) {
-    return 1;
-  }
-  /* get the operator */
-  --iptr; op = expr[iptr]; expr[iptr] = 0;
-  *t_op = op;
-  /* check its type */
-  switch(sym_attrs[op].seft) {
-  case 'a':
-    /* oooh, this is easy */
-    term[optr++] = (char) op;
-    /* we terminate the input string here. */
-    expr[iptr] = 0;
-    break;
-  case 'b':
-    /* we've got the op, get the term */
-    if(infix_1(expr, st_a, &op_a)) {
-      return 1;
-    }
-    swap = 0;
-    if (op == 's') {
-      swap = 1;
-    }
-    paren_a = 1;
-    if ((op == 'n') && (sym_attrs[op_a].seft != 'c')) {
-      paren_a = 0;
-    }
-
-    /* %%% what happens next should depend on op and op_a */
-    if (swap == 0) {
-      term[optr++] = (char) op;
-    }
-    if (paren_a) {
-      term[optr++] = '(';
-    }
-    for(s = st_a; *s; s++) {
-      term[optr++] = *s;
-    }
-    if (paren_a) {
-      term[optr++] = ')';
-    }
-    if (swap) {
-      term[optr++] = (char) op;
-    }
-    break;
-  case 'c':
-    /* get the terms */
-    if(infix_1(expr, st_b, &op_b)) {
-      return 1;
-    }
-    if(infix_1(expr, st_a, &op_a)) {
-      return 1;
-    }
-
-    /* default is to keep them in order */
-    term_a = st_a; term_b = st_b; swap = 0;
-
-    /* optional swaps for the commutative operators
-       if adding, and 1st arg is constant, put that argument 2nd */
-    if ((op == '+') && (sym_attrs[op_a].seft == 'a') && (op_a != 'x')) {
-      swap = 1;
-    }
-    /* rules for multiplying */
-    if (op == '*') {
-      int a_has_x, b_has_x;
-
-      a_has_x = (strchr(term_a, 'x') != 0);
-      b_has_x = (strchr(term_b, 'x') != 0);
-      /* a bare seft-a symbol always precedes an expression
-         %%% this swap should not be done if the baresymbol is 'x' and
-         the expression has no 'x' */
-      if ((! a_has_x) && (op_b == 'x')) {
-        /* no swappy */
-      } else if ((sym_attrs[op_a].seft != 'a') && (sym_attrs[op_b].seft == 'a')) {
-        swap = 1;
-      } else if ((op_a == 'x') && (! b_has_x)) {
-        swap = 1;
-      }
-      /* with two bare symbols multiplied by each other, swap if the
-         latter is an integer. Note: the integer test of op_b implicitly
-         tests for the second term being seft-a. */
-      if ((sym_attrs[op_a].seft == 'a') && (op_b >= '0') && (op_b <= '9')) {
-        swap = 1;
-      } else if ((op_a == 'x') &&
-          ( (op_b == 'e') || (op_b == 'f') || (op_b == 'p')) ) {
-        /* "x pi" -> "pi x" */
-        swap = 1;
-      }
-    }
-    /* Always swap for operators that are inherently swapped. */
-    if (op == 'v') {
-      swap = 1;
-    } else if (op == 'L') {
-      swap = 1;
-    }
-    /* Check for phantom symbols */
-    if (op == PS_REVSUB) {
-      swap = 1;
-      op = '-';
-      *t_op = '-';
-    } else if (op == PS_REVDIV) {
-      swap = 1;
-      op = '/';
-      *t_op = '/';
-    } else if (op == PS_REVPOW) {
-      swap = 1;
-      op = '^';
-      *t_op = '^';
-    }
-    /* %%% Identity involving arctan2: negate first arg and negate result
-       (does not work if y=0 and x<=0, but atan2(0,x) should be excluded)
-       %%% Must *not* negate both arguments: atan2(1,-1) != atan2(-1,1) */
-
-    /* okay, do the swap */
-    if (swap) {
-      term_a = st_b; term_b = st_a;
-      op_t = op_a; op_a = op_b; op_b = op_t;
-    }
-
-    /* determine precedence */
-    paren_a = paren_b = 0; /* default don't use parens */
-
-    atan2_show_denom = 1;
-    if (op == 'L') {
-      /* Latter part is always in parens; first part (base) is
-         in parens only if it's an expression */
-      paren_b = 1;
-      if (sym_attrs[op_a].seft != 'a') {
-        paren_a = 1;
-      }
-    } else if (op == 'A') {
-      if (op_b == '1') {
-        atan2_show_denom = 0;
-        used_atan1 = 1;
-      } else {
-        used_atan2 = 1;
-      }
-    }
-    if (sym_attrs[op_a].seft == 'c') {
-      /* We have (s1 op_a s2) op s3 */
-      paren_a = 1; /* default use parens */
-      if (strchr("+*/^vA", op_a) && strchr("+-", op)) {
-        /* anything followed by + or - doesn't need parens */
-        paren_a = 0;
-      } else if (strchr("*^vA", op_a) && strchr("*/A", op)) {
-        /* * ^ or v followed by * or / doesn't need parens */
-        paren_a = 0;
-      }
-    }
-    if (sym_attrs[op_b].seft == 'c') {
-      /* We have s1 op (s2 op_b s3) */
-      paren_b = 1; /* default use parens */
-      if ((op == '+') && strchr("+-*/^vA", op_b)) {
-        /* + followed by anything doesn't need parens */
-        paren_b = 0;
-      } else if ((op == '-') && strchr("*/^vA", op_b)) {
-        /* - followed by mult or higher operators doesn't need parens */
-        paren_b = 0;
-      } else if ((op == '*') && strchr("*/^vA", op_b)) {
-        /* * followed by mult or higher operators doesn't need parens */
-        paren_b = 0;
-      } else if (strchr("/A", op) && strchr("^vA", op_b)) {
-        /* / followed by ^ or v doesn't need parens */
-        paren_b = 0;
-      }
-    }
-
-    /* We're all set to generate output. */
-
-    /* Emit leading operator for two-argument custom functions, 'A', and 'L' */
-    if (strchr("LA", op)) {
-      /* This operator goes in front of both arguments */
-      term[optr++] = (char) op;
-    }
-
-    if (op == 'A') {
-      term[optr++] = '(';
-    }
-
-    /* Emit first argument */
-    if (paren_a) {
-      term[optr++] = '(';
-    }
-    for(s = term_a; *s; s++) {
-      term[optr++] = *s;
-    }
-    if (paren_a) {
-      term[optr++] = ')';
-    }
-
-    /* Emit infix operator */
-    if (op == '*') {
-      if (g_explicit_multiply) {
-        term[optr++] = (char) op; /* emit an actual "*" */
-      } else if ((op_a <= '9') && paren_b) {
-        /* digit times anything starting with parentheses */
-        /* Emit no symbol at all */
-      } else if ((op_a <= '9') && (term_b[0] <= '9')) {
-        /* digit times anything starting with a bare digit */
-        term[optr++] = (char) op; /* emit an actual "*" */
-      } else if (op_b == 'n') {
-        /* A times negative B, require explicit '*' */
-        term[optr++] = (char) op;
-      } else if ((sym_attrs[op_a].seft != 'a') || (sym_attrs[op_b].seft != 'a')
-                        || (term_b[0] > '9')) {
-        /* printf("op_a '%c' op_b '%c' mult '.'\n", op_a, op_b);  */
-        term[optr++] = '.'; /* This becomes a blank space " " */
-      } else {
-        term[optr++] = (char) op;
-      }
-    } else if (op == 'A') {
-      /* Add the comma between the arguments */
-      if (atan2_show_denom) {
-        term[optr++] = ',';
-      }
-    } else if (op == 'L') {
-      /* We already emitted it */
-    } else {
-      term[optr++] = (char) op;
-    }
-
-    /* Emit second argument */
-    if (atan2_show_denom) {
-      if (paren_b) {
-        term[optr++] = '(';
-      }
-      for(s = term_b; *s; s++) {
-        term[optr++] = *s;
-      }
-      if (paren_b) {
-        term[optr++] = ')';
-      }
-    }
-
-    if (op == 'A') {
-      term[optr++] = ')';
-    }
-    break;
-  }
-
-  /* terminate input and output strings */
-  term[optr] = 0;
-
-  return 0;
-} /* End of infix.1 */
-
-/* cv.phantoms takes a symstr and converts any phantom symbols to
-their ASCII equivalents. symstrs with phantom symbols are fairly
-short-lived, because they are created only by infix.preproc and then
-immediately converted by infix.1 */
-void cv_phantoms(symbol * s)
-{
-  if (s) {
-    while(*s) {
-      if (*s == PS_REVSUB) {
-        *s = '_';
-      } else if (*s == PS_REVDIV) {
-        *s = '\\';
-      } else if (*s == PS_REVPOW) {
-        *s = '`';
-      }
-      s++;
-    }
-  }
+  fwrite(text, 1, size, stdout);
 }
 
-/* infix.preproc copies "expr" to "out", and performs manipulations on
-expressions that make the infix conversion easier.
-  For example, the "squared" operator [s] gets turned into "^2" [2^].
-That gives the infix conversion less special cases to check for when
-it figures out where to put the parentheses. We can also do some
-simplification here, for example [xn2+] which is "-x+2" in infix,
-becomes [x2_] "2-x". */
-void infix_preproc(symbol * expr, symbol * out)
+static size_t format_expression(symbol *expr, int format, char *out, size_t capacity,
+                              char *compact, size_t compact_capacity)
 {
-  symbol * s;
-  symbol * o;
-  s = expr;
-  o = out;
-
-  if (debug_p) { printf("infix.preproc input [%s]\n", expr); }
-
-  while(*s) {
-    if (0) {
-
-    } else if ((*s == '-') && (*(s+1) == 'n')) {
-       /* [-n] is seen when --canon-reduction is used. Here we convert
-       [-n] "-(a-b)" into [_] "b-a", where '_' represents the reversed
-       subtract phantom op. This makes e.g. "1/-(x-pi)" into "pi-x". */
-      if (debug_p) { printf("  [-n]->[_]\n"); }
-      *o++ = PS_REVSUB;
-      s ++;
-
-    } else if ((*s == '/') && (*(s+1) == 'r')) {
-       /* [/r] is also seen when --canon-reduction is enabled, e.g. [27/r]
-       in the output of "ries 2.4284920346331 --canon-reduction nr25".
-       Here we convert [/r] "1/(a/b)" into [\] "b/a", where '\' is
-       reversed division. */
-      if (debug_p) { printf("  [/r]->[\\]\n"); }
-      *o++ = PS_REVDIV;
-      s ++;
-
-    } else if (*s == ' ') {
-      /* ' ' is a no-op */
-    } else if ((*s == 'n') && (sym_attrs[*(s+1)].seft == 'a') && (*(s+2) == '+')) {
-      /* converting [n2+] into [2_]. Test case: 1.3204 gives
-         "-(x)+2 = e/4" without this conversion and "2-x = e/4" with. */
-      if (debug_p) { printf("  [nA+]->[A_]\n"); }
-      *o++ = *(s+1);
-      *o++ = PS_REVSUB;
-      s += 2;
-    } else if (*s == 's') {
-      /* [s] -> [2^] */
-      if (debug_p) { printf("  [s]->[2^]\n"); }
-      *o++ = '2';
-      *o++ = '^';
-    } else if (*s == 'r') {
-      /* [r] -> [1\] */
-      if (debug_p) { printf("  [r]->[1\\]\n"); }
-      *o++ = '1';
-      *o++ = PS_REVDIV;
-    } else if (*s == 'E') {
-      /* [E] -> [e`] where ` is reverse power */
-      if (debug_p) { printf("  [E]->[e`]\n"); }
-      *o++ = 'e';
-      *o++ = PS_REVPOW;
-    } else {
-      *o++ = *s;
-    }
-    s++;
-  }
-  *o++ = 0;
-  if (debug_p) {
-    symbol prtmp[EXPR_ALLOC];
-    symstrncpy0(prtmp, out, EXPR_ALLOC);
-    cv_phantoms(prtmp);
-    printf("  result: [%s]\n", prtmp);
-  }
+  uint8_t flags = ries_format_expression(expr, &display_symbols, format,
+      g_explicit_multiply, out, capacity, compact, compact_capacity,
+      debug_p ? display_trace : NULL, MAX_ELEN);
+  used_atan1 |= flags & 1;
+  used_atan2 |= flags >> 1;
+  return strlen(out);
 }
 
 /* symstrsym is like strchr for symbol strings. */
@@ -5969,84 +5606,6 @@ void str_remap(char *s, char from, char to)
   }
 }
 
-/* infix_expand expands the output of infix.1 into something more
-   human-readable. It returns the length of the output. */
-s16 infix_expand(char * input, char * output)
-{
-  s16 i, l;
-  size_t j, l2;
-  symbol c;
-
-  l = (s16) strlen(input);
-  j = 0;
-  for(i=0; i<l; i++) {
-    c = (symbol) input[i];
-    /* printf("sym '%c', name '%s'\n", c, symbol_names[c]); */
-    l2 = strlen(sym_attrs[c].sa_name);
-    ries_strncpy(output+j, (char *) (sym_attrs[c].sa_name), (int)l2);
-    j = j + l2;
-  }
-  output[j] = 0;
-  return((s16) j);
-}
-
-/* postfix converts an expression (in its native postfix format, i.e. a
-/  null-terminated array of symbol) to a character string in the old RIES
-/  "compact postfix format". This is currently just one character per symbol,
-/  so it does little more than strcpy would. However, if the symbolspace is
-/  expanded to more than 256, or when custom-definable symbols are possible,
-/  the simple one byte to one byte mapping will no longer apply. */
-s16 postfix(symbol * expr, char * out)
-{
-  symbol * s;
-  char * o;
-
-  for(s = expr, o = out; (*o++ = (char)(*s++));) {
-  }
-  return 0;
-}
-
-/* Convert a compact postfix expression into a more human-readable form */
-s16 postfix_formatter(symbol * expr, char * out, s16 maxlen)
-{
-  char cv_scratch[EXPR_ALLOC];
-  s16 i, len;
-  symbol c;
-
-  len = 0;
-  maxlen--;
-  if (postfix(expr, cv_scratch)) {
-    /* error */
-    return 0;
-  } else {
-    const char * s;
-
-    for(i=0; cv_scratch[i] && (len < maxlen); i++) {
-      c = (symbol) cv_scratch[i];
-      if(sym_attrs[c].name_forth) {
-        s = sym_attrs[c].name_forth;
-        while(*s && (len < maxlen)) {
-          out[len++] = *s++;
-        }
-      } else if (len < maxlen) {
-        out[len++] = (char) c;
-      }
-      if (len < maxlen) {
-        out[len++] = ' ';
-      }
-    }
-  }
-
-  /* Ensure the output ends in a null, and remove any final spaces */
-  out[len] = 0;
-  while ((len > 0) && (out[len-1] == ' ')) {
-    len--;
-    out[len] = 0;
-  }
-
-  return len;
-}
-
 /* complexity simply adds up the complexity scores (weights) in an
    expression. */
 s16 complexity(symbol * expr)
@@ -6068,21 +5627,9 @@ s16 complexity(symbol * expr)
 parameter. */
 void expr_print_infix(symbol * expr, int justify)
 {
-  symbol escratch[EXPR_ALLOC];
-  char fscratch[F_ALLOC];
-  char gscratch[MAX_ELEN * MAX_SYM_NAME_LEN];
-  symbol ss;
-
-  infix_preproc(expr, escratch);
-  infix_1(escratch, fscratch, &ss);
-  infix_expand(fscratch, gscratch);
-  if (justify > 0) {
-    int j;
-    for(j=((int)strlen(gscratch)); j<justify; j++) {
-      printf(" ");
-    }
-  }
-  printf("%s", gscratch);
+  char output[DISPLAY_CAP(TS_ALLOC_R)]; /* solver diagnostics also print the expanded RHS */
+  format_expression(expr, OF_NORMAL, output, sizeof(output), NULL, 0);
+  printf("%*s", justify > 0 ? justify : 0, output);
 }
 
 void eqn_print_infix(symbol * lhs, symbol * rhs)
@@ -6152,10 +5699,7 @@ s16 eval(symbol * expr, ries_val * val, ries_dif * dx, ries_tgs * tags,
         return err;
       }
       if (debug_N || show_work) {
-        symbol escratch[EXPR_ALLOC];
-        char fscratch[F_ALLOC];
-        char gscratch[MAX_ELEN * MAX_SYM_NAME_LEN];
-        symbol ss;
+        char gscratch[DISPLAY_CAP(MAX_ELEN)];
         ries_val v;
         ries_dif dv;
         ries_tgs tg;
@@ -6163,9 +5707,7 @@ s16 eval(symbol * expr, ries_val * val, ries_dif * dx, ries_tgs * tags,
 
         dbg_scratch[i] = s[i];
         dbg_scratch[i+1] = 0;
-        infix_preproc(dbg_scratch, escratch);
-        err = infix_1(escratch, fscratch, &ss);
-        infix_expand(fscratch, gscratch);
+        format_expression(dbg_scratch, OF_NORMAL, gscratch, sizeof(gscratch), NULL, 0);
         v = ms_peek(&ms, &dv, &tg, 0);
         if (debug_N) { printf("eval "); }
         for(j=(s16)strlen(gscratch); j<27; j++) {
@@ -6191,9 +5733,6 @@ s16 eval(symbol * expr, ries_val * val, ries_dif * dx, ries_tgs * tags,
 
   return 0;
 } /* End of eval */
-
-#define TS_ALLOC_L EXPR_ALLOC
-#define TS_ALLOC_R (EXPR_ALLOC*4)
 
 static void trace_rewrite(symbol *lhs, symbol *rhs, size_t left,
                           const char *before, const char *after)
@@ -6983,15 +6522,9 @@ int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton)
   int width;      /* A column width */
   int justify_overflow = 0;
   symbol l_solved[TS_ALLOC_L];       symbol r_solved[TS_ALLOC_R];
-  symbol l_escratch[TS_ALLOC_L];     symbol r_escratch[TS_ALLOC_R];
-  char l_fscratch[F_ALLOC];          char r_fscratch[F_ALLOC * 2];
-  char l_gscratch[MAX_ELEN * MAX_SYM_NAME_LEN];
-    char r_gscratch[MAX_ELEN * MAX_SYM_NAME_LEN * 2]; /* *2 for try.solve */
-  char * l_fmt;
-  char * r_fmt;
-  symbol ss;
-  s16 err;
-  s16 lf_len, rf_len;
+  char l_compact[INFIX_CAP(TS_ALLOC_L)], r_compact[INFIX_CAP(TS_ALLOC_R)];
+  char l_fmt[DISPLAY_CAP(TS_ALLOC_L)], r_fmt[DISPLAY_CAP(TS_ALLOC_R)];
+  int lf_len, rf_len;
   ries_val l_val, r_val; /* NOTE: None of these is used, not even in */
   ries_dif l_dx, r_dx;   /* debug messages, so we could just pass 0's */
   ries_tgs l_tg, r_tg;   /* to eval() */
@@ -7000,8 +6533,8 @@ int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton)
   struct ries_match_limits limits;
   ries_val root;
   ries_dif score;
-  static char best_l_fmt[sizeof(l_fscratch) + sizeof(l_gscratch)];
-  static char best_r_fmt[sizeof(r_fscratch) + sizeof(r_gscratch)];
+  static char best_l_fmt[sizeof(l_fmt)];
+  static char best_r_fmt[sizeof(r_fmt)];
 
   /* Verify the equation the user will actually see, including its branch
      after -s. Reject it before updating duplicate lists, limits or output. */
@@ -7101,65 +6634,21 @@ int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton)
     }
   }
 
-  /* Format the LHS expression */
-  lf_len = 0; err = 0; l_fmt = l_fscratch; l_fmt[0] = 0;
-  if (out_expr_format == OF_POSTFIX) {
-    err = postfix(le, (char *) l_escratch);
-    l_fmt = (char *) l_escratch; lf_len = (s16) strlen(l_fmt);
-  } else if ((out_expr_format == OF_CONDENSED)
-          || (out_expr_format == OF_NORMAL)) {
-    infix_preproc(le, l_escratch);
-    err = infix_1(l_escratch, l_fscratch, &ss);
-    if (out_expr_format == OF_CONDENSED) {
-      l_fmt = l_fscratch; lf_len = (s16) strlen(l_fmt);
-    } else {
-      lf_len = infix_expand(l_fscratch, l_gscratch);
-      l_fmt = l_gscratch;
+  /* Forth output has historically been clipped to these column limits. */
+  lf_len = format_expression(le, out_expr_format, l_fmt,
+      out_expr_format == OF_FORTH ? MAX_ELEN * MAX_SYM_NAME_LEN : sizeof(l_fmt),
+      l_compact, sizeof(l_compact));
+  rf_len = format_expression(re, out_expr_format, r_fmt,
+      out_expr_format == OF_FORTH ? MAX_ELEN * MAX_SYM_NAME_LEN * 2 : sizeof(r_fmt),
+      r_compact, sizeof(r_compact));
+  if (!g_refinement && (out_expr_format == OF_CONDENSED || out_expr_format == OF_NORMAL)
+      && ries_seen_equation(g_verifier, (symbol *)l_compact, (symbol *)r_compact)) {
+    if (debug_o) {
+      printf("reject3 [%s]=[%s], already reported\n", l_compact, r_compact);
+    } else if (debug_s) {
+      printf("result rejected by unique_eqn() test.\n");
     }
-  } else if (out_expr_format == OF_FORTH) {
-    lf_len = postfix_formatter(le, l_gscratch, MAX_ELEN * MAX_SYM_NAME_LEN);
-    err = 0; l_fmt = l_gscratch;
-  }
-  if (err) {
-    l_fmt[0] = 0;
-  }
-
-  /* Format the RHS expression */
-  rf_len = 0; err = 0; r_fmt = r_fscratch; r_fmt[0] = 0;
-  if (out_expr_format == OF_POSTFIX) {
-    err = postfix(re, (char *) r_escratch);
-    r_fmt = (char *) r_escratch; rf_len = (s16) strlen(r_fmt);
-  } else if ((out_expr_format == OF_CONDENSED)
-          || (out_expr_format == OF_NORMAL)) {
-    infix_preproc(re, r_escratch);
-    err = infix_1(r_escratch, r_fscratch, &ss);
-
-    /* Now we have both sides reformatted to infix. If we are not doing
-       refinement, we should add this to the list. */
-    if(!(g_refinement)) {
-      if (ries_seen_equation(g_verifier, (symbol *)l_fscratch, (symbol *)r_fscratch)) {
-        if (debug_o) {
-          printf("reject3 [%s]=[%s], already reported\n",
-                                (char *) l_fscratch, (char *) r_fscratch);
-        } else if (debug_s) {
-          printf("result rejected by unique_eqn() test.\n");
-        }
-        return 0;
-      }
-    }
-
-    if (out_expr_format == OF_CONDENSED) {
-      r_fmt = r_fscratch; rf_len = (s16) strlen(r_fmt);
-    } else {
-      rf_len = infix_expand(r_fscratch, r_gscratch);
-      r_fmt = r_gscratch;
-    }
-  } else if (out_expr_format == OF_FORTH) {
-    rf_len = postfix_formatter(re, r_gscratch, MAX_ELEN * MAX_SYM_NAME_LEN * 2);
-    err = 0; r_fmt = r_gscratch;
-  }
-  if (err) {
-    r_fmt[0] = 0;
+    return 0;
   }
 
   /* Keep the least expensive representation of a tie without counting it
@@ -7188,7 +6677,7 @@ int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton)
     int infix = out_expr_format == OF_CONDENSED || out_expr_format == OF_NORMAL;
     const symbol *sides[3][2] = {
       {lhs, rhs}, {le, re},
-      {infix ? (symbol *)l_fscratch : NULL, infix ? (symbol *)r_fscratch : NULL}
+      {infix ? (symbol *)l_compact : NULL, infix ? (symbol *)r_compact : NULL}
     };
     size_t growth = ries_remember_match(g_verifier, delta, sides, search_limit - search_reserved);
     if (growth == SIZE_MAX) memory_limit_reached();
@@ -8864,6 +8353,12 @@ void init2(void)
       brief_help();
       print_end(1);
     }
+  }
+
+  for (i = 0; i < SYMBOL_RANGE; i++) {
+    display_symbols.effects[i] = sym_attrs[i].seft;
+    display_symbols.infix[i] = sym_attrs[i].sa_name;
+    display_symbols.forth[i] = sym_attrs[i].name_forth;
   }
 
   /* Setup the g_{a|b|c}_{min|max}w variables */
