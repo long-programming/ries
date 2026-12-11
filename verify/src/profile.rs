@@ -1,10 +1,46 @@
 //! Native profile paths and argument bytes use the same C encoding as argv.
-use std::ffi::{c_char, c_int, CStr};
+use std::ffi::{c_char, c_int, CStr, CString};
 
-pub struct Profile {
-    previous: *mut Profile,
+pub(super) struct Profile {
     _bytes: Vec<u8>,
-    _args: Vec<*mut c_char>,
+    pub args: Vec<*mut c_char>,
+}
+
+impl Profile {
+    pub fn load(filename: &CStr) -> Result<Self, c_int> {
+        let mut bytes = read(filename)?;
+        let args = tokenize(&mut bytes);
+        Ok(Self {
+            _bytes: bytes,
+            args,
+        })
+    }
+}
+
+// Version output includes the original "-p" spelling of the default path.
+pub(super) fn default_path() -> Option<CString> {
+    #[cfg(windows)]
+    let (variable, separator) = (c"USERPROFILE", b'\\');
+    #[cfg(not(windows))]
+    let (variable, separator) = (c"HOME", b'/');
+    unsafe {
+        let directory = libc::getenv(variable.as_ptr());
+        if directory.is_null() {
+            return None;
+        }
+        let mut prefix = b"-p".to_vec();
+        prefix.extend_from_slice(CStr::from_ptr(directory).to_bytes());
+        prefix.push(separator);
+        for name in [b"ries_profile.txt".as_slice(), b".ries_profile"] {
+            let path = CString::new([&prefix[..], name].concat()).ok()?;
+            let file = libc::fopen(path.as_ptr().add(2), c"r".as_ptr());
+            if !file.is_null() {
+                libc::fclose(file);
+                return Some(path);
+            }
+        }
+        None
+    }
 }
 
 // The original reader doubled its buffer until it exceeded 10 MiB.
@@ -73,44 +109,6 @@ fn tokenize(bytes: &mut Vec<u8>) -> Vec<*mut c_char> {
         .into_iter()
         .map(|i| base.wrapping_add(i).cast())
         .collect()
-}
-
-/// # Safety
-/// filename is a C string, head is null or our last returned handle, and both
-/// output slots are writable. The caller may edit the returned argument bytes.
-#[no_mangle]
-pub unsafe extern "C" fn ries_profile_read(
-    filename: *const c_char,
-    head: &mut *mut Profile,
-    argc: *mut usize,
-    argv: *mut *mut *mut c_char,
-) -> c_int {
-    let mut bytes = match read(CStr::from_ptr(filename)) {
-        Ok(bytes) => bytes,
-        Err(e) => return e,
-    };
-    let mut args = tokenize(&mut bytes);
-    argc.write(args.len());
-    if args.is_empty() {
-        argv.write(std::ptr::null_mut());
-    } else {
-        argv.write(args.as_mut_ptr());
-        *head = Box::into_raw(Box::new(Profile {
-            previous: *head,
-            _bytes: bytes,
-            _args: args,
-        }));
-    }
-    0
-}
-
-/// # Safety
-/// head is null or the most recent profile handle and is freed exactly once.
-#[no_mangle]
-pub unsafe extern "C" fn ries_profiles_free(mut head: *mut Profile) {
-    while !head.is_null() {
-        head = Box::from_raw(head).previous;
-    }
 }
 
 #[cfg(test)]

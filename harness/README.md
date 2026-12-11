@@ -201,3 +201,16 @@ The Rust profile reader accepts the original binary format. It tries the supplie
 | Whole solver | 12,982 / 476,527 | 12,961 / 476,063 |
 
 The component count includes the file-reading branch in the C argument parser, the reader declarations, cleanup, the Rust module and its C interface. The baseline is `c48802c`. Tests and build files are outside both counts. On Linux, 207 CLI cases per precision matched the baseline's stdout, stderr and exit status after omitting elapsed time. The cases cover raw-byte paths and tokens, nested profiles, missing files, comment and NUL boundaries, and the file-size limit.
+
+## Command-line options
+
+The Rust parser recognizes long and short options, consumes their operands, and returns one command at a time so changes take effect in argument order. Each included profile has its own argument cursor. A leading `-p` skips the default profile and a later `-p` reloads it. The native consumer retains build-specific long-double conversions and applies each command to the search settings.
+
+Both precision builds were compared with `678f310` on 370 CLI invocations each. Standard output, standard error and exit status matched after removing elapsed time. The cases cover option aliases, attached and separate numbers, legacy numeric-prefix parsing, invalid options, nested includes, and both default-profile filenames. An empty numeric operand now fails deterministically. The documented 16-expression limit is enforced across consecutive find and evaluate options.
+
+| Production scope | Before lines / bytes | After lines / bytes |
+| --- | ---: | ---: |
+| Command-line and profile handling with the native consumer, ABI and binding generator | 1,103 / 37,828 | 1,059 / 36,135 |
+| Whole solver including the option binding generator | 12,961 / 476,063 | 12,917 / 474,392 |
+
+The component includes the C argument functions, their startup calls, profile and parser modules, option IDs and shared declarations. The generated Rust enum duplicates the shared option IDs at build time and is counted once.

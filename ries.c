@@ -3572,7 +3572,7 @@ symbol * g_find_expr[MAX_FIND_EXPR];
 
 void ieee_paranoia(void);
 void init_formats(void);
-void show_version(void);
+void show_version(const char *profile);
 void brief_help(void);
 
 void ries_strncpy(char * to, char * fr, int n);
@@ -3695,16 +3695,14 @@ int unique_eqn(symbol * lhs, symbol * rhs, int addit);
 void set_debug_opts(char * str);
 void set_restrict_rat(void);
 void set_restrict_alg(int restrict_trig);
-char * pa_defaults_path(void);
 void validate_types(void);
 ries_tgs guess_valtype(ries_val v);
 int main(int nargs, char *argv[]);
 
 /* -------------- functions ----------------------------------------------- */
 
-char * pa_def_path;
 
-void show_version(void)
+void show_version(const char *profile)
 {
   printf(
     "ries version of %s, Copyright (C) 2000-2026 Robert P. Munafo\n",
@@ -3749,8 +3747,8 @@ void show_version(void)
   printf("  candidate verification: Rust/MPFR (at least 256 bits)\n");
   printf("  MAX_ELEN == %d\n", MAX_ELEN);
 
-  if (pa_def_path) {
-    printf("  profile: %s\n", pa_def_path);
+  if (profile) {
+    printf("  profile: %s\n", profile);
   }
 
 #ifdef RIES_USE_SA_M64
@@ -10355,61 +10353,35 @@ void set_restrict_alg(int restrict_trig)
   }
 } /* End of set.restrict_alg */
 
-static struct ries_profile *profiles;
+static struct ries_cli *cli;
 
-static void free_profiles(void)
+static void free_cli(void)
 {
-  ries_profiles_free(profiles);
+  ries_cli_free(cli);
 }
 
-/* Look for a default setting file, and if one exists, return a pointer
-   to its pathname with "-p" in front. This allocates a block of memory,
-   and is only called once.  */
-char * pa_defaults_path(void)
+/* Preserve the precision and scanf grammar of the current native build. */
+static ries_val native_option_value(const struct ries_command *command)
 {
-  char * hd;
-  char * pdp;
-  char sep;
-  FILE * f;
-
-#ifdef _WIN32
-  hd = getenv("USERPROFILE");
-  sep = '\\';
-#else
-  hd = getenv("HOME");
-  sep = '/';
-#endif
-  if (hd) {
-    size_t plen;
-    /* Allocate enough space to copy the directory, plus a leading "-p",
-       a directory separator character '/' or '\\', and filename e.g.
-       "ries_profile.txt" plus trailing null */
-    plen = sizeof(char) * (strlen(hd) + 100);
-    pdp = (char *) malloc(plen);
-    if (pdp) {
-      /* Copy the environment variable while adding all the rest */
-      snprintf(pdp, plen, "-p%s%c%s", hd, sep, "ries_profile.txt");
-      /* Try to open it */
-      if (f = fopen(pdp+2,"r"), f) {
-        /* Successful: close the file and return the string pointer */
-        fclose(f); return pdp;
-      }
-      /* That filename did not work; try again with ".ries_profile" */
-      snprintf(pdp, plen, "-p%s%c%s", hd, sep, ".ries_profile");
-      if (f = fopen(pdp+2,"r"), f) {
-        fclose(f); return pdp;
-      }
-      free(pdp);
-    }
+  ries_val value = 0;
+  if (!command->value || sscanf(command->value, RV_SS_FMT, &value) != 1) {
+    printf("%s: %s should be followed by a numeric argument.\n\n", g_argv0, command->spelling);
+    brief_help();
+    print_end(-1);
   }
-  return 0;
-} /* End of pa.defaults_path */
+  return value;
+}
 
 /* Rust resolves spelling, order and operands. Apply each option immediately
    to the live search settings, including native long-double conversions. */
-static void apply_option(enum ries_option option, char *spelling, char *value,
-                         size_t count, char *const *words, int modifier)
+static void apply_option(const struct ries_command *command)
 {
+  enum ries_option option = command->option;
+  char *spelling = command->spelling, *value = command->value;
+  size_t count = command->count;
+  char *const *words = command->words;
+  int modifier = command->modifier;
+
   switch (option) {
     case AnyExponents: g_restrict_exponents = TYPE_NONE; return;
     case AnySubexpressions: g_restrict_subexpr = TYPE_NONE; return;
@@ -10421,38 +10393,26 @@ static void apply_option(enum ries_option option, char *spelling, char *value,
         printf("%s: --canon-reduction requires a set of reduction types, "
             "e.g. 'nr25'\n"
             "\n", g_argv0);
-        brief_help();
-        print_end(-1);
+        goto usage;
       }
       return;
     }
     case CanonSimplify: g_no_cv_simplify = B_FALSE; return;
     case DerivativeMargin: {
-      /* Override default value of k_vanished.dx */
-      ries_dif t;
-      if (value && sscanf(value, "%lf", &t)) {
-        if (t < 0) {
-          printf("%s: --derivative-margin must be positive (I got %g).\n"
-              "\n", g_argv0, t);
-          brief_help();
-          print_end(-1);
-        } else if (t > 1.0e-4) {
-          /* Too large */
-          printf("%s: --derivative-margin value should be at most 1.0e-4.\n"
-              "\n", g_argv0);
-          brief_help();
-          print_end(-1);
-        } else {
-          k_derivative_margin = t;
-          printf("Allowing d/dx to be as small as value times %g.\n",
-              k_derivative_margin);
-        }
-      } else {
-        printf("%s: --derivative-margin should be followed by a numeric "
-            "argument.\n"
+      double t = command->number;
+      if (t < 0) {
+        printf("%s: --derivative-margin must be positive (I got %g).\n"
+            "\n", g_argv0, t);
+        goto usage;
+      } else if (t > 1.0e-4) {
+        /* Too large */
+        printf("%s: --derivative-margin value should be at most 1.0e-4.\n"
             "\n", g_argv0);
-        brief_help();
-        print_end(-1);
+        goto usage;
+      } else {
+        k_derivative_margin = t;
+        printf("Allowing d/dx to be as small as value times %g.\n",
+            k_derivative_margin);
       }
       return;
     }
@@ -10465,8 +10425,7 @@ static void apply_option(enum ries_option option, char *spelling, char *value,
         for (size_t iarg = 0; iarg < count; ++iarg) {
           if (g_num_find_expr >= MAX_FIND_EXPR) {
             printf("%s: %s takes at most %d arguments.\n", g_argv0, spelling, MAX_FIND_EXPR);
-            brief_help();
-            print_end(-1);
+            goto usage;
           }
           g_find_expr[g_num_find_expr] = (symbol *) words[iarg];
           g_num_find_expr++;
@@ -10477,8 +10436,7 @@ static void apply_option(enum ries_option option, char *spelling, char *value,
         printf("%s: %s should be followed by compact "
             "postfix expression(s).\n"
             "\n", g_argv0, spelling);
-        brief_help();
-        print_end(-1);
+        goto usage;
       }
       return;
     }
@@ -10490,199 +10448,113 @@ static void apply_option(enum ries_option option, char *spelling, char *value,
       return;
     }
     case MaxEquateValue: {
-      ries_val t;
-      if (value && sscanf(value, RV_SS_FMT, &t)) {
-        if (t <= g_min_equ_val) {
-          printf("%s: --max-equate-value argument cannot be greater than "
-              "--min-equate-value argument.\n", g_argv0);
-          brief_help();
-          print_end(-1);
-        }
-        g_max_equ_val = t;
-        printf("Equations will have both sides at most ");
-        spfg(k_usable_digits, g_max_equ_val);
-        printf("\n");
-      } else {
-        printf("%s: --max-equate-value should be followed by a numeric "
-            "argument.\n"
-            "\n", g_argv0);
-        brief_help();
-        print_end(-1);
+      ries_val t = native_option_value(command);
+      if (t <= g_min_equ_val) {
+        printf("%s: --max-equate-value argument cannot be greater than "
+            "--min-equate-value argument.\n", g_argv0);
+        goto usage;
       }
+      g_max_equ_val = t;
+      printf("Equations will have both sides at most ");
+      spfg(k_usable_digits, g_max_equ_val);
+      printf("\n");
       return;
     }
     case MaxMatchDistance: {
-      ries_dif t;
-      if (value && sscanf(value, "%lf", &t)) {
-        k_max_match_dist = t;
-        g_match_all_digits = B_FALSE; /* Cannot use both options together */
-        if (k_max_match_dist < 0) {
-          printf(
-              "First match must be closer than %g times your target value.\n",
-              -k_max_match_dist);
-        } else if (k_max_match_dist == 0) {
-          printf("Only give an 'exact' match (if any) then exit.\n");
-        } else {
-          printf("First match must be closer than %g.\n", k_max_match_dist);
-        }
+      double t = command->number;
+      k_max_match_dist = t;
+      g_match_all_digits = B_FALSE; /* Cannot use both options together */
+      if (k_max_match_dist < 0) {
+        printf(
+            "First match must be closer than %g times your target value.\n",
+            -k_max_match_dist);
+      } else if (k_max_match_dist == 0) {
+        printf("Only give an 'exact' match (if any) then exit.\n");
       } else {
-        printf("%s: --max-match-distance should be followed by a numeric "
-            "argument.\n"
-            "\n", g_argv0);
-        brief_help();
-        print_end(-1);
+        printf("First match must be closer than %g.\n", k_max_match_dist);
       }
       return;
     }
-    case MaxMatches: {
-      double t;
-      if (value && sscanf(value, "%lf", &t)) {
-        if (t >= 1) {
-          g_max_matches = (stats_count) t;
-        } else {
-          printf("%s: -n or --max-matches argument should be 1 or more.\n"
-              "examples:  -n7  or  --max-matches 7\n"
-              "\n", g_argv0);
-          brief_help();
-          print_end(-1);
-        }
-      } else {
-        printf("%s: --max-matches should be followed by a numeric "
-            "argument.\n"
-            "examples:  -n7  or  --max-matches 7\n"
-            "\n", g_argv0);
-        brief_help();
-        print_end(-1);
-      }
+    case MaxMatches:
+      g_max_matches = (stats_count)command->number;
       return;
-    }
+    case InsufficientMatches:
+      printf("%s: -n or --max-matches argument should be 1 or more.\n"
+             "examples:  -n7  or  --max-matches 7\n\n", g_argv0);
+      goto usage;
     case MaxMemory: {
-      time_flt t;
-      if (value && sscanf(value, "%lf", &t)) {
-        g_max_memory = fabs(t);
-        printf("Will not use more than %g bytes of memory.\n",
-            g_max_memory);
-      } else {
-        printf("%s: --max-memory should be followed by a numeric argument.\n"
-            "\n", g_argv0);
-        brief_help();
-        print_end(-1);
-      }
+      double t = command->number;
+      g_max_memory = fabs(t);
+      printf("Will not use more than %g bytes of memory.\n",
+          g_max_memory);
       return;
     }
     case MemoryAbortThreshold: {
-      time_flt t;
-      if (value && sscanf(value, "%lf", &t)) {
-        if (t > 1.0) {
-          g_mem_bad_ratio = t;
-          printf("Memory slowness abort ratio: %g.\n",
-              g_mem_bad_ratio);
-        } else {
-          printf("%s: --memory-abort-threshold should be at least 1.0,"
-              " and values less than about 1.5 are unlikely to be of"
-              " much use.\n"
-              "\n", g_argv0);
-          brief_help();
-          print_end(-1);
-        }
+      double t = command->number;
+      if (t > 1.0) {
+        g_mem_bad_ratio = t;
+        printf("Memory slowness abort ratio: %g.\n",
+            g_mem_bad_ratio);
       } else {
-        printf(
-            "%s: --memory-abort-threshold should be followed by a numeric\n"
-            "argument larger than 1.0 (larger than 1.5 is recommended).\n"
+        printf("%s: --memory-abort-threshold should be at least 1.0,"
+            " and values less than about 1.5 are unlikely to be of"
+            " much use.\n"
             "\n", g_argv0);
-        brief_help();
-        print_end(-1);
+        goto usage;
       }
       return;
     }
     case MinEquateValue: {
-      ries_val t;
-      if (value && sscanf(value, RV_SS_FMT, &t)) {
-        if (t >= g_max_equ_val) {
-          printf("%s: --min-equate-value argument cannot be greater than "
-              "--max-equate-value argument.\n", g_argv0);
-          brief_help();
-          print_end(-1);
-        }
-        g_min_equ_val = t;
-        printf("Equations will have both sides at least ");
-        spfg(k_usable_digits, g_min_equ_val);
-        printf("\n");
-      } else {
-        printf("%s: --min-equate-value should be followed by a numeric "
-            "argument.\n"
-            "\n", g_argv0);
-        brief_help();
-        print_end(-1);
+      ries_val t = native_option_value(command);
+      if (t >= g_max_equ_val) {
+        printf("%s: --min-equate-value argument cannot be greater than "
+            "--max-equate-value argument.\n", g_argv0);
+        goto usage;
       }
+      g_min_equ_val = t;
+      printf("Equations will have both sides at least ");
+      spfg(k_usable_digits, g_min_equ_val);
+      printf("\n");
       return;
     }
     case MinMatchDistance: {
-      /* %%% I might want to have "-ee" be a synonym for
-             "--max-match-distance 0" */
-      ries_dif t;
-      if (value && sscanf(value, "%lf", &t)) {
-        g_min_matchsize = t;
-        if (g_min_matchsize == 0.0) {
-          printf("Will exit if an 'exact' match is found.\n");
-          g_exact_exit = B_TRUE;
-        } else if (g_min_matchsize < -0.1) {
-          printf("%s: --min-match-distance argument can be negative but not "
-              "less than -0.1\n"
-              "\n", g_argv0);
-          brief_help();
-          print_end(-1);
-        } else if (g_min_matchsize < 0.0) {
-          printf("Using a minimum match distance of %g times your "
-              "target value.\n", g_min_matchsize);
-        } else {
-          printf("Using minimum match distance: %g\n", g_min_matchsize);
-        }
-      } else {
-        printf("%s: --min-match-distance should be followed by a numeric "
-            "argument.\n"
+      double t = command->number;
+      g_min_matchsize = t;
+      if (g_min_matchsize == 0.0) {
+        printf("Will exit if an 'exact' match is found.\n");
+        g_exact_exit = B_TRUE;
+      } else if (g_min_matchsize < -0.1) {
+        printf("%s: --min-match-distance argument can be negative but not "
+            "less than -0.1\n"
             "\n", g_argv0);
-        brief_help();
-        print_end(-1);
+        goto usage;
+      } else if (g_min_matchsize < 0.0) {
+        printf("Using a minimum match distance of %g times your "
+            "target value.\n", g_min_matchsize);
+      } else {
+        printf("Using minimum match distance: %g\n", g_min_matchsize);
       }
       return;
     }
     case MaxTrigCycles: {
-      ries_val t;
-      if (value && sscanf(value, RV_SS_FMT, &t)) {
-        if ((t > 0.0) && (t <= 100.0)) {
-          k_sincos_max_arg = (ries_val) t;
-          printf("Arguments of trig functions will be restricted to ");
-          spfg(k_usable_digits, k_sincos_max_arg * 0.5);
-          printf(" cycles on either side of zero.\n");
-        } else {
-          printf("%s: --max-trig-cycles must be between 0.0 and 100.0\n\n",
-                                                                    g_argv0);
-          brief_help();
-          print_end(-1);
-        }
+      ries_val t = native_option_value(command);
+      if ((t > 0.0) && (t <= 100.0)) {
+        k_sincos_max_arg = (ries_val) t;
+        printf("Arguments of trig functions will be restricted to ");
+        spfg(k_usable_digits, k_sincos_max_arg * 0.5);
+        printf(" cycles on either side of zero.\n");
       } else {
-        printf("%s: --max-trig-cycles should be followed by a numeric "
-          "argument.\n"
-          "\n", g_argv0);
-        brief_help();
-        print_end(-1);
+        printf("%s: --max-trig-cycles must be between 0.0 and 100.0\n\n",
+                                                                  g_argv0);
+        goto usage;
       }
       return;
     }
     case MinMemory: {
-      time_flt t;
-      if (value && sscanf(value, "%lf", &t)) {
-        g_min_memory = fabs(t);
-        printf("Memory-hogging safeguard disabled for the first %g bytes.\n",
-            g_min_memory);
-      } else {
-        printf("%s: --min-memory should be followed by a numeric "
-            "argument.\n"
-            "\n", g_argv0);
-        brief_help();
-        print_end(-1);
-      }
+      double t = command->number;
+      g_min_memory = fabs(t);
+      printf("Memory-hogging safeguard disabled for the first %g bytes.\n",
+          g_min_memory);
       return;
     }
     case NoCanonSimplify: g_no_cv_simplify = B_TRUE; return;
@@ -10699,8 +10571,7 @@ static void apply_option(enum ries_option option, char *spelling, char *value,
         printf(
             "%s: --numeric-anagram should be followed by a string of digits.\n"
             "\n", g_argv0);
-        brief_help();
-        print_end(-1);
+        goto usage;
       }
       return;
     }
@@ -10723,26 +10594,16 @@ static void apply_option(enum ries_option option, char *spelling, char *value,
       return;
     }
     case SignificanceLossMargin: {
-      ries_dif t;
-      if (value && sscanf(value, "%lf", &t)) {
-        if ((t >= 0.0) && (t < 100.0)) {
-          t = pow(10.0, -t);
-          k_sig_loss = t;
-          printf("Using significance loss margin: %g\n", k_sig_loss);
-        } else {
-          printf("%s: --significance-loss-margin must be between 0.0 "
-              "and 100.0\n"
-              "\n", g_argv0);
-          brief_help();
-          print_end(-1);
-        }
+      double t = command->number;
+      if ((t >= 0.0) && (t < 100.0)) {
+        t = pow(10.0, -t);
+        k_sig_loss = t;
+        printf("Using significance loss margin: %g\n", k_sig_loss);
       } else {
-        printf(
-            "%s: --significance-loss-margin should be followed by a numeric "
-            "argument.\n"
+        printf("%s: --significance-loss-margin must be between 0.0 "
+            "and 100.0\n"
             "\n", g_argv0);
-        brief_help();
-        print_end(-1);
+        goto usage;
       }
       return;
     }
@@ -10834,34 +10695,25 @@ static void apply_option(enum ries_option option, char *spelling, char *value,
       return;
     }
     case TrigArgumentScale: {
-      ries_val t;
-      if (value && sscanf(value, RV_SS_FMT, &t)) {
-        if ((t >= 0.0) && (t < 100.0)) {
-          k_sincos_arg_scale = (ries_val) t;
-          g_trig_scale_text = value;
-          g_trig_scale_default = (k_sincos_arg_scale == k_pi);
-          printf("Argument of trig functions will be scaled by ");
-          spfg(k_usable_digits, k_sincos_arg_scale); /* printf(fmt_g_usable, k_sincos_arg_scale); */
-          printf("\n");
-        } else {
-          printf("%s: --trig-argument-scale must be between 0.0 "
-            "and 100.0\n"
-            "\n", g_argv0);
-          brief_help();
-          print_end(-1);
-        }
+      ries_val t = native_option_value(command);
+      if ((t >= 0.0) && (t < 100.0)) {
+        k_sincos_arg_scale = (ries_val) t;
+        g_trig_scale_text = value;
+        g_trig_scale_default = (k_sincos_arg_scale == k_pi);
+        printf("Argument of trig functions will be scaled by ");
+        spfg(k_usable_digits, k_sincos_arg_scale); /* printf(fmt_g_usable, k_sincos_arg_scale); */
+        printf("\n");
       } else {
-        printf("%s: --trig-argument-scale should be followed by a numeric "
-          "argument.\n"
+        printf("%s: --trig-argument-scale must be between 0.0 "
+          "and 100.0\n"
           "\n", g_argv0);
-        brief_help();
-        print_end(-1);
+        goto usage;
       }
       return;
     }
     case TrySolveForX: g_solve_for_x = B_TRUE; return;
     case Version: {
-      show_version();
+      show_version(value);
       exit(0);
       return;
     }
@@ -10915,8 +10767,7 @@ static void apply_option(enum ries_option option, char *spelling, char *value,
     case Format: {
       if (modifier < 0) {
         printf("%s: -F requires an output format from 0 to 3.\n\n", g_argv0);
-        brief_help();
-        print_end(-1);
+        goto usage;
       }
       out_expr_format = modifier;
       return;
@@ -10931,15 +10782,10 @@ static void apply_option(enum ries_option option, char *spelling, char *value,
       }
       return;
     }
-    case Level: {
-      if (!value || sscanf(value, "%lf", &g_levadj) != 1) {
-        printf("%s: -l parameter requires a number, e.g. '-l3'\n\n", g_argv0);
-        brief_help();
-        print_end(-1);
-      }
+    case Level:
+      g_levadj = command->number;
       tlevel = DEFAULT_LEV_BASE + g_levadj;
       return;
-    }
     case LiouvillianSubexpressions: {
       /* We have "-el", a bare "-l", or "--liou..." without the "--"; in
          either case this means we want to restrict to Liouvillian roots */
@@ -11018,11 +10864,24 @@ static void apply_option(enum ries_option option, char *spelling, char *value,
         g_target_text = spelling;
       } else {
         printf("%s: Invalid decimal target or unknown option '%s'\n\n", g_argv0, spelling);
-        brief_help();
-        print_end(-1);
+        goto usage;
       }
       return;
     }
+    case InvalidNumber:
+      printf("%s: %s should be followed by a numeric argument.\n\n", g_argv0, spelling);
+      break;
+    case InvalidMaxMatches:
+      printf("%s: --max-matches should be followed by a numeric argument.\n"
+             "examples:  -n7  or  --max-matches 7\n\n", g_argv0);
+      break;
+    case InvalidMemoryThreshold:
+      printf("%s: --memory-abort-threshold should be followed by a numeric\n"
+             "argument larger than 1.0 (larger than 1.5 is recommended).\n\n", g_argv0);
+      break;
+    case InvalidLevel:
+      printf("%s: -l parameter requires a number, e.g. '-l3'\n\n", g_argv0);
+      break;
     case MissingDefault:
       printf("%s: got -p option, but could not find .ries_profile or ries_profile.txt\nin home directory.\n", g_argv0);
       break;
@@ -11042,6 +10901,7 @@ static void apply_option(enum ries_option option, char *spelling, char *value,
       printf("%s: -p parameters nested too deep (max %d levels).\n\n", g_argv0, modifier);
       break;
   }
+usage:
   brief_help();
   print_end(-1);
 }
@@ -11161,9 +11021,10 @@ int main(int nargs, char *argv[])
   g_got_target = 0;
 
   if (nargs > 1) {
-    atexit(free_profiles);
-    pa_def_path = pa_defaults_path();
-    ries_parse_args((size_t)nargs - 1, argv + 1, pa_def_path, &profiles, apply_option);
+    struct ries_command command;
+    cli = ries_cli_new((size_t)nargs - 1, argv + 1);
+    atexit(free_cli);
+    while (ries_cli_next(cli, &command)) { apply_option(&command); }
   } else {
     printf("%s: Please specify a target number.\n"
       "\n", g_argv0);

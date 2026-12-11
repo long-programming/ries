@@ -35,3 +35,47 @@ fn expression_limit_applies_across_repeated_options() {
         }
     }
 }
+
+#[test]
+fn initial_and_later_profile_markers_preserve_option_order() {
+    let profile_dir = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/default-profile"
+    );
+    for (prefix, expected) in [
+        (&[][..], "x2* = p"),
+        (&["-p"][..], "2 x = pi"),
+        (&["-p", "-F3", "-p"][..], "x2* = p"),
+    ] {
+        let out = std::process::Command::new(binary())
+            .env(
+                if cfg!(windows) { "USERPROFILE" } else { "HOME" },
+                profile_dir,
+            )
+            .args(prefix)
+            .args(["1.57", "-Sx2p*", "-l-2"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.lines()
+                .any(|line| line.trim_start().starts_with(expected)),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn empty_numeric_operands_are_rejected_before_search() {
+    for (option, value) in [("--max-memory", ""), ("--max-equate-value", " \t")] {
+        let out = command(&binary())
+            .args([option, value, "--version"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8(out.stdout)
+            .unwrap()
+            .contains(&format!("{option} should be followed")));
+    }
+}
