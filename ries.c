@@ -3191,7 +3191,6 @@ typedef struct sym_attr_block {
                         are in expression; part of -O option. */
   const char * defn; /* symbol definition for legend */
   const char * desc; /* Used for -S (show symbolset) option */
-  s16    def_given;
   s16    def_needed;
   const char * sa_name; /* The "normal" (infix ASCII) symbol name */
   const char * name_forth;/* The symbol's postfix (FORTH) name */
@@ -3254,13 +3253,6 @@ symbol * g_matches = 0;
 size_t g_mtch_alloc = 0;
 ries_val * g_nr_deltas = 0;
 
-/* PHSYM_xxx are 'phanton symbols' used to handle special cases
-   in output formatting.
-PHSYM_ATAN1 is for the legend description of the "1-argument arctangent",
-which does not exist as a separate function, but is simply an alternate
-form of printing in infix, when the second argument (denominator) is 1. */
-#define PHSYM_ATAN1 0
-
 sym_attr_block sym_attrs[SYMBOL_RANGE];
 s16    weight_base;              /* weight per symbol for expression
                                     complexity score */
@@ -3275,8 +3267,6 @@ b001 g_one_sided;
 b001 g_solve_for_x;
 #define LINELEFT_INIT (79-2)
 
-int used_trig;                   /* Set if any trig symbol has been used in
-                                    a result */
 int used_atan1;
 int used_atan2;
 
@@ -3638,8 +3628,6 @@ s16 newton(symbol * lhs, symbol * rhs, ries_val *root, ries_dif *diff_dx,
 s16 cv_simplify(symbol * lhs, symbol * rhs, ries_val *root, ries_dif *diff_dx,
   ries_tgs *tags, int do_newton);
 void defsym_used(symbol * expr);
-void describe_symbols(void);
-char * pf_intfloat_wid(stats_count x, int width);
 void print_end(int exit_code);
 void check_exit(int is_exact);
 int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton);
@@ -6611,224 +6599,34 @@ s16 cv_simplify(symbol * lhs, symbol * rhs, ries_val *root, ries_dif *diff_dx,
   return rv;
 } /* End of cv.simplify */
 
-void defsym_used(symbol * expr)
+void defsym_used(symbol *expr)
 {
-  symbol * sym;
-
-  sym = expr;
-  while(*sym) {
-    if (sym_attrs[*sym].defn) {
-      sym_attrs[*sym].def_needed = 1;
-    }
-    if (symstrsym(((symbol *) "CST"), *sym)) {
-      used_trig = 1;
-    }
-    sym++;
-  }
-}
-
-/* AKA define_symbols, show_legend */
-void describe_symbols(void)
-{
-  s16 sym;
-  s16 lineleft, sl, clen;
-  s16 going;
-  const char * candidate;
-  symbol csym = 0;
-  int need_lf = 1;
-
-  if (sym_attrs['A'].def_needed) {
-    if (used_atan1) {
-      sym_attrs[PHSYM_ATAN1].def_needed = 1;
-    }
-    if (!(used_atan2)) {
-      sym_attrs['A'].def_needed = 0;
-    }
-  }
-  sym_attrs[PHSYM_ATAN1].defn =
-    "atan2(s) = Angle of ray from origin through point (1,s)";
-
-  going = 1; lineleft = LINELEFT_INIT;
-  while (going) {
-    going = 0;
-    for(sym=0; sym<SYMBOL_RANGE; sym++) {
-      if (sym_attrs[sym].def_needed) {
-        if (sym_attrs[sym].def_given == 0) {
-          going = 1;
-          if (need_lf) {
-            printf("\n");
-            need_lf = 0;
-          }
-        }
-      }
-    }
-
-    if (going) {
-      /* there's still one to print */
-      candidate = 0; clen = 0;
-      for(sym=0; sym<SYMBOL_RANGE; sym++) {
-        if (sym_attrs[sym].def_needed) {
-          if (sym_attrs[sym].def_given == 0) {
-            sl = (s16) strlen(sym_attrs[sym].defn);
-            if ( (sl > clen) && (sl < lineleft) ) {
-              csym = (symbol) sym;
-              candidate = sym_attrs[csym].defn;
-              clen = (s16) strlen(candidate);
-            }
-          }
-        }
-      }
-
-      /* did we actually find one that fits? */
-      if (candidate) {
-        printf("  %s", sym_attrs[csym].defn);
-        sym_attrs[csym].def_given = 1;
-        lineleft = (s16) (lineleft - clen - 2);
-      } else {
-        printf("\n");
-        lineleft = LINELEFT_INIT;
-      }
-    }
-  }
-
-  if (lineleft < LINELEFT_INIT) {
-    printf("\n");
-  }
-
-  if (used_trig) {
-    if (g_trig_scale_default) {
-      /* In this case the functions are called "sinpi", etc. and are defined
-         by the sym_defn[] strings */
-    } else {
-      /* Tell what units were used, special-case radians */
-      printf("  For the trig functions, ");
-      if (k_sincos_arg_scale == 1.0) {
-        printf("2 pi");
-      } else {
-        printf("%g", dbl(2.0 * k_pi / k_sincos_arg_scale));
-      }
-      printf(" units are a full circle.\n");
-    }
-  }
-}
-
-
-/* This routine is meant to be used for *integer* values given as a double,
-but formatted as if with the "%ld" format specifier. If the integer won't fit
-in the given width, it then prints it using using a %e format instead. The
-result is a char * pointing to a private buffer, which you need to use
-before calling pf_intfloat_wid again.
-  This example demonstrates its handling of width limits, rounding, etc.
-
-  #define TESTWIDMAX 14
-  double x; int w;
-  for(x=143.0; x<1.0e14; x*=-7.0) {
-    for(w=7; w<TESTWIDMAX; w++) {
-      printf("%*s ", w, pf_intfloat_wid(x, w));
-    }
-    printf("\n");
-  }
-
-As you can see, a width of 7 characters only gives two significant digits
-when the value is bigger than 9999999, or one significant digit for values
-less than -999999. The routine is not designed for smaller widths. On the
-high end, most C libraries will let you print as many digits as you want,
-but widths bigger than about 20 don't give you much because "double" usually
-only provides about 16 decimal digits of precision. */
-char pfw_buf[40];
-char * pf_intfloat_wid(stats_count x, int width)
-{
-  int i, w;
-  char fmt1[FMT_STR_SIZE];
-  char fmt2[FMT_STR_SIZE];
-
-  w = (x < 0) ? (width-1) : width;
-  snprintf(fmt1, FMT_STR_SIZE, "%%.%dg", w);
-  snprintf(fmt2, FMT_STR_SIZE, "%%.%de", w-6);
-
-  snprintf(pfw_buf, 40, fmt1, x);
-  if (strchr(pfw_buf, 'e') || strchr(pfw_buf, 'E')) {
-    snprintf(pfw_buf, 40, fmt2, x);
-  } else if (strchr(pfw_buf, '.')) {
-    for (i=0; pfw_buf[i]; i++) { }
-    i--;
-    while ((i > 0) && (pfw_buf[i] == '0')) {
-      pfw_buf[i] = 0;
-      i--;
-    }
-    if ((i > 0) && (pfw_buf[i] == '.')) {
-      pfw_buf[i] = 0;
-    }
-  }
-  return pfw_buf;
+  while (*expr) sym_attrs[*expr++].def_needed = 1;
 }
 
 int g_allow_slow_message;
 
-/* print.end generates the summary statistics that get printed at the
-   end. Note that if the g_enable_output flag is not set, most of this
-   does not get printed (such as when --find.expression is being used). */
 void print_end(int exit_code)
 {
-  stats_count combos;
-  long total_insert;
-  time_flt tsec = gettime();
-
-  if (got_exact && (g_restrict_subexpr < TYPE_INT)) {
-    printf(
-      "\n"
-      "  NOTE: 'exact' match may result from floating-point roundoff error.\n"
-    );
+  struct ries_search_stats stats = {
+    {lmax, rmax}, {lhs_prune, rhs_prune}, {lhs_gen, rhs_gen, gen_total}, gettime(),
+    {lhs_insert, rhs_insert}, mem_used_KiB, search_reserved, g_verifications, pair_comparisons
+  };
+  struct ries_legend legend = { .atan1 = used_atan1, .atan2 = used_atan2,
+                                .radians = k_sincos_arg_scale == 1 };
+  int show_legend = g_enable_output && out_expr_format <= OF_NORMAL;
+  if (show_legend) {
+    for (unsigned i = 0; i < SYMBOL_RANGE; i++)
+      if (sym_attrs[i].def_needed) legend.definitions[i] = sym_attrs[i].defn;
+    if (!g_trig_scale_default && (sym_attrs['S'].def_needed ||
+        sym_attrs['C'].def_needed || sym_attrs['T'].def_needed))
+      legend.trig_units = (double) (2 * k_pi / k_sincos_arg_scale);
   }
-
-  if (debug_s) {
-    printf(
-      "\n"
-      "  NOTE: Some values will have lost significance in the last one or\n"
-      "  two digits due to round-off during intermediate calculations.\n"
-    );
-  }
-
-  if (g_enable_output && (out_expr_format <= OF_NORMAL)) {
-    describe_symbols();
-  }
-
-  total_insert = lhs_insert + rhs_insert;
-  if (total_insert && g_enable_output) {
-    printf("\n");
-    printf("                         --LHS--      --RHS--      -Total-\n");
-    printf("     max complexity: %11d  %11d  %11d\n", lmax, rmax, lmax+rmax);
-    printf("          dead-ends: %11s", pf_intfloat_wid(lhs_prune, 11));
-                       printf("  %11s", pf_intfloat_wid(rhs_prune, 11));
-                 printf("  %11s", pf_intfloat_wid(lhs_prune + rhs_prune, 11));
-                       printf("  Time: %.3f\n", tsec);
-    printf("        expressions: %11s", pf_intfloat_wid(lhs_gen, 11));
-                       printf("  %11s", pf_intfloat_wid(rhs_gen, 11));
-                      printf("  %11s\n", pf_intfloat_wid(gen_total, 11));
-    printf("           distinct: %11ld  %11ld  %11ld",
-                                        lhs_insert, rhs_insert, total_insert);
-    if (mem_used_KiB > 1024L) {
-      printf("  Memory: %ldKiB\n", mem_used_KiB);
-    } else {
-      printf("  Memory: %zu B\n", search_reserved);
-    }
-
-    printf("     verification calls: %lu\n", g_verifications);
-
-    /* tell them how much work we did. */
-    printf("\n");
-    combos = ((stats_count) lhs_insert) * ((stats_count) rhs_insert);
-    printf("        Pair comparisons: %llu\n", pair_comparisons);
-    printf("        Possible retained pairs:   %20s",
-                                                 pf_intfloat_wid(combos, 20));
-    if (combos > 9999) {
-      printf(" (%.4g)", (stats_count) combos);
-    }
-    printf("\n");
-  }
-
+  ries_print_summary(got_exact && g_restrict_subexpr < TYPE_INT, debug_s,
+      show_legend ? &legend : NULL,
+      g_enable_output && (lhs_insert || rhs_insert) ? &stats : NULL, write_output);
   exit(exit_code);
-} /* End of print.end */
+}
 
 /* Cross-reference to the initialization functions:
 /
@@ -9075,12 +8873,11 @@ void init2(void)
     sym_attrs[i].seft = 0;
     sym_attrs[i].defn = 0;
     sym_attrs[i].desc = 0;
-    sym_attrs[i].def_given = 0;
     sym_attrs[i].def_needed = 0;
     sym_attrs[i].amkey = 0;
     sym_attrs[i].sa_known = 0;
   }
-  used_trig = used_atan1 = used_atan2 = 0;
+  used_atan1 = used_atan2 = 0;
   n_asym = n_bsym = n_csym = 0;
   g_used_identity = B_FALSE;
   weight_base = 10;
@@ -11070,8 +10867,7 @@ int main(int nargs, char *argv[])
       time_flt tsec = gettime();
       if (debug_y
       || ((tsec > 2.0) && g_allow_slow_message)) {
-        printf("  Still searching: %11s expr and %.3f sec so far...     \r",
-          pf_intfloat_wid(gen_total, 11), tsec);
+        ries_print_progress(gen_total, tsec, write_output);
         fflush(stdout);
       }
     }

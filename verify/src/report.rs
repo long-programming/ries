@@ -102,3 +102,212 @@ pub unsafe extern "C" fn ries_print_match(row: &MatchRow, emit: Output) {
     writeln!(line, " {{{}}}", row.complexity).unwrap();
     emit(line.as_ptr(), line.len());
 }
+
+#[repr(C)]
+pub struct Legend {
+    definitions: [*const c_char; 256],
+    atan1: c_int,
+    atan2: c_int,
+    radians: c_int,
+    trig_units: f64,
+}
+
+impl Legend {
+    unsafe fn print(&self, out: &mut Vec<u8>) {
+        let mut definitions = self.definitions;
+        let atan = &mut definitions[b'A' as usize];
+        if !atan.is_null() {
+            if self.atan2 == 0 {
+                *atan = std::ptr::null();
+            }
+            if self.atan1 != 0 {
+                definitions[0] =
+                    c"atan2(s) = Angle of ray from origin through point (1,s)".as_ptr();
+            }
+        }
+        let mut pending: Vec<_> = definitions
+            .into_iter()
+            .filter(|p| !p.is_null())
+            .map(|p| CStr::from_ptr(p).to_bytes())
+            .filter(|s| !s.is_empty())
+            .collect();
+        // The longest definition that fits wins. Equal lengths retain symbol order.
+        pending.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        if !pending.is_empty() {
+            out.push(b'\n');
+        }
+        let mut room: usize = 77;
+        while !pending.is_empty() {
+            if let Some(i) = pending.iter().position(|s| s.len() < room || room == 77) {
+                let s = pending.remove(i);
+                out.extend(b"  ");
+                out.extend(s);
+                room = room.saturating_sub(2 + s.len());
+            } else {
+                out.push(b'\n');
+                room = 77;
+            }
+        }
+        if room != 77 {
+            out.push(b'\n');
+        }
+        if self.trig_units != 0.0 {
+            let units = if self.radians != 0 {
+                "2 pi".into()
+            } else {
+                number(self.trig_units, c"%.*g", 6)
+            };
+            writeln!(
+                out,
+                "  For the trig functions, {units} units are a full circle."
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[repr(C)]
+pub struct SearchStats {
+    complexity: [c_int; 2],
+    pruned: [f64; 2],
+    generated: [f64; 3],
+    seconds: f64,
+    retained: [i64; 2],
+    memory_kib: i64,
+    memory_bytes: u64,
+    verifications: u64,
+    comparisons: u64,
+}
+
+fn count(x: f64, width: c_int) -> String {
+    let digits = width - i32::from(x < 0.0);
+    let s = number(x, c"%.*g", digits);
+    if s.contains(['e', 'E']) {
+        number(x, c"%.*e", digits - 6)
+    } else if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        s
+    }
+}
+
+impl SearchStats {
+    fn print(&self, out: &mut Vec<u8>) {
+        let [l, r] = self.complexity;
+        let [lp, rp] = self.pruned;
+        let [lg, rg, generated] = self.generated;
+        let [li, ri] = self.retained;
+        out.extend(b"\n                         --LHS--      --RHS--      -Total-\n");
+        writeln!(out, "     max complexity: {l:11}  {r:11}  {:11}", l + r).unwrap();
+        writeln!(
+            out,
+            "          dead-ends: {:>11}  {:>11}  {:>11}  Time: {}",
+            count(lp, 11),
+            count(rp, 11),
+            count(lp + rp, 11),
+            number(self.seconds, c"%.*f", 3)
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "        expressions: {:>11}  {:>11}  {:>11}",
+            count(lg, 11),
+            count(rg, 11),
+            count(generated, 11)
+        )
+        .unwrap();
+        write!(
+            out,
+            "           distinct: {li:11}  {ri:11}  {:11}  Memory: ",
+            li + ri
+        )
+        .unwrap();
+        if self.memory_kib > 1024 {
+            writeln!(out, "{}KiB", self.memory_kib).unwrap();
+        } else {
+            writeln!(out, "{} B", self.memory_bytes).unwrap();
+        }
+        writeln!(out, "     verification calls: {}\n", self.verifications).unwrap();
+        writeln!(out, "        Pair comparisons: {}", self.comparisons).unwrap();
+        let pairs = li as f64 * ri as f64;
+        write!(
+            out,
+            "        Possible retained pairs:   {:>20}",
+            count(pairs, 20)
+        )
+        .unwrap();
+        if pairs > 9999.0 {
+            write!(out, " ({})", number(pairs, c"%.*g", 4)).unwrap();
+        }
+        out.push(b'\n');
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ries_print_summary(
+    exact: c_int,
+    roundoff: c_int,
+    legend: Option<&Legend>,
+    stats: Option<&SearchStats>,
+    emit: Output,
+) {
+    let mut out = Vec::new();
+    if exact != 0 {
+        out.extend(b"\n  NOTE: 'exact' match may result from floating-point roundoff error.\n");
+    }
+    if roundoff != 0 {
+        out.extend(b"\n  NOTE: Some values will have lost significance in the last one or\n  two digits due to round-off during intermediate calculations.\n");
+    }
+    if let Some(legend) = legend {
+        legend.print(&mut out);
+    }
+    if let Some(stats) = stats {
+        stats.print(&mut out);
+    }
+    emit(out.as_ptr(), out.len());
+}
+
+#[no_mangle]
+pub extern "C" fn ries_print_progress(generated: f64, seconds: f64, emit: Output) {
+    let msg = format!(
+        "  Still searching: {:>11} expr and {} sec so far...     \r",
+        count(generated, 11),
+        number(seconds, c"%.*f", 3)
+    );
+    emit(msg.as_ptr(), msg.len());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_switch_to_scientific_notation_when_the_field_is_full() {
+        for (n, width, printed) in [
+            (10_000_000_001.0, 11, "10000000001"),
+            (100_000_000_000.0, 11, "1.00000e+11"),
+            (1.28e22, 20, "1.28000000000000e+22"),
+        ] {
+            assert_eq!(count(n, width), printed);
+        }
+    }
+
+    #[test]
+    fn legend_packs_definitions_in_symbol_order_on_ties() {
+        let mut legend = Legend {
+            definitions: [std::ptr::null(); 256],
+            atan1: 1,
+            atan2: 0,
+            radians: 1,
+            trig_units: std::f64::consts::TAU,
+        };
+        for (op, def) in [(b'A', c"atan2(s,c)"), (b'C', c"cos"), (b'S', c"sin")] {
+            legend.definitions[op as usize] = def.as_ptr();
+        }
+        let mut out = Vec::new();
+        unsafe {
+            legend.print(&mut out);
+        }
+        assert_eq!(out, b"\n  atan2(s) = Angle of ray from origin through point (1,s)  cos  sin\n  For the trig functions, 2 pi units are a full circle.\n");
+    }
+}
