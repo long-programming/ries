@@ -2,6 +2,7 @@
 mod decimal;
 mod eval;
 mod index;
+mod profile;
 mod select;
 mod structure;
 use decimal::Decimal;
