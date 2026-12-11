@@ -37,4 +37,13 @@ int ries_verify_candidate(struct ries_verifier *verifier,
                           const unsigned char *lhs, const unsigned char *rhs,
                           const struct ries_match_limits *limits, double *offset);
 
+void ries_format_digits(char *out, size_t length, unsigned char sign, int exponent,
+                        const char *digits, size_t precision);
+double ries_powi64(double base, int exponent);
+double ries_square64(double base, double dx, double *derivative);
+/* On x86-64 glibc Linux only. Exchange the ten x87 value bytes by address so
+   padding and the ABI for long-double arguments never cross this boundary. */
+void ries_powi80(const void *base, int exponent, void *result);
+void ries_square80(const void *base, double dx, void *result, double *derivative);
+
 #endif

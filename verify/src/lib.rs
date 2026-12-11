@@ -1,8 +1,10 @@
 //! High-precision verification at the C search engine's promotion boundary.
 mod decimal;
 mod eval;
+mod format;
 mod forms;
 mod index;
+mod native;
 mod profile;
 mod rules;
 mod select;
