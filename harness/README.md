@@ -121,7 +121,7 @@ The comparison starts at `77357d2` and counts the complete `parse_target` or `re
 
 ## Gaussian verifier profile
 
-The level-1 Gaussian search made 1,789 verification calls. Replaying its exact postfix operands, native seeds and match limits under Callgrind attributed 67.3% of the verifier's retired instructions to MPFR's `atan2` and its callees. Only 668 of the 1,868 angle evaluations had distinct operand pairs. The Rust verifier now caches angles using MPFR precision and both full operands, including their zero signs. It also reuses a secant residual when the next step rounds to exactly the same input. The 256-bit verifier keeps up to 1,024 angles per search and reduces the entry limit at higher precisions.
+The level-1 Gaussian search made 1,789 verification calls. Replaying its exact postfix operands, native seeds and match limits under Callgrind attributed 67.3% of the verifier's executed instructions to MPFR's `atan2` and its callees. Only 668 of the 1,868 angle evaluations had distinct operand pairs. The Rust verifier now caches angles using MPFR precision and both full operands, including their zero signs. It also reuses a secant residual when the next step rounds to exactly the same input. The 256-bit verifier keeps up to 1,024 angles per search and reduces the entry limit at higher precisions.
 
 On a Ryzen 9 5950X pinned to logical CPU 8, the Gaussian search had the following medians over 32 pairs. Build order alternated. Each sample timed a fresh uninstrumented process, then measured thread CPU time inside the verification boundary in a separate process. Both builds used GCC 15.2.0 with `-O2 -DRIES_WANT_LDBL` and Rust 1.100.1 in release mode. [All Gaussian samples](baselines/2026-12-10-gaussian-profile.csv)
 
