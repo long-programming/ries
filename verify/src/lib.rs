@@ -4,6 +4,7 @@ mod eval;
 mod index;
 use decimal::Decimal;
 pub use eval::eval;
+use eval::{eval_with_angles, Angles};
 use rug::Float;
 use std::{
     ffi::{c_char, CStr},
@@ -12,6 +13,7 @@ use std::{
 
 pub struct Verifier {
     target: Float,
+    angles: Angles,
     trig_scale: Option<Float>,
     match_radius: Option<Float>,
     best: Option<(Float, i32)>,
@@ -55,57 +57,65 @@ impl Verifier {
         };
         Some(Self {
             target,
+            angles: Angles::default(),
             trig_scale,
             match_radius,
             best: None,
         })
     }
 
-    fn offset(&self, lhs: &str, rhs: &str, seed: f64) -> Option<Float> {
-        let eval = |expr, x: &Float| eval(expr, x, self.trig_scale.as_ref()).ok();
+    fn offset(&mut self, lhs: &str, rhs: &str, seed: f64) -> Option<Float> {
+        let mut eval = |expr, x: &Float| {
+            eval_with_angles(expr, x, self.trig_scale.as_ref(), Some(&mut self.angles)).ok()
+        };
         let target = &self.target;
-        let mut x = target.clone() + seed;
         let constant_rhs = if rhs.contains('x') {
             None
         } else {
-            Some(eval(rhs, &x)?)
+            Some(eval(rhs, target)?)
         };
         if lhs == "x" {
             if let Some(value) = constant_rhs {
                 return Some(value - target);
             }
         }
-        let rhs_at = |x: &Float| constant_rhs.clone().or_else(|| eval(rhs, x));
+        let mut residual = |x: &Float| {
+            let right = match &constant_rhs {
+                Some(value) => value.clone(),
+                None => eval(rhs, x)?,
+            };
+            Some((eval(lhs, x)? - &right, right))
+        };
 
-        // Use a secant iteration from the native candidate's local branch.
-        // Two distinct samples also reject locally constant identities.
-        let residual = |x: &Float| Some(eval(lhs, x)? - rhs_at(x)?);
+        // Use two distinct samples to reject locally constant identities.
+        let mut x = target.clone() + seed;
         let bits = target.prec();
         let scale = if x.is_zero() {
             Float::with_val(bits, 1)
         } else {
             x.clone().abs()
         };
-        let mut previous = x.clone() + (scale.clone() >> (bits / 3));
-        let mut old_residual = residual(&previous)?;
-        let mut value = residual(&x)?;
+        let tolerance = scale.clone() >> (bits - 32);
+        let mut previous = x.clone() + (scale >> (bits / 3));
+        let (mut old_residual, _) = residual(&previous)?;
+        let (mut value, mut right) = residual(&x)?;
         for _ in 0..24 {
-            let difference = old_residual.clone() - &value;
+            let difference = old_residual - &value;
             if difference.is_zero() {
                 return None;
             }
-            let step = (previous.clone() - &x) * &value / difference;
+            let step = (previous - &x) * &value / difference;
             previous = x.clone();
             x -= &step;
-            old_residual = value;
-            value = residual(&x)?;
-            if step.clone().abs() <= (scale.clone() >> (bits - 32)) {
-                let magnitude = rhs_at(&x)?.abs().max(&Float::with_val(bits, 1));
-                if value.clone().abs() > (magnitude >> (bits - 32)) {
-                    return None;
-                }
+            old_residual = value.clone();
+            // An MPFR step can round back to the same sample. Keep ±0 distinct.
+            if x.as_ord() != previous.as_ord() {
+                (value, right) = residual(&x)?;
+            }
+            if step.abs() <= tolerance {
+                let bound = right.abs().max(&Float::with_val(bits, 1)) >> (bits - 32);
                 // Rounding a nonzero correction into the target is ambiguous.
-                if &x == target && !value.is_zero() {
+                if (&x == target && !value.is_zero()) || value.abs() > bound {
                     return None;
                 }
                 return Some(x - target);
@@ -272,7 +282,7 @@ mod tests {
 
     #[test]
     fn refinement_reevaluates_a_variable_right_hand_side() {
-        let verifier = Verifier::new("1.01", false, None).unwrap();
+        let mut verifier = Verifier::new("1.01", false, None).unwrap();
         let offset = verifier.offset("x", "xs", 0.).unwrap();
         assert_eq!(offset.to_f64(), -0.01);
     }
@@ -293,17 +303,17 @@ mod tests {
     #[test]
     fn retains_decimal_digits_and_match_all_digits_centers() {
         let text = format!("1.{}1", "0".repeat(85));
-        let v = Verifier::new(&text, false, None).unwrap();
+        let mut v = Verifier::new(&text, false, None).unwrap();
         assert_eq!(v.offset("x", "1", 0.).unwrap().to_f64(), -1e-86);
         for (text, rhs) in [(" 1,2e-1", "8r"), ("-0.12", "8rn")] {
-            let v = Verifier::new(text, true, None).unwrap();
+            let mut v = Verifier::new(text, true, None).unwrap();
             assert!(v.offset("x", rhs, 0.).unwrap().is_zero());
         }
     }
 
     #[test]
     fn honors_custom_trig_scale_identity_and_real_lambert_branch() {
-        let v = Verifier::new("1", false, Some("1")).unwrap();
+        let mut v = Verifier::new("1", false, Some("1")).unwrap();
         let radians = v.offset("x", "1IS", 0.).unwrap().to_f64();
         assert!((radians - (1f64.sin() - 1.0)).abs() < 1e-16);
         for n in ["0.2", "-0.25", "20"] {

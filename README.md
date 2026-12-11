@@ -25,7 +25,7 @@ The harness guide includes prerequisites, instructions for testing another execu
 
 ## Source size during the Rust port
 
-For a refactor, compare the production component being replaced with its replacement in physical source lines and bytes. Report new capabilities and test code separately, and count moved code once. A twofold increase for the same behavior calls for revisiting the design. Component and full-solver measurements accompany each port. [Expression index](harness/README.md#index-source-size) · [Decimal parser](harness/README.md#decimal-target-parser) · [Candidate verification](harness/README.md#candidate-verification)
+For a refactor, compare the production component being replaced with its replacement in physical source lines and bytes. Report new capabilities and test code separately, and count moved code once. A twofold increase for the same behavior calls for revisiting the design. Component and full-solver measurements accompany each port. [Gaussian verifier profile](harness/README.md#gaussian-verifier-profile) · [Expression index](harness/README.md#index-source-size) · [Decimal parser](harness/README.md#decimal-target-parser) · [Candidate verification](harness/README.md#candidate-verification)
 
 ## License
 

@@ -1,10 +1,47 @@
-use rug::{float::Constant, ops::Pow, Float};
+use rug::{
+    float::{Constant, OrdFloat},
+    ops::Pow,
+    Float,
+};
+use std::collections::HashMap;
+
+// OrdFloat keeps the full MPFR operands, including signed zeros on the branch cut.
+pub(super) type Angles = HashMap<(u32, OrdFloat, OrdFloat), Float>;
+
+fn atan2(y: Float, x: Float, angles: Option<&mut Angles>) -> Float {
+    let Some(cache) = angles else {
+        return y.atan2(&x);
+    };
+    let bits = y.prec();
+    let key = (bits, y.into(), x.into());
+    if let Some(angle) = cache.get(&key) {
+        return angle.clone();
+    }
+    let angle = Float::with_val(bits, key.1.as_float().atan2_ref(key.2.as_float()));
+    // Keep up to 1024 entries at the usual 256 bits. Longer inputs need more
+    // storage per operand and result, so retain proportionally fewer entries.
+    const CACHE_BITS: u32 = 1024 * 256;
+    if cache.len() >= (CACHE_BITS / bits).max(1) as usize {
+        cache.clear();
+    }
+    cache.insert(key, angle.clone());
+    angle
+}
 
 fn pop(stack: &mut Vec<Float>) -> Result<Float, String> {
     stack.pop().ok_or_else(|| "postfix stack underflow".into())
 }
 
 pub fn eval(expr: &str, x: &Float, trig_scale: Option<&Float>) -> Result<Float, String> {
+    eval_with_angles(expr, x, trig_scale, None)
+}
+
+pub(super) fn eval_with_angles(
+    expr: &str,
+    x: &Float,
+    trig_scale: Option<&Float>,
+    mut angles: Option<&mut Angles>,
+) -> Result<Float, String> {
     let mut stack = Vec::new();
     for op in expr.chars() {
         let value = match op {
@@ -40,7 +77,7 @@ pub fn eval(expr: &str, x: &Float, trig_scale: Option<&Float>) -> Result<Float, 
                     'v' if b == 3 => a.cbrt(),
                     'v' => a.pow(b.recip()),
                     'L' => a.ln() / b.ln(),
-                    'A' => a.atan2(&b),
+                    'A' => atan2(a, b, angles.as_deref_mut()),
                     _ => unreachable!(),
                 }
             }
@@ -85,4 +122,31 @@ fn lambert_w(z: Float) -> Result<Float, String> {
         }
     }
     Ok((lo + hi) / 2u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_angles_keep_signed_zero_precision_and_close_operands() {
+        let mut cache = Angles::new();
+        for bits in [256, 384, 256] {
+            let one = Float::with_val(bits, 1);
+            let close = one.clone() + (one.clone() >> 180);
+            for (y, x) in [
+                (Float::with_val(bits, 0.0), -one.clone()),
+                (Float::with_val(bits, -0.0), -one.clone()),
+                (Float::with_val(bits, 0.0), Float::with_val(bits, -0.0)),
+                (Float::with_val(bits, 0.0), Float::with_val(bits, 0.0)),
+                (one.clone(), one.clone()),
+                (one, close),
+            ] {
+                let expected = y.clone().atan2(&x);
+                let got = atan2(y, x, Some(&mut cache));
+                assert_eq!(got.prec(), bits);
+                assert_eq!(got.as_ord(), expected.as_ord());
+            }
+        }
+    }
 }
