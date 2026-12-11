@@ -24,6 +24,27 @@ fn double_binary() -> std::path::PathBuf {
 }
 
 #[test]
+fn postfix_square_uses_the_selected_native_precision() {
+    for bin in [binary(), double_binary()] {
+        let version = run(&bin, &["--version"]);
+        let version = String::from_utf8(version.stdout).unwrap();
+        let expected = if version.contains("15 usable") {
+            "1;"
+        } else {
+            "1.000000000000000"
+        };
+        let out = run(&bin, &["1.0000000000000000555", "--eval-expression", "xs"]);
+        let row = search_text(&out)
+            .unwrap()
+            .lines()
+            .find(|s| s.starts_with("[xs] = "))
+            .unwrap();
+        assert!(row.starts_with(&format!("[xs] = {expected}")), "{row}");
+        assert!(row.contains("d/dx = 2 "), "{row}");
+    }
+}
+
+#[test]
 fn exponential_handles_negative_inputs_and_checks_significance() {
     for bin in [binary(), double_binary()] {
         let out = run(&bin, &["1", "--eval-expression", "1nE", "xnE"]);
@@ -516,5 +537,30 @@ fn anagram_search_restores_symbol_allowances_between_branches() {
             line.trim_start().starts_with("x = 44*44/+ ") && line.contains("('exact' match)")
         }));
         assert_eq!(generated(text).unwrap(), 188);
+    }
+}
+
+#[test]
+fn nested_profiles_keep_arguments_alive_after_returning_to_the_cli() {
+    let out = command(&binary())
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"))
+        .args(["--include", "nested-profile"])
+        .output()
+        .unwrap();
+    let text = search_text(&out).unwrap();
+    assert!(text.contains("2 x = circle pi"), "{text}");
+}
+
+#[test]
+fn solved_equation_can_repeat_its_own_input_without_refinement() {
+    for bin in [binary(), double_binary()] {
+        for fmt in ["-F0", "-F1", "-F2", "-F3"] {
+            let out = run(
+                &bin,
+                &["0.5", "--one-sided", "-Sx2r", "--no-refinement", "-s", fmt],
+            );
+            let text = search_text(&out).unwrap();
+            assert_eq!(text.matches("('exact' match)").count(), 1, "{text}");
+        }
     }
 }
