@@ -1,5 +1,5 @@
 //! Operand boundaries for successive prefixes peeled by the equation solver.
-fn postfix_splits(effects: &[u8], left_lengths: &mut [usize]) -> isize {
+pub(super) fn postfix_splits(effects: &[u8], left_lengths: &mut [usize]) -> isize {
     let mut depth = 0;
     let mut last_complete = 0;
     for (i, &effect) in effects.iter().enumerate() {
@@ -21,21 +21,6 @@ fn postfix_splits(effects: &[u8], left_lengths: &mut [usize]) -> isize {
         }
     }
     depth
-}
-
-/// # Safety
-/// The two pointers must refer to disjoint arrays of `len` initialized effects
-/// and `len` initialized, writable lengths, respectively.
-#[no_mangle]
-pub unsafe extern "C" fn ries_postfix_splits(
-    effects: *const u8,
-    left_lengths: *mut usize,
-    len: usize,
-) -> isize {
-    postfix_splits(
-        std::slice::from_raw_parts(effects, len),
-        std::slice::from_raw_parts_mut(left_lengths, len),
-    )
 }
 
 #[cfg(test)]
