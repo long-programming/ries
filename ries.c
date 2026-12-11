@@ -3215,10 +3215,7 @@ static struct ries_index *value_index;
 static size_t index_reserved, search_reserved, search_limit = SIZE_MAX;
 static expr *pending_expr;
 
-s16 lmax;          /* current complexity maximum limit for LHS */
-s16 rmax;          /* current complexity maximum limit for RHS */
-s16 lmin;          /* current complexity minimum limit for LHS */
-s16 rmin;          /* current complexity minimum limit for RHS */
+static struct ries_search search;
 
 double tlevel;     /* The maximum level (depth) of the search. The search
                       ends when LHS + RHS > tlevel */
@@ -3487,7 +3484,7 @@ ries_val  best_match;
 
 stats_count g_ne;
 long insert_count;
-stats_count prune_count, lhs_prune, rhs_prune;
+stats_count prune_count;
 long mem_used_KiB;
 int out_expr_format;
 #define OF_POSTFIX 0
@@ -3495,9 +3492,6 @@ int out_expr_format;
 #define OF_NORMAL 2
 #define OF_FORTH 3
 
-long lhs_insert, rhs_insert;
-stats_count lhs_gen, rhs_gen;
-stats_count gen_total;
 
 /* Counters used by thrash_check to estimate how long it should have taken
    us to use a given chunk of memory */
@@ -7279,20 +7273,20 @@ void print_end(int exit_code)
     describe_symbols();
   }
 
-  total_insert = lhs_insert + rhs_insert;
+  total_insert = search.lhs.inserted + search.rhs.inserted;
   if (total_insert && g_enable_output) {
     printf("\n");
     printf("                         --LHS--      --RHS--      -Total-\n");
-    printf("     max complexity: %11d  %11d  %11d\n", lmax, rmax, lmax+rmax);
-    printf("          dead-ends: %11s", pf_intfloat_wid(lhs_prune, 11));
-                       printf("  %11s", pf_intfloat_wid(rhs_prune, 11));
-                 printf("  %11s", pf_intfloat_wid(lhs_prune + rhs_prune, 11));
+    printf("     max complexity: %11d  %11d  %11d\n", search.lhs.high, search.rhs.high, search.lhs.high+search.rhs.high);
+    printf("          dead-ends: %11s", pf_intfloat_wid(search.lhs.pruned, 11));
+                       printf("  %11s", pf_intfloat_wid(search.rhs.pruned, 11));
+                 printf("  %11s", pf_intfloat_wid(search.lhs.pruned + search.rhs.pruned, 11));
                        printf("  Time: %.3f\n", tsec);
-    printf("        expressions: %11s", pf_intfloat_wid(lhs_gen, 11));
-                       printf("  %11s", pf_intfloat_wid(rhs_gen, 11));
-                      printf("  %11s\n", pf_intfloat_wid(gen_total, 11));
+    printf("        expressions: %11s", pf_intfloat_wid(search.lhs.generated, 11));
+                       printf("  %11s", pf_intfloat_wid(search.rhs.generated, 11));
+                      printf("  %11s\n", pf_intfloat_wid(search.total, 11));
     printf("           distinct: %11ld  %11ld  %11ld",
-                                        lhs_insert, rhs_insert, total_insert);
+                                        search.lhs.inserted, search.rhs.inserted, total_insert);
     if (mem_used_KiB > 1024L) {
       printf("  Memory: %ldKiB\n", mem_used_KiB);
     } else {
@@ -7303,7 +7297,7 @@ void print_end(int exit_code)
 
     /* tell them how much work we did. */
     printf("\n");
-    combos = ((stats_count) lhs_insert) * ((stats_count) rhs_insert);
+    combos = ((stats_count) search.lhs.inserted) * ((stats_count) search.rhs.inserted);
     printf("        Pair comparisons: %llu\n", pair_comparisons);
     printf("        Possible retained pairs:   %20s",
                                                  pf_intfloat_wid(combos, 20));
@@ -8117,7 +8111,7 @@ static void bt_stats(void)
 {
   unsigned int depth = ries_index_visit(value_index, debug_0 ? print_index_value : NULL);
   printf("Current tree stats:\n");
-  printf("       Nodes: %ld\n", lhs_insert + rhs_insert);
+  printf("       Nodes: %ld\n", search.lhs.inserted + search.rhs.inserted);
   printf("  Page depth: %u\n", depth);
 }
 
@@ -11006,8 +11000,6 @@ int main(int nargs, char *argv[])
   stats_count genf;
   ries_val tgt_to_print;
   stats_count lim_gentotal;
-  stats_count lim_prune;
-  int ml_going, lhs_done = 0, rhs_done = 0;
 
   validate_types();
   ieee_paranoia();
@@ -11313,8 +11305,6 @@ int main(int nargs, char *argv[])
   if (tlevel >= -2.0) {
     lim_gentotal *= pow(4.0, tlevel);
   }
-  lim_prune = lim_gentotal * 15.0;
-  gen_total = 0;
   if (debug_y) {
     printf("Will stop after generating searchmax=%g expressions\n",
       lim_gentotal);
@@ -11344,77 +11334,24 @@ int main(int nargs, char *argv[])
     }
   }
   init_search_storage();
-  lmin = rmin = 1;
-  lmax = rmax = PASS_GRAN;
-  rhs_gen = lhs_gen = 0;
-  rhs_insert = lhs_insert = 0;
-  rhs_prune = lhs_prune = 0;
+  search.lhs.high = search.rhs.high = PASS_GRAN;
   got_exact = B_FALSE;
   g_num_matches = 0;
-  ml_going = 1;
-  while (ml_going) {
-    /* We increase the complexity limit of whichever side has generated
-       the least number of expressions so far. This is to ensure that we
-       stay near the optimal point where the search time is O(sqrt(K^N)).
-       If we let one side outnumber the other by a lot, the search gets
-       to be more like O(K^N), and we don't want that (-:
-
-       Note that we are going by the actual number of LHS and RHS items
-       in the database, rather than maintaining an equal complexity limit
-       for both types of expressions. This is to adapt gracefully to
-       changes in the symbol
-       set, which of course can be specified on the command line. For
-       example, if they significantly limit the number of constants,
-       the LHS will grow at a faster rate than the RHS because its one
-       additional type-a symbol ('x') becomes a significant factor in how
-       many expressions there are of each complexity.
-
-       Since LHS and RHS are stored in the same struct type, there is no
-       memory savings from storing fewer LHS's, however there might be
-       a bit of speed cost from evaluating the derivatives.
-       storing them. Some kind of benchmarking would be in order.
-
-       For the --one.sided option, the main test is altered so that
-       it inserts x as the sole LHS expression and then performs RHS
-       passes from then on.
-    */
-
+  for (;;) {
+    int lhs = ries_next_pass(&search, PASS_GRAN);
+    s16 high = lhs ? search.lhs.high : search.rhs.high;
+    s16 low = (s16)(high - PASS_GRAN + 1);
     g_ne = 0; insert_count = 0; prune_count = 0;
-    if (lhs_done || (!rhs_done && lhs_insert > rhs_insert)) {
-      rmin = (s16)(rmin + PASS_GRAN);
-      rmax = (s16)(rmax + PASS_GRAN);
-
-      /* Generate RHS expressions */
-      g_dbg_side = DBG_RHS;
-      genf = gen_forms(rmin, rmax, 0);
-      if (debug_y) {
-        printf("finished RHS from {%d} to {%d}: %g forms expanded, %g expressions.\n",
-               rmin, rmax, genf, g_ne);
-      }
-      rhs_gen += g_ne;
-      rhs_insert += insert_count;
-      rhs_prune += prune_count;
-      rhs_done = rmax >= g_exhaust_cpx;
-    } else {
-      lmin = (s16)(lmin + PASS_GRAN);
-      lmax = (s16)(lmax + PASS_GRAN);
-
-      /* Generate LHS expressions */
-      g_dbg_side = DBG_LHS;
-      genf = gen_forms(lmin, lmax, 1);
-      if (debug_y) {
-        printf("finished LHS from {%d} to {%d}: %g forms expanded, %g expressions.\n",
-               lmin, lmax, genf, g_ne);
-        printf("\n");
-      }
-      lhs_gen += g_ne;
-      lhs_insert += insert_count;
-      lhs_prune += prune_count;
-      lhs_done = lmax >= g_exhaust_cpx || (g_one_sided && lhs_insert > 0);
+    g_dbg_side = lhs ? DBG_LHS : DBG_RHS;
+    genf = gen_forms(low, high, (s16)lhs);
+    if (debug_y) {
+      printf("finished %s from {%d} to {%d}: %g forms expanded, %g expressions.\n",
+             lhs ? "LHS" : "RHS", low, high, genf, g_ne);
+      if (lhs) putchar('\n');
     }
-    gen_total += g_ne;
-
-    if (lhs_done && rhs_done) {
+    int status = ries_finish_pass(&search, lhs, insert_count, g_ne, prune_count,
+                                  g_exhaust_cpx, g_one_sided, lim_gentotal);
+    if (status == 2) {
       /* If no actual results have been given, report some reasons why this
          might happen. Otherwise, we'll assume they know what they're doing.
          For example, "ries 17 '-S+*-/' --numeric-anagram 4444 -Ox" prints
@@ -11424,7 +11361,7 @@ int main(int nargs, char *argv[])
         printf(
           "Search space exhausted (complexity LHS {%d}, RHS {%d}). Possible causes:\n"
           "  MAX_ELEN %d too small\n",
-          lmax, rmax, MAX_ELEN);
+          search.lhs.high, search.rhs.high, MAX_ELEN);
 
         if (NOS_options) {
           printf("  too many symbols excluded via -N, -O or -S\n");
@@ -11437,12 +11374,11 @@ int main(int nargs, char *argv[])
         }
       }
       g_reported_exhaustion = B_TRUE;
-      ml_going = 0;
     }
 
     if (debug_y || debug_0) {
       printf("gen_total %g (lhs %ld rhs %ld) searchmax %g gnm %ld\n",
-        gen_total, lhs_insert, rhs_insert, lim_gentotal, (long) g_num_matches);
+        search.total, search.lhs.inserted, search.rhs.inserted, lim_gentotal, (long) g_num_matches);
       bt_stats();
     }
 
@@ -11455,28 +11391,13 @@ int main(int nargs, char *argv[])
       if (debug_y
       || ((tsec > 2.0) && g_allow_slow_message)) {
         printf("  Still searching: %11s expr and %.3f sec so far...     \r",
-          pf_intfloat_wid(gen_total, 11), tsec);
+          pf_intfloat_wid(search.total, 11), tsec);
         fflush(stdout);
       }
     }
 
-    /* The main loop exits based on how much work we've done, as measured
-       by counting how many expressions were generated (or pruned) rather
-       than just looking at how high the complexity score has gotten.
-         We measure how much work we've done in two different ways: number
-       of "dead-ends" that were discarded (pruned), and number of valid
-       complete expressions (not necessarily with distinct values). Having
-       these two different exit conditions is important so that a "level N"
-       search takes about the same amount of time in normal unrestricted
-       search (bi-directional, full symbolset) and in uni-directional search
-       modes (e.g. for --numeric-anagram). */
-    if ((lhs_prune+rhs_prune) >= lim_prune) {
-      ml_going = 0;
-    }
-    if (gen_total >= lim_gentotal) {
-      ml_going = 0;
-    }
-  } /* End of if(ml_going) */
+    if (status) break;
+  }
 
   if (debug_y) {
     printf("Level %.g search complete.\n",
