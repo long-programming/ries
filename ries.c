@@ -2654,6 +2654,7 @@ all three have to be within 10^-6 of each other.
 #include "verify/verify.h"
 #include "verify/cli.h"
 #include "verify/display.h"
+#include "verify/report.h"
 #include "verify/index.h"
 #include "verify/select.h"
 #include "verify/forms.h"
@@ -3186,7 +3187,6 @@ typedef struct sym_attr_block {
                         are in expression; part of -O option. */
   const char * defn; /* symbol definition for legend */
   const char * desc; /* Used for -S (show symbolset) option */
-  s16    def_given;
   s16    def_needed;
   const char * sa_name; /* The "normal" (infix ASCII) symbol name */
   const char * name_forth;/* The symbol's postfix (FORTH) name */
@@ -3242,13 +3242,6 @@ b001 got_exact;
 stats_count g_num_matches;
 stats_count g_max_matches;
 
-/* PHSYM_xxx are 'phanton symbols' used to handle special cases
-   in output formatting.
-PHSYM_ATAN1 is for the legend description of the "1-argument arctangent",
-which does not exist as a separate function, but is simply an alternate
-form of printing in infix, when the second argument (denominator) is 1. */
-#define PHSYM_ATAN1 0
-
 sym_attr_block sym_attrs[SYMBOL_RANGE];
 s16    weight_base;              /* weight per symbol for expression
                                     complexity score */
@@ -3263,8 +3256,6 @@ b001 g_one_sided;
 b001 g_solve_for_x;
 #define LINELEFT_INIT (79-2)
 
-int used_trig;                   /* Set if any trig symbol has been used in
-                                    a result */
 int used_atan1;
 int used_atan2;
 
@@ -3593,8 +3584,6 @@ s16 newton(symbol * lhs, symbol * rhs, ries_val *root, ries_dif *diff_dx,
 s16 cv_simplify(symbol * lhs, symbol * rhs, ries_val *root, ries_dif *diff_dx,
   ries_tgs *tags, int do_newton);
 void defsym_used(symbol * expr);
-void describe_symbols(void);
-char * pf_intfloat_wid(stats_count x, int width);
 void print_end(int exit_code);
 void check_exit(int is_exact);
 int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton);
@@ -3637,90 +3626,31 @@ int main(int nargs, char *argv[]);
 /* -------------- functions ----------------------------------------------- */
 
 
+static void write_output(const uint8_t *text, size_t size)
+{
+  fwrite(text, 1, size, stdout);
+}
+
 void show_version(const char *profile)
 {
-  printf(
-    "ries version of %s, Copyright (C) 2000-2026 Robert P. Munafo\n",
-    RIES_VERSION);
-
-  printf(
-    "  architecture: %s\n",
-#ifdef __POWERPC__
-    "PowerPC"
-#else
-# ifdef __i386__
-    "Intel-32"
-# else
-#   ifdef __x86_64__
-    "Intel-64"
-#   else
-    "Unknown"
-#   endif
-# endif
-#endif
-  );
-
-  printf(
-    "  precision: %s (%d nominal, %d usable)\n",
 #ifdef RIES_VAL_LDBL
-    "long double",
+  const char *precision = "long double";
 #else
-    "double",
+  const char *precision = "double";
 #endif
-    k_nominal_digits, k_usable_digits
-  );
-
-  printf(
-    "  mathlib: %s\n",
 #ifdef RIES_USE_SA_M64
-  "stand-alone"
+  void (*math_details)(void) = msal_version_info;
 #else
-  "standard"
+  void (*math_details)(void) = NULL;
 #endif
-  );
-
-  printf("  candidate verification: Rust/MPFR (at least 256 bits)\n");
-  printf("  MAX_ELEN == %d\n", MAX_ELEN);
-
-  if (profile) {
-    printf("  profile: %s\n", profile);
-  }
-
-#ifdef RIES_USE_SA_M64
-  printf("\n");
-  msal_version_info();
-#endif
-
-  printf("\n");
-  printf("%s",
-"RIES is provided under the GPL license v3. Source code at mrob.com/ries\n"
-"This is free software; see the source for copying conditions.  There is NO\n"
-"warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n"
-  );
+  ries_print_version(RIES_VERSION, precision, k_nominal_digits, k_usable_digits,
+                     MAX_ELEN, profile, math_details, write_output);
 }
 
 void brief_help(void)
 {
-  printf("%s",
-"Usage:\n"
-"  ries [options] target-value\n"
-"\n"
-"Target value is required and may be any number. Options include:\n"
-"  -l3   Search further (``level-3 search'')\n"
-"  -x    Show matched values as ``x = value'' rather than ``x = T + epsilon''\n"
-"  -s    (Sort of) solve by transforming to ``x = ...'' form\n"
-"  -N+-/ Do not use symbols +, - or /\n"
-"  -S    Show list of all available symbols\n"
-); printf("%s",
-"  -l    Restrict to Liouvillian solutions\n"
-"  -a    Restrict to algebraic solutions\n"
-"  -c    Restrict to ``constructible'' (straightedge and compass) solutions\n"
-"  -r    Restrict to rational solutions (-re for exact match)\n"
-"  -i    Restrict to integer solutions (-ie for exact match)\n"
-"\n"
-"There are many more options; get the full manual at mrob.com/ries\n"
-);
-} /* End of brief.help */
+  ries_print_help(write_output);
+}
 
 /* -------------- formatting and conversion ------------------------------- */
 
@@ -5440,20 +5370,14 @@ s16 exec(metastack *ms, symbol op, s16 *undo_count, s16 do_dx)
 
 static struct ries_display_symbols display_symbols;
 
-static void display_trace(const uint8_t *text, size_t size)
-{
-  fwrite(text, 1, size, stdout);
-}
-
-static size_t format_expression(symbol *expr, int format, char *out, size_t capacity,
+static void format_expression(symbol *expr, int format, char *out, size_t capacity,
                               char *compact, size_t compact_capacity)
 {
   uint8_t flags = ries_format_expression(expr, &display_symbols, format,
       g_explicit_multiply, out, capacity, compact, compact_capacity,
-      debug_p ? display_trace : NULL, MAX_ELEN);
+      debug_p ? write_output : NULL, MAX_ELEN);
   used_atan1 |= flags & 1;
   used_atan2 |= flags >> 1;
-  return strlen(out);
 }
 
 /* symstrsym is like strchr for symbol strings. */
@@ -6070,224 +5994,35 @@ s16 cv_simplify(symbol * lhs, symbol * rhs, ries_val *root, ries_dif *diff_dx,
   return rv;
 } /* End of cv.simplify */
 
-void defsym_used(symbol * expr)
+void defsym_used(symbol *expr)
 {
-  symbol * sym;
-
-  sym = expr;
-  while(*sym) {
-    if (sym_attrs[*sym].defn) {
-      sym_attrs[*sym].def_needed = 1;
-    }
-    if (symstrsym(((symbol *) "CST"), *sym)) {
-      used_trig = 1;
-    }
-    sym++;
-  }
-}
-
-/* AKA define_symbols, show_legend */
-void describe_symbols(void)
-{
-  s16 sym;
-  s16 lineleft, sl, clen;
-  s16 going;
-  const char * candidate;
-  symbol csym = 0;
-  int need_lf = 1;
-
-  if (sym_attrs['A'].def_needed) {
-    if (used_atan1) {
-      sym_attrs[PHSYM_ATAN1].def_needed = 1;
-    }
-    if (!(used_atan2)) {
-      sym_attrs['A'].def_needed = 0;
-    }
-  }
-  sym_attrs[PHSYM_ATAN1].defn =
-    "atan2(s) = Angle of ray from origin through point (1,s)";
-
-  going = 1; lineleft = LINELEFT_INIT;
-  while (going) {
-    going = 0;
-    for(sym=0; sym<SYMBOL_RANGE; sym++) {
-      if (sym_attrs[sym].def_needed) {
-        if (sym_attrs[sym].def_given == 0) {
-          going = 1;
-          if (need_lf) {
-            printf("\n");
-            need_lf = 0;
-          }
-        }
-      }
-    }
-
-    if (going) {
-      /* there's still one to print */
-      candidate = 0; clen = 0;
-      for(sym=0; sym<SYMBOL_RANGE; sym++) {
-        if (sym_attrs[sym].def_needed) {
-          if (sym_attrs[sym].def_given == 0) {
-            sl = (s16) strlen(sym_attrs[sym].defn);
-            if ( (sl > clen) && (sl < lineleft) ) {
-              csym = (symbol) sym;
-              candidate = sym_attrs[csym].defn;
-              clen = (s16) strlen(candidate);
-            }
-          }
-        }
-      }
-
-      /* did we actually find one that fits? */
-      if (candidate) {
-        printf("  %s", sym_attrs[csym].defn);
-        sym_attrs[csym].def_given = 1;
-        lineleft = (s16) (lineleft - clen - 2);
-      } else {
-        printf("\n");
-        lineleft = LINELEFT_INIT;
-      }
-    }
-  }
-
-  if (lineleft < LINELEFT_INIT) {
-    printf("\n");
-  }
-
-  if (used_trig) {
-    if (g_trig_scale_default) {
-      /* In this case the functions are called "sinpi", etc. and are defined
-         by the sym_defn[] strings */
-    } else {
-      /* Tell what units were used, special-case radians */
-      printf("  For the trig functions, ");
-      if (k_sincos_arg_scale == 1.0) {
-        printf("2 pi");
-      } else {
-        printf("%g", dbl(2.0 * k_pi / k_sincos_arg_scale));
-      }
-      printf(" units are a full circle.\n");
-    }
-  }
-}
-
-
-/* This routine is meant to be used for *integer* values given as a double,
-but formatted as if with the "%ld" format specifier. If the integer won't fit
-in the given width, it then prints it using using a %e format instead. The
-result is a char * pointing to a private buffer, which you need to use
-before calling pf_intfloat_wid again.
-  This example demonstrates its handling of width limits, rounding, etc.
-
-  #define TESTWIDMAX 14
-  double x; int w;
-  for(x=143.0; x<1.0e14; x*=-7.0) {
-    for(w=7; w<TESTWIDMAX; w++) {
-      printf("%*s ", w, pf_intfloat_wid(x, w));
-    }
-    printf("\n");
-  }
-
-As you can see, a width of 7 characters only gives two significant digits
-when the value is bigger than 9999999, or one significant digit for values
-less than -999999. The routine is not designed for smaller widths. On the
-high end, most C libraries will let you print as many digits as you want,
-but widths bigger than about 20 don't give you much because "double" usually
-only provides about 16 decimal digits of precision. */
-char pfw_buf[40];
-char * pf_intfloat_wid(stats_count x, int width)
-{
-  int i, w;
-  char fmt1[FMT_STR_SIZE];
-  char fmt2[FMT_STR_SIZE];
-
-  w = (x < 0) ? (width-1) : width;
-  snprintf(fmt1, FMT_STR_SIZE, "%%.%dg", w);
-  snprintf(fmt2, FMT_STR_SIZE, "%%.%de", w-6);
-
-  snprintf(pfw_buf, 40, fmt1, x);
-  if (strchr(pfw_buf, 'e') || strchr(pfw_buf, 'E')) {
-    snprintf(pfw_buf, 40, fmt2, x);
-  } else if (strchr(pfw_buf, '.')) {
-    for (i=0; pfw_buf[i]; i++) { }
-    i--;
-    while ((i > 0) && (pfw_buf[i] == '0')) {
-      pfw_buf[i] = 0;
-      i--;
-    }
-    if ((i > 0) && (pfw_buf[i] == '.')) {
-      pfw_buf[i] = 0;
-    }
-  }
-  return pfw_buf;
+  while (*expr) sym_attrs[*expr++].def_needed = 1;
 }
 
 int g_allow_slow_message;
 
-/* print.end generates the summary statistics that get printed at the
-   end. Note that if the g_enable_output flag is not set, most of this
-   does not get printed (such as when --find.expression is being used). */
 void print_end(int exit_code)
 {
-  stats_count combos;
-  long total_insert;
-  time_flt tsec = gettime();
-
-  if (got_exact && (g_restrict_subexpr < TYPE_INT)) {
-    printf(
-      "\n"
-      "  NOTE: 'exact' match may result from floating-point roundoff error.\n"
-    );
+  struct ries_search_stats stats = {
+    {search.lhs.high, search.rhs.high}, {search.lhs.pruned, search.rhs.pruned},
+    {search.lhs.generated, search.rhs.generated, search.total}, gettime(),
+    {search.lhs.inserted, search.rhs.inserted}, mem_used_KiB, search_reserved, g_verifications, pair_comparisons
+  };
+  struct ries_legend legend = { .atan1 = used_atan1, .atan2 = used_atan2,
+                                .radians = k_sincos_arg_scale == 1 };
+  int show_legend = g_enable_output && out_expr_format <= OF_NORMAL;
+  if (show_legend) {
+    for (unsigned i = 0; i < SYMBOL_RANGE; i++)
+      if (sym_attrs[i].def_needed) legend.definitions[i] = sym_attrs[i].defn;
+    if (!g_trig_scale_default && (sym_attrs['S'].def_needed ||
+        sym_attrs['C'].def_needed || sym_attrs['T'].def_needed))
+      legend.trig_units = (double) (2 * k_pi / k_sincos_arg_scale);
   }
-
-  if (debug_s) {
-    printf(
-      "\n"
-      "  NOTE: Some values will have lost significance in the last one or\n"
-      "  two digits due to round-off during intermediate calculations.\n"
-    );
-  }
-
-  if (g_enable_output && (out_expr_format <= OF_NORMAL)) {
-    describe_symbols();
-  }
-
-  total_insert = search.lhs.inserted + search.rhs.inserted;
-  if (total_insert && g_enable_output) {
-    printf("\n");
-    printf("                         --LHS--      --RHS--      -Total-\n");
-    printf("     max complexity: %11d  %11d  %11d\n", search.lhs.high, search.rhs.high, search.lhs.high+search.rhs.high);
-    printf("          dead-ends: %11s", pf_intfloat_wid(search.lhs.pruned, 11));
-                       printf("  %11s", pf_intfloat_wid(search.rhs.pruned, 11));
-                 printf("  %11s", pf_intfloat_wid(search.lhs.pruned + search.rhs.pruned, 11));
-                       printf("  Time: %.3f\n", tsec);
-    printf("        expressions: %11s", pf_intfloat_wid(search.lhs.generated, 11));
-                       printf("  %11s", pf_intfloat_wid(search.rhs.generated, 11));
-                      printf("  %11s\n", pf_intfloat_wid(search.total, 11));
-    printf("           distinct: %11ld  %11ld  %11ld",
-                                        search.lhs.inserted, search.rhs.inserted, total_insert);
-    if (mem_used_KiB > 1024L) {
-      printf("  Memory: %ldKiB\n", mem_used_KiB);
-    } else {
-      printf("  Memory: %zu B\n", search_reserved);
-    }
-
-    printf("     verification calls: %lu\n", g_verifications);
-
-    /* tell them how much work we did. */
-    printf("\n");
-    combos = ((stats_count) search.lhs.inserted) * ((stats_count) search.rhs.inserted);
-    printf("        Pair comparisons: %llu\n", pair_comparisons);
-    printf("        Possible retained pairs:   %20s",
-                                                 pf_intfloat_wid(combos, 20));
-    if (combos > 9999) {
-      printf(" (%.4g)", (stats_count) combos);
-    }
-    printf("\n");
-  }
-
+  ries_print_summary(got_exact && g_restrict_subexpr < TYPE_INT, debug_s,
+      show_legend ? &legend : NULL,
+      g_enable_output && (search.lhs.inserted || search.rhs.inserted) ? &stats : NULL, write_output);
   exit(exit_code);
-} /* End of print.end */
+}
 
 /* Cross-reference to the initialization functions:
 /
@@ -6496,29 +6231,34 @@ void check_exit(int is_exact)
   print_end(EXIT_SUCCESS);
 }
 
-/* This field size is big enough for certain parts of a result output,
-   including the "delta" part of an answer like "1.23456789 = T + 0.1234"
-   and the "(1 part in 1023)" bit of a wide output */
-#define REPORT_FIELD_SIZE 30
-
-/* Must be big enough for largest value of k_usable_digits */
-#define FROOT_SIZE 40
+/* Root digits and the ratio use the precision of the native search build. */
+static void print_match_row(const char *lhs, const char *rhs, ries_val root,
+                            ries_dif delta, int cost)
+{
+  char digits[40] = {0};
+  ries_spfg(digits, !g_relative_x && !g_wide_output ? 30 : sizeof(digits),
+            0, k_usable_digits, root);
+#ifdef RIES_VAL_LDBL
+  const int absolute_width = 37;
+#else
+  const int absolute_width = 40;
+#endif
+  struct ries_match_row row = {
+    lhs, rhs, sym_attrs['='].sa_name, digits, delta,
+    g_wide_output && delta != 0 ? (double) FABS(g_target / delta) : 0,
+    k_usable_digits, g_relative_x ? 44 : absolute_width,
+    g_relative_x, g_wide_output, g_one_sided || g_solve_for_x, cost
+  };
+  ries_print_match(&row, write_output);
+}
 
 int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton)
 {
   symbol * le;
   symbol * re;
-  s16 i;
-  char fval[REPORT_FIELD_SIZE];  /* formatted numerical value (before manual left-justify) */
-  char froot[FROOT_SIZE]; /* formatted root of equation (value of X, not delta from T) */
-  char * x_T_intro;
-  s16  posn = 0;  /* "cursor position" for column padding */
-  int width;      /* A column width */
-  int justify_overflow = 0;
   symbol l_solved[TS_ALLOC_L];       symbol r_solved[TS_ALLOC_R];
   char l_compact[INFIX_CAP(TS_ALLOC_L)], r_compact[INFIX_CAP(TS_ALLOC_R)];
   char l_fmt[DISPLAY_CAP(TS_ALLOC_L)], r_fmt[DISPLAY_CAP(TS_ALLOC_R)];
-  int lf_len, rf_len;
   ries_val l_val, r_val; /* NOTE: None of these is used, not even in */
   ries_dif l_dx, r_dx;   /* debug messages, so we could just pass 0's */
   ries_tgs l_tg, r_tg;   /* to eval() */
@@ -6629,10 +6369,10 @@ int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton)
   }
 
   /* Forth output has historically been clipped to these column limits. */
-  lf_len = format_expression(le, out_expr_format, l_fmt,
+  format_expression(le, out_expr_format, l_fmt,
       out_expr_format == OF_FORTH ? MAX_ELEN * MAX_SYM_NAME_LEN : sizeof(l_fmt),
       l_compact, sizeof(l_compact));
-  rf_len = format_expression(re, out_expr_format, r_fmt,
+  format_expression(re, out_expr_format, r_fmt,
       out_expr_format == OF_FORTH ? MAX_ELEN * MAX_SYM_NAME_LEN * 2 : sizeof(r_fmt),
       r_compact, sizeof(r_compact));
   if (!g_refinement && (out_expr_format == OF_CONDENSED || out_expr_format == OF_NORMAL)
@@ -6678,143 +6418,8 @@ int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton)
     if (growth) record_reservation(growth);
   }
 
-  /* Display the LHS and RHS as an equation, nicely centered. If either side
-     can't fit we steal space from the other side. The amount of space we can
-     use depends on the g.relative_x option (which affects the width of the
-     "x+..." column). The default width values (44 and 40) are chosen to fit
-     in 78 and 80 columns, respectively. If we go to a higher precision
-     this will need to change significantly. */
-  if (g_enable_output) {
-    int l_pad, r_pad;
-    int t_width, equ_width;
-
-#ifdef RIES_VAL_LDBL
-    width = g_relative_x ? 44 : 37; /* Space allocated for LHS and RHS */
-#else
-    width = g_relative_x ? 44 : 40; /* Space allocated for LHS and RHS */
-#endif
-    equ_width = 5; /* one space on each end, " = " in the middle */
-    t_width = width + equ_width; /* total width of our output */
-
-    /* compute padding (blank space) needed to make LHS and RHS fill their
-       allotted space */
-    /* In "solve for x" mode we give more to RHS */
-    l_pad = (g_one_sided || g_solve_for_x) ? width/8 : width/2;
-    r_pad = width - l_pad;
-    l_pad -= lf_len; if (l_pad < 0) { l_pad = 0; }
-    r_pad -= rf_len; if (r_pad < 0) { r_pad = 0; }
-
-    /* See how wide the result will be; if too wide, steal padding from
-       the left, then from the right */
-    width = l_pad + lf_len + equ_width + rf_len + r_pad;
-    while ((width > t_width) && (l_pad > 0)) {
-      l_pad--; width--;
-    }
-    while ((width > t_width) && (r_pad > 0)) {
-      r_pad--; width--;
-    }
-    /* The result is bigger than t_width only when the equation genuinely won't
-       fit in the space we want. Note this for use later. */
-    justify_overflow = (width - t_width);
-    if (justify_overflow < 0) {
-      justify_overflow = 0;
-    }
-
-    for(i=0; i<l_pad; i++) {
-      printf(" ");
-    }
-    printf(" %s", l_fmt);
-
-    printf(" %s ", sym_attrs['='].sa_name);
-
-    printf("%s ", r_fmt);
-    for(i=0; i<r_pad; i++) {
-      printf(" ");
-    }
-  }
-
-  ries_spfg(froot, FROOT_SIZE, 0, k_usable_digits, root); /* sprintf(froot, fmt_g_usable, root); */
-
-  x_T_intro = (char *) "for x ";
-  if (g_enable_output && g_wide_output) {
-    /* Wide output mode: display the root first. This mode will have also
-       set g.relative_x */
-    printf("x = %-20s  ", froot);
-    x_T_intro = (char *) "";
-  }
-
-  /* We put the "for x = " part in a fixed-size column doing the left-justify
-     manually to avoid relying on an extension ("%*" parametrized-width
-     format specifier) that is not available in old C compilers. */
-
-  if (delta == k_0) {
-    if (g_enable_output) {
-      printf("('exact' match)");
-    }
-    fval[0] = 0;
-    posn = 15;
-    got_exact = B_TRUE;
-  } else if (g_enable_output && (!(g_relative_x))) {
-    printf("for x = ");
-    ries_spfg(fval, REPORT_FIELD_SIZE, 0, k_usable_digits, root); /* sprintf(fval, fmt_g_usable, root); */
-    posn = (s16) (8 + strlen(fval));
-  } else if (g_enable_output && (delta < k_0)) {
-    /* Delta is negative */
-    delta = - delta;
-    printf("%s= T - ", x_T_intro);
-    snprintf(fval, REPORT_FIELD_SIZE, "%.6g", delta);
-    posn = (s16)(6 + strlen(x_T_intro) + strlen(fval) );
-  } else if (g_enable_output) {
-    /* Delta is positive */
-    printf("%s= T + ", x_T_intro);
-    snprintf(fval, REPORT_FIELD_SIZE, "%.6g", delta);
-    posn = (s16)(6 + strlen(x_T_intro) + strlen(fval) );
-  }
-
-  if (g_enable_output) {
-    if (g_relative_x) {
-      width = 12 + 6 + 5;  /* "for x = T + ", 6 digits, decimal, "e-12" */
-    } else {
-      width = 8 + k_usable_digits + 6; /* "for x = ", digits, sign/dec/expon */
-    }
-    printf("%s", fval);
-
-    /* Add any extra chars that came from the equation being larger than its
-       allocated space */
-    posn = (s16)(posn + justify_overflow);
-    /* Add blank space to fill the width */
-    for(i=posn; i<width; i++) {
-      printf(" ");
-    }
-
-    /* Now we're past the printing of (exact match) and/or x, T, delta values
-       and can proceed with additional columns */
-    if (g_enable_output && g_wide_output) {
-      /* Show delta as ratio with respect to T */
-      ries_dif ratio;
-      char temp[REPORT_FIELD_SIZE];
-      ratio = 0;
-      if (delta != 0) {
-        ratio = (ries_dif) (FABS(g_target / delta));
-      }
-      if (delta == 0) {
-        snprintf(temp, REPORT_FIELD_SIZE, "%s", "(1 part in infinity)");
-      } else if (ratio < 100) {
-        int r10, r1;
-        r10 = (int) ((ratio * 10) + 0.5);
-        r1 = r10 % 10; r10 = (r10-r1) / 10;
-        snprintf(temp, REPORT_FIELD_SIZE, "(1 part in %d.%d)", r10, r1);
-      } else if (ratio < 100000000) {
-        snprintf(temp, REPORT_FIELD_SIZE,
-                                       "(1 part in %d)", ((int) (ratio+0.5)));
-      } else {
-        snprintf(temp, REPORT_FIELD_SIZE, "(1 part in %.3e)", ratio);
-      }
-      printf("%-22s", temp);
-    }
-
-    printf(" {%d}\n", cost);
-  }
+  if (g_enable_output) print_match_row(l_fmt, r_fmt, root, delta, cost);
+  if (delta == 0) got_exact = B_TRUE;
 
   g_num_matches++;
 
@@ -7849,39 +7454,19 @@ void setup_abc_mmw(void)
   }
 } /* End of setup.abc_mmw */
 
-const char * seft_names[3] = {
-  "Explicit values",
-  "Functions of one argument",
-  "Functions of two arguments",
-};
-
-/* Show the set of symbols that is defined, along with seft, weight,
-   definition, etc. */
 void show_symset(void)
 {
-  int i, seft;
-  const char * def;
-
-  for(seft = 'a'; seft <= 'c'; seft++) {
-    printf("%s:\n", seft_names[seft-'a']);
-    printf(" sym seft wght name description\n");
-    for (i=0; i<SYMBOL_RANGE; i++) {
-      if (!(IS_PHANTOM(i)) && (sym_attrs[i].seft == seft) && (sym_attrs[i].sa_alwd)) {
-        printf("  %c    %c   %2d   %-4s", i, sym_attrs[i].seft,
-          sym_attrs[i].sa_wgt, sym_attrs[i].sa_name);
-        def = sym_attrs[i].defn;
-        if (def == 0) {
-          def = sym_attrs[i].desc;
-        }
-        if (def) {
-          printf(" %s", def);
-        }
-        printf("\n");
-      }
+  struct ries_symbol_info symbols[SYMBOL_RANGE] = {0};
+  for (int i = 0; i < SYMBOL_RANGE; i++) {
+    if (!IS_PHANTOM(i) && sym_attrs[i].sa_alwd) {
+      const sym_attr_block *s = &sym_attrs[i];
+      symbols[i] = (struct ries_symbol_info) {
+        s->seft, s->sa_wgt, s->sa_name, s->defn ? s->defn : s->desc
+      };
     }
-    printf("\n");
   }
-} /* End of show.symset */
+  ries_print_symbols(symbols, write_output);
+}
 
 /* Initialize numerics (values of constants)
    For initialization of printf format strings, see init_formats */
@@ -8189,11 +7774,10 @@ void init2(void)
     sym_attrs[i].seft = 0;
     sym_attrs[i].defn = 0;
     sym_attrs[i].desc = 0;
-    sym_attrs[i].def_given = 0;
     sym_attrs[i].def_needed = 0;
     sym_attrs[i].sa_known = 0;
   }
-  used_trig = used_atan1 = used_atan2 = 0;
+  used_atan1 = used_atan2 = 0;
   n_asym = n_bsym = n_csym = 0;
   weight_base = 10;
   g_addsym_seq = 0;
@@ -9480,8 +9064,7 @@ int main(int nargs, char *argv[])
       time_flt tsec = gettime();
       if (debug_y
       || ((tsec > 2.0) && g_allow_slow_message)) {
-        printf("  Still searching: %11s expr and %.3f sec so far...     \r",
-          pf_intfloat_wid(search.total, 11), tsec);
+        ries_print_progress(search.total, tsec, write_output);
         fflush(stdout);
       }
     }
