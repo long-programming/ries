@@ -12,9 +12,14 @@ void ries_profiles_free(struct ries_profile *profiles);
 
 int ries_parse_decimal(const char *input, int (*native)(char *, size_t));
 
-/* Record the first operand length at each complete postfix prefix.
-   Return the final stack depth, or -1 on underflow. Both arrays have len entries. */
-ptrdiff_t ries_postfix_splits(const unsigned char *effects, size_t *left_lengths, size_t len);
+/* Rewrite the two postfix buffers in place. Return the original LHS stack depth,
+   or -1 on underflow. The native callbacks evaluate the square-root branch and
+   print optional debug output while both strings are terminated. */
+ptrdiff_t ries_solve_for_x(unsigned char *lhs, size_t len, const unsigned char *effects,
+                          size_t *left_lengths, unsigned char *rhs, size_t capacity,
+                          int (*negative_root)(unsigned char *, unsigned char *, int announce),
+                          void (*trace)(unsigned char *, unsigned char *, size_t,
+                                        const char *, const char *));
 
 /* The verifier owns the parsed decimal and trigonometric scale.
    A null scale selects sinpi/cospi/tanpi. The offset is relative to the
