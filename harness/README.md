@@ -146,3 +146,47 @@ cc -O2 -DRIES_WANT_LDBL -I. ries.c harness/profile-verifier.c \
     -ldl -lpthread -lm -o /tmp/ries-profile-verifier
 taskset -c 8 /tmp/ries-profile-verifier -p -F0 1.25331413731550025 -s -l1
 ```
+
+## Profiling the C expression search
+
+On `main` at `f61f4cc`, the recursive postfix expression generator (`ge_2`) accounted for more samples than any other C function on both searches. Sampling the instruction pointer every 501 µs across 48 Gaussian searches and one deep search gave 7,527 and 11,369 resolved samples respectively. The percentages below are shares of the whole process. The symbol loop is a subset of `ge_2` (lines 9176–9253 of that revision).
+
+| Sample location | Gaussian, level 1 | Deep, level 4 |
+| --- | ---: | ---: |
+| Rust index insertion | 19.5% | 40.3% |
+| C expression generator | 15.7% | 11.8% |
+| ↳ Next-symbol loop | 10.0% | 6.9% |
+| C expression evaluation (`exec`) | 10.2% | 7.8% |
+| C tree insertion (`bt_insert`) | 5.1% | 8.9% |
+
+The old loop checked every symbol of the required stack effect at each prefix. The Rust selector builds masks for the configured weights and pruning rules once, then intersects them with the active occurrence limits and the first-symbol restriction on the left-hand side. The generator visits the surviving bits in registration order. Ordered debug traces can still report each rejected symbol and its first rejection reason.
+
+### Paired benchmark
+
+Both binaries used GCC 15.2.0 with `-O2 -DRIES_WANT_LDBL` and Rust 1.100.1 in release mode. Each pair ran on logical CPU 8 of a Ryzen 9 5950X, with alternating build order. Wall time includes launching a fresh process under GNU time, which recorded peak RSS. Each sample used the standard harness arguments, with no profiler attached. [Individual trials](baselines/2026-12-10-symbol-selection.csv)
+
+| Workload | Pairs | Main median (`f61f4cc`) | Rust selector median (`fe4d4e4`) | Median peak RSS, main → port |
+| --- | ---: | ---: | ---: | ---: |
+| Gaussian | 32 | 81.17 ms | 78.39 ms | 9,056 → 9,138 KiB |
+| Deep | 10 | 5.640 s | 5.510 s | 197,676 → 197,634 KiB |
+| Shallow neighbors | 24 | 1.706 ms | 1.701 ms | 4,170 → 4,262 KiB |
+
+The Gaussian median fell 3.4% and the deep median fell 2.3%. The port finished sooner in all 32 Gaussian pairs and nine of the ten deep pairs. Shallow search times differed by about 0.005 ms.
+
+| Workload | Expressions | Dead ends | Pairs compared | Verifier calls | Ranked matches | Best verified absolute error |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gaussian | 131,872 | 2,018,498 | 122,342 | 1,789 | 3 | 1.20788264241e−18 |
+| Deep | 8,425,880 | 118,389,397 | 5,066,266 | 30 | 23 | 7.71144621458e−12 |
+| Shallow neighbors | 269 | 7,527 | 502 | 5 | 5 | 1.83729435364e−3 |
+
+The two builds printed the same equations, offsets, order, and search counters on every timed trial. The independent harness recalculated the errors on both binaries. An additional comparison of 66 CLI configurations in each native precision matched stdout, stderr and exit status after removing elapsed time. It covered the three shallow closer-match regressions, numeric anagrams, custom weights, limits and 107,246 symbol visits under ordered debug tracing.
+
+### Source size
+
+| Production scope | Main lines / bytes | Port lines / bytes |
+| --- | ---: | ---: |
+| Prefix pruning and symbol selection, including C glue and Rust ABI | 269 / 8,820 | 258 / 8,836 |
+| Same scope with the old disabled alternative removed | 236 / 7,750 | 258 / 8,836 |
+| Whole solver, including all production Rust and C headers | 12,992 / 476,504 | 12,982 / 476,527 |
+
+The scoped count covers `ge_2` from stack-effect selection through the recursion loop, plus registration, mask iteration, declarations, the selector header, and production Rust. The first count includes the old `#if 0` branch. The second counts only its live alternative. Whole-solver totals exclude tests, harness code, and benchmark data. The original C source contained 12,589 lines and 462,229 bytes.
