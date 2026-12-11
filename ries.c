@@ -6528,254 +6528,58 @@ s16 eval(symbol * expr, ries_val * val, ries_dif * dx, ries_tgs * tags,
   return 0;
 } /* End of eval */
 
-/* try.solve does most of the algebraic manipulation to convert an
-equation into the form "x = ...". If there are multiple x's in the
-input, it doesn't notice and simply pushes the extra ones to the RHS.
-  There are a few special things to note:
-  * The handling of [<l>s]=[<r>] deals with a branch case: when
-transforming this to [<l>]=[<r>q], the signs might disagree. An
-example is shown by "ries 0.8183431428522" which finds [x3-s]=[pf+].
-After removing 's' and adding 'q' it calls eval() on the resulting
-expressions and if their signs disagree, it negates the RHS to give
-[<l>]=[<r>qn].
-  * The sqrt sign check and others like it are subject to inaccuracies
-if eval() is using g_target instead of the root of the current
-equation as found by newton(). We could improve this by changing
-exec.x temporarily, and restoring it afterwards the way newton() does;
-or by making the exec.x an explicit parameter of eval().
-  * Most seft-c operators can be solved by appending arg2 to the RHS,
-by manipulating the lhs and rhs strings in-place. [L] is an exception:
-[<a><b>L]=[<c>] must be converted into [<a>]=[<b><c>^], and it uses an
-extra temp buffer "rtmp[]".
- */
 #define TS_ALLOC_L EXPR_ALLOC
 #define TS_ALLOC_R (EXPR_ALLOC*4)
-void try_solve(symbol * l, symbol * r,
-  symbol * l_out, int l_len, symbol * r_out, int r_len)
+
+static void trace_rewrite(symbol *lhs, symbol *rhs, size_t left,
+                          const char *before, const char *after)
 {
-  symbol lhs[TS_ALLOC_L];
-  symbol effects[TS_ALLOC_L];
+  printf("transforming: ");
+  eqn_print_infix(lhs, rhs);
+  printf("\n  by %s", before);
+  if (*after) {
+    symbol arg[TS_ALLOC_L];
+    symstrncpy0(arg, lhs + left, symstrlen(lhs) - left);
+    expr_print_infix(arg, 0);
+    printf("%s", after);
+  }
+  putchar('\n');
+}
+
+/* Keep the branch choice at the native evaluator's current x and precision. */
+static int negative_sqrt_branch(symbol *lhs, symbol *rhs, int announce)
+{
+  ries_val left, right;
+  eval(lhs, &left, 0, 0, 0, 0);
+  eval(rhs, &right, 0, 0, 0, 0);
+  if (left * right < 0) {
+    if (debug_S && announce) printf("  then negating the right side so the signs agree\n");
+    return 1;
+  }
+  return 0;
+}
+
+void try_solve(symbol *l, symbol *r, symbol *l_out, int l_len, symbol *r_out, int r_len)
+{
+  symbol lhs[TS_ALLOC_L], effects[TS_ALLOC_L], rhs[TS_ALLOC_R] = {0};
   size_t left_lengths[TS_ALLOC_L] = {0};
-  symbol part2[TS_ALLOC_L];
-  symbol rhs[TS_ALLOC_R];
-  symbol tmpc[TS_ALLOC_R];
-
-  unsigned int l1;
-
-  symstrncpy0(lhs, l, TS_ALLOC_L);
+  size_t len = symstrncpy0(lhs, l, TS_ALLOC_L) - 1;
   symstrncpy0(rhs, r, TS_ALLOC_R);
-  /* printf("try.solve [%s]:[%s]\n", lhs, rhs); */
+  for (size_t i = 0; i < len; i++) effects[i] = sym_attrs[lhs[i]].seft;
 
-  /* Each transformation peels back to a prefix of this same LHS. */
-  size_t length = symstrlen(lhs);
-  for (size_t i = 0; i < length; i++) effects[i] = sym_attrs[lhs[i]].seft;
-  ptrdiff_t depth = ries_postfix_splits(effects, left_lengths, length);
+  ptrdiff_t depth = ries_solve_for_x(lhs, len, effects, left_lengths, rhs, sizeof rhs,
+                                    negative_sqrt_branch, debug_S ? trace_rewrite : NULL);
   if (depth <= 0) {
-    printf("endstack %s\nendstack err %d\n", length ? "underflow" : "null",
-           length ? ERR_EVAL_STACK_UNDERFLOW : ERR_ES_NULL_EXPRESSION);
+    printf("endstack %s\nendstack err %d\n", len ? "underflow" : "null",
+           len ? ERR_EVAL_STACK_UNDERFLOW : ERR_ES_NULL_EXPRESSION);
   } else if (depth > 1) {
     printf("expr_break incomplete (sp=%td)\n", depth);
   }
-  while (depth == 1 && length != 0) {
-    symbol op = lhs[length-1];
-    size_t left = left_lengths[length-1];
-    if (effects[length-1] == 'c') {
-      symstrncpy0(part2, lhs+left, length-left);
-    }
-
-    /* -------------------- Seft c symbols -------------------- */
-    if (op == '+') {
-      if (debug_S) {
-        printf("transforming: ");
-        eqn_print_infix(lhs, rhs);
-        printf("\n  by subtracting '");
-        expr_print_infix(part2, 0);
-        printf("' from both sides\n");
-      }
-      symstrncat(rhs, part2, TS_ALLOC_R);
-      symstrncat(rhs, ((symbol *) "-"), TS_ALLOC_R);
-      /* printf("now [%s]:[%s]\n", lhs, rhs); */
-    } else if (op == '-') {
-      if (debug_S) {
-        printf("transforming: ");
-        eqn_print_infix(lhs, rhs);
-        printf("\n  by adding '");
-        expr_print_infix(part2, 0);
-        printf("' to both sides\n");
-      }
-      symstrncat(rhs, part2, TS_ALLOC_R);
-      symstrncat(rhs, ((symbol *) "+"), TS_ALLOC_R);
-    } else if (op == '*') {
-      if (debug_S) {
-        printf("transforming: ");
-        eqn_print_infix(lhs, rhs);
-        printf("\n  by dividing both sides by '");
-        expr_print_infix(part2, 0);
-        printf("'\n");
-      }
-      symstrncat(rhs, part2, TS_ALLOC_R);
-      symstrncat(rhs, ((symbol *) "/"), TS_ALLOC_R);
-    } else if (op == '/') {
-      if (debug_S) {
-        printf("transforming: ");
-        eqn_print_infix(lhs, rhs);
-        printf("\n  by multiplying both sides by '");
-        expr_print_infix(part2, 0);
-        printf("'\n");
-      }
-      symstrncat(rhs, part2, TS_ALLOC_R);
-      symstrncat(rhs, ((symbol *) "*"), TS_ALLOC_R);
-    } else if (op == '^') {
-      if (debug_S) {
-        printf("transforming: ");
-        eqn_print_infix(lhs, rhs);
-        printf("\n  by taking the '");
-        expr_print_infix(part2, 0);
-        printf("' root of both sides\n");
-      }
-      symstrncat(rhs, part2, TS_ALLOC_R);
-      symstrncat(rhs, ((symbol *) "v"), TS_ALLOC_R);
-    } else if (op == 'L') {
-      /* [<p1><p2>L] = [<r>]  log to base <part2> of <part1> = <rhs>
-         [<p1>] = [<p2><r>^]  <part1> = <part2> ^ <rhs> */
-      symbol rtmp[TS_ALLOC_R];
-
-      if (debug_S) {
-        printf("transforming: ");
-        eqn_print_infix(lhs, rhs);
-        printf("\n  by raising '");
-        expr_print_infix(part2, 0);
-        printf("' to the power of both sides\n");
-      }
-      symstrncpy0(rtmp, part2, TS_ALLOC_R);
-      symstrncat(rtmp, rhs, TS_ALLOC_R);
-      symstrncat(rtmp, ((symbol *) "^"), TS_ALLOC_R);
-      symstrncpy0(rhs, rtmp, TS_ALLOC_R);
-    } else if (op == 'v') {
-      if (debug_S) {
-        printf("transforming: ");
-        eqn_print_infix(lhs, rhs);
-        printf("\n  by raising both sides to the '");
-        expr_print_infix(part2, 0);
-        printf("' power\n");
-      }
-      symstrncat(rhs, part2, TS_ALLOC_R);
-      symstrncat(rhs, ((symbol *) "^"), TS_ALLOC_R);
-
-    /* -------------------- Seft b symbols -------------------- */
-
-    } else if (op == 'E') {
-      if (debug_S) {
-        printf("transforming: ");
-        eqn_print_infix(lhs, rhs);
-        printf("\n  by taking the natural logarithm of both sides\n");
-      }
-      symstrncat(rhs, ((symbol *) "l"), TS_ALLOC_R);
-      /* printf("now [%s]:[%s]\n", lhs, rhs); */
-    } else if (op == 'l') {
-      if (debug_S) {
-        printf("transforming: ");
-        eqn_print_infix(lhs, rhs);
-        printf("\n  by raising e to the power of both sides\n");
-      }
-      symstrncat(rhs, ((symbol *) "E"), TS_ALLOC_R);
-    } else if (op == 'n') {
-      if (debug_S) {
-        printf("transforming: ");
-        eqn_print_infix(lhs, rhs);
-        printf("\n  by negating both sides\n");
-      }
-      symstrncat(rhs, ((symbol *) "n"), TS_ALLOC_R);
-    } else if (op == 'q') {
-      if (debug_S) {
-        printf("transforming: ");
-        eqn_print_infix(lhs, rhs);
-        printf("\n  by squaring both sides\n");
-      }
-      symstrncat(rhs, ((symbol *) "s"), TS_ALLOC_R);
-    } else if (op == 'r') {
-      if (debug_S) {
-        printf("transforming: ");
-        eqn_print_infix(lhs, rhs);
-        printf("\n  by taking the reciprocal of both sides\n");
-      }
-      symstrncat(rhs, ((symbol *) "r"), TS_ALLOC_R);
-    } else if (op == 's') {
-      ries_val lsqrt, rsqrt;
-      if (debug_S) {
-        printf("transforming: ");
-        eqn_print_infix(lhs, rhs);
-        printf("\n  by taking the square root of both sides\n");
-      }
-      symstrncat(rhs, ((symbol *) "q"), TS_ALLOC_R);
-      /* Since we took a square root, we now have to ensure that both
-         sides of the equation agree as to which square root (positive
-         or negative) generates the match. For example, one answer
-         given for 0.8183431428522 is "(x-3)^2 = phi+pi"; when solving
-         we'd get "x = sqrt(phi+pi)+3" unless we do these tests. */
-      /* %%% These calls to eval() would benefit from using the Newton root,
-         which will have already been computed when try.solve is called */
-      lhs[left] = 0;
-      eval(lhs, &lsqrt, 0, 0, 0, 0);
-      eval(rhs, &rsqrt, 0, 0, 0, 0);
-      /* printf("post-sqrt %17.15g = %s ?= %s = %17.15g\n", lsqrt, lhs, rhs, rsqrt); */
-      if (lsqrt * rsqrt < 0) {
-        if (debug_S) {
-          printf("  then negating the right side so the signs agree\n");
-        }
-        symstrncat(rhs, ((symbol *) "n"), TS_ALLOC_R);
-      }
-
-    } else if (op == 'W') {
-
-      /* The inverse of y=W(x) is x=w e^y, thus we solve this one by
-      /  changing "W(x)=RHS" by "x = RHS*e^RHS". This causes the RHS
-      /  to become more than twice as long. In theory if the LHS is of
-      /  the form [xWWWWW], TS_ALLOC_R would need to be something like
-      /  TS_ALLOC_L*2^(TS_ALLOC_L+1). We're not going to do that so
-      /  instead we declare TS_ALLOC_R to be something like 4*EXPR_ALLOC,
-      /  and we check to see if there is enough room to generate a
-      /  "RHS*e^RHS" here. */
-      l1 = symstrlen(rhs) * 2 + 2;
-      if (l1 >= TS_ALLOC_R) {
-        /* We can't handle this 'W', so we're done solving. */
-        break;
-      } else {
-        if (debug_S) {
-          printf("transforming: ");
-          eqn_print_infix(lhs, rhs);
-          printf("\n  by replacing 'W(a) = b' with 'a = b e^b'\n");
-        }
-        /* if (debug_S){printf(">> start: lhs=[%s], rhs=[%s]\n",lhs,rhs);} */
-        /* Keep a copy of the RHS prior to manipulation */
-        symstrncpy0(tmpc, rhs, TS_ALLOC_R);
-        /* if (debug_S) { printf(">> step1 tmpc=[%s]\n", tmpc); } */
-        /* Add the entire thing to the end, e.g. [1pq+] becomes [1pq+1pq+] */
-        symstrncat(rhs, tmpc, TS_ALLOC_R);
-        /* if (debug_S) { printf(">> step2 rhs=[%s]\n", rhs); } */
-        /* Add an 'E' and a '*', so we have [1pq+1pq+E*] */
-        symstrncat(rhs, (symbol *) "E*", TS_ALLOC_R);
-        /* if (debug_S) { printf(">> step3 rhs=[%s]\n", rhs); } */
-      }
-
-    /* ------------------ Unhandled symbols ------------------- */
-    /* Some symbols, e.g. sine and tangent, are not tested for at
-       all. These functions have no inverse in RIES, so they cannot
-       be moved to the right-hand-side. */
-
-    } else {
-      /* We get here if the symbol 'op' is not one of the handled symbols */
-      break;
-    }
-    length = left;
-    lhs[length] = 0;
-  }
-
   if (l_out && r_out) {
     symstrncpy0(l_out, lhs, l_len);
     symstrncpy0(r_out, rhs, r_len);
   }
-} /* End of try.solve */
+}
 
 #define NEWTON_MAX_ITER 12
 

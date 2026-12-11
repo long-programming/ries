@@ -6,6 +6,7 @@ mod index;
 mod profile;
 mod rules;
 mod select;
+mod solve;
 mod structure;
 use decimal::Decimal;
 pub use eval::eval;
