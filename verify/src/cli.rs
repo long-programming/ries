@@ -107,6 +107,7 @@ pub struct Command {
     count: usize,
     words: *const Arg,
     modifier: c_int,
+    separator: u8,
     number: f64,
 }
 
@@ -119,6 +120,7 @@ impl Command {
             count: 0,
             words: ptr::null(),
             modifier: 0,
+            separator: 0,
             number: 0.0,
         }
     }
@@ -218,9 +220,56 @@ impl Frame {
     }
 }
 
+// A multi-word option can yield multiple native updates. Decode one at a time
+// so a later error cannot change previously applied settings.
+struct SymbolOptions {
+    kind: OptionId,
+    words: Frame,
+    separator: u8,
+}
+
+impl SymbolOptions {
+    unsafe fn next(&mut self) -> Option<Command> {
+        while let Some(word) = self.words.pop() {
+            let bytes = CStr::from_ptr(word).to_bytes();
+            if matches!(self.kind, SymbolNames) {
+                match bytes {
+                    [b':', symbol, b':', marker] if symbol == marker && self.separator == b' ' => {
+                        self.separator = *marker;
+                    }
+                    [b':', symbol, b':', ..] => {
+                        return Some(Command {
+                            value: word.add(3),
+                            modifier: (*symbol).into(),
+                            separator: self.separator,
+                            ..Command::new(RenameSymbol, word)
+                        })
+                    }
+                    _ => return Some(Command::new(InvalidSymbolName, word)),
+                }
+            } else {
+                let prefix = bytes
+                    .iter()
+                    .take_while(|&&c| c == b'.' || c.is_ascii_digit())
+                    .count();
+                let [b':', symbol, ..] = &bytes[prefix..] else {
+                    return Some(Command::new(InvalidSymbolWeight, word));
+                };
+                return Some(Command {
+                    modifier: (*symbol).into(),
+                    number: libc::strtod(word, ptr::null_mut()),
+                    ..Command::new(ReweightSymbol, word)
+                });
+            }
+        }
+        None
+    }
+}
+
 pub struct Cli {
     frames: Vec<Frame>,
     profiles: Vec<Profile>,
+    symbols: Option<SymbolOptions>,
     default: Option<CString>,
     initial: Option<Arg>,
 }
@@ -254,7 +303,14 @@ impl Cli {
     }
 
     unsafe fn next(&mut self) -> Option<Command> {
-        while let Some(frame) = self.frames.last_mut() {
+        loop {
+            if let Some(symbols) = &mut self.symbols {
+                if let Some(command) = symbols.next() {
+                    return Some(command);
+                }
+                self.symbols = None;
+            }
+            let frame = self.frames.last_mut()?;
             let Some(spelling) = self.initial.take().or_else(|| frame.pop()) else {
                 self.frames.pop();
                 continue;
@@ -274,6 +330,17 @@ impl Cli {
                 [b'-', b'p', ..] => spelling.add(2),
                 _ => {
                     let mut command = frame.decode(spelling, name);
+                    if matches!(command.option, SymbolNames | SymbolWeights) && command.count != 0 {
+                        self.symbols = Some(SymbolOptions {
+                            kind: command.option,
+                            words: Frame {
+                                next: command.words,
+                                len: command.count,
+                            },
+                            separator: b' ',
+                        });
+                        continue;
+                    }
                     if matches!(command.option, Version) {
                         command.value = self.default_arg().unwrap_or(ptr::null_mut());
                     }
@@ -284,7 +351,6 @@ impl Cli {
                 return Some(error);
             }
         }
-        None
     }
 }
 
@@ -310,6 +376,7 @@ pub unsafe extern "C" fn ries_cli_new(count: usize, argv: *const Arg) -> *mut Cl
     Box::into_raw(Box::new(Cli {
         frames: vec![root],
         profiles: Vec::new(),
+        symbols: None,
         default,
         initial,
     }))
@@ -333,4 +400,46 @@ pub unsafe extern "C" fn ries_cli_next(cli: &mut Cli, out: *mut Command) -> c_in
 #[no_mangle]
 pub unsafe extern "C" fn ries_cli_free(cli: *mut Cli) {
     drop(Box::from_raw(cli));
+}
+
+/// # Safety
+/// flags holds all 128 ASCII slots and text is a C string.
+#[no_mangle]
+pub unsafe extern "C" fn ries_enable_debug(flags: &mut [u8; 128], text: *const c_char) {
+    // Lowercase a–l select the right side, uppercase A–L the left side.
+    for &c in CStr::from_ptr(text).to_bytes() {
+        match c {
+            b'a'..=b'l' => flags[c.to_ascii_uppercase() as usize] |= 1,
+            b'A'..=b'L' => flags[c as usize] |= 2,
+            b'm'..=b'z' | b'M' | b'N' | b'Q' | b'S' | b'0' => flags[c as usize] = 1,
+            _ => (),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_flags_accumulate_per_side_and_ignore_unknown_bytes() {
+        let mut flags = [0; 128];
+        unsafe {
+            ries_enable_debug(&mut flags, c"acAkq!Zm".as_ptr());
+            ries_enable_debug(&mut flags, c"kLQ0".as_ptr());
+        }
+        assert_eq!(
+            (
+                flags[b'A' as usize],
+                flags[b'C' as usize],
+                flags[b'K' as usize],
+                flags[b'L' as usize]
+            ),
+            (3, 1, 1, 2)
+        );
+        for c in b"qQ0m" {
+            assert_eq!(flags[*c as usize], 1);
+        }
+        assert_eq!(flags[b'Z' as usize], 0);
+    }
 }

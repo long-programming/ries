@@ -3476,48 +3476,49 @@ long g_exec_calls;
 long g_cv_calls;
 
 /* debugging options: */
+static unsigned char debug_flags[128];
 /* numbers from "ries -l2 2.5063141592653589 -DJ | wc -l"   */
-s16 debug_S; /*  try.solve                                    100    */
-s16 debug_s; /*  report.match: "show work"                    277    */
+#define debug_S debug_flags['S'] /*  try.solve                                    100    */
+#define debug_s debug_flags['s'] /*  report.match: "show work"                    277    */
              /*       (values of all subexpressions)                 */
-s16 debug_N; /*  eval: sym, x and dx at each step             461    */
-s16 debug_n; /*  newton: x and dx at each step                136    */
-s16 debug_o; /*  check.match entry                         539235    */
-s16 debug_p; /*  infix.preproc                                112    */
-s16 debug_Q; /*  cv.simplify                                   51    */
-s16 debug_q; /*  check.match past 1st-stage test              140    */
-s16 debug_m; /*  ms_push, ms_pop, ms_peek, ms_undo       10247603    */
-s16 debug_r; /*  exec                                     1806085    */
+#define debug_N debug_flags['N'] /*  eval: sym, x and dx at each step             461    */
+#define debug_n debug_flags['n'] /*  newton: x and dx at each step                136    */
+#define debug_o debug_flags['o'] /*  check.match entry                         539235    */
+#define debug_p debug_flags['p'] /*  infix.preproc                                112    */
+#define debug_Q debug_flags['Q'] /*  cv.simplify                                   51    */
+#define debug_q debug_flags['q'] /*  check.match past 1st-stage test              140    */
+#define debug_m debug_flags['m'] /*  ms_push, ms_pop, ms_peek, ms_undo       10247603    */
+#define debug_r debug_flags['r'] /*  exec                                     1806085    */
              /*  ge.2:                           UPPERCASE  lowercase
                                                    for LHS   for rhs */
              /*    exec:                                             */
-s16 debug_A; /*      prune partial exec error        42836     87770 */
-s16 debug_B; /*      prune partial 0 or dx near 0     3173      2714 */
-s16 debug_C; /*      prune partial noninteger        81056    697227 */
+#define debug_A debug_flags['A'] /*      prune partial exec error        42836     87770 */
+#define debug_B debug_flags['B'] /*      prune partial 0 or dx near 0     3173      2714 */
+#define debug_C debug_flags['C'] /*      prune partial noninteger        81056    697227 */
              /*              (using command: "ries -l2 1047 -i -DC") */
-s16 debug_D; /*      prune partial overflow           1751      4350 */
+#define debug_D debug_flags['D'] /*      prune partial overflow           1751      4350 */
              /*    full expr:                                        */
-s16 debug_E; /*      prune expr already in database 102356    272746 */
-s16 debug_F; /*      canon.val                      349368    848882 */
+#define debug_E debug_flags['E'] /*      prune expr already in database 102356    272746 */
+#define debug_F debug_flags['F'] /*      canon.val                      349368    848882 */
              /*   (use: ries -l2 2.50631415926 --canon-reduction nr25 -DF) */
-s16 debug_G; /*      insert                          96112     97337 */
-s16 debug_0; /*      dump entire database                    1712490 */
+#define debug_G debug_flags['G'] /*      insert                          96112     97337 */
+#define debug_0 debug_flags['0'] /*      dump entire database                    1712490 */
              /*    partial expr:                                     */
-s16 debug_H; /*      rules                          409175    816240 */
-s16 debug_I; /*      symbols to try                3904331   7759741 */
-s16 debug_J; /*        prune complexity            2579116   5102516 */
-s16 debug_K; /*        prune rules                  257302    558199 */
-s16 debug_L; /*        prune symcount                61994    114453 */
+#define debug_H debug_flags['H'] /*      rules                          409175    816240 */
+#define debug_I debug_flags['I'] /*      symbols to try                3904331   7759741 */
+#define debug_J debug_flags['J'] /*        prune complexity            2579116   5102516 */
+#define debug_K debug_flags['K'] /*        prune rules                  257302    558199 */
+#define debug_L debug_flags['L'] /*        prune symcount                61994    114453 */
              /*   (use: ries -l2 2.50631415926 '-O-+/^v*qsrlLeEpf' -Dl) */
              /*  ge_1:                                               */
-s16 debug_t; /*    entry                                    11017    */
-s16 debug_u; /*    rminw and rmaxw calculation              48895    */
-s16 debug_v; /*    expressions generated                     5525    */
-s16 debug_w; /*  gf_1                                       32922    */
-s16 debug_x; /*  add.rule                                      91    */
-s16 debug_y; /*  main loop                                    736    */
-s16 debug_z; /*    init and miscellaneous                      55    */
-s16 debug_M; /*    memory allocation                           46    */
+#define debug_t debug_flags['t'] /*    entry                                    11017    */
+#define debug_u debug_flags['u'] /*    rminw and rmaxw calculation              48895    */
+#define debug_v debug_flags['v'] /*    expressions generated                     5525    */
+#define debug_w debug_flags['w'] /*  gf_1                                       32922    */
+#define debug_x debug_flags['x'] /*  add.rule                                      91    */
+#define debug_y debug_flags['y'] /*  main loop                                    736    */
+#define debug_z debug_flags['z'] /*    init and miscellaneous                      55    */
+#define debug_M debug_flags['M'] /*    memory allocation                           46    */
 
 #define DBG_LHS 2
 #define DBG_RHS 1
@@ -3633,7 +3634,6 @@ void set_anagram(char * anagram);
 void init1(void);
 void init2(void);
 int unique_eqn(symbol * lhs, symbol * rhs, int addit);
-void set_debug_opts(char * str);
 void set_restrict_rat(void);
 void set_restrict_alg(int restrict_trig);
 void validate_types(void);
@@ -8258,12 +8258,7 @@ void init1(void)
   /    CANONVAL_NEGATE | CANONVAL_RECIPROCAL | CANONVAL_DIV2 | CANONVAL_MUL2 */
   g_canon_ops = 0;
 
-  debug_m = 0; debug_M = 0; debug_n = 0; debug_N = 0; debug_o = 0; debug_p = 0;
-  debug_Q = 0; debug_q = 0; debug_r = 0; debug_S = 0; debug_s = 0; debug_t = 0;
-  debug_u = 0; debug_v = 0; debug_w = 0; debug_x = 0; debug_y = 0;
-  debug_A = 0; debug_B = 0; debug_C = 0; debug_D = 0; debug_E = 0;
-  debug_F = 0; debug_G = 0; debug_H = 0; debug_I = 0; debug_J = 0;
-  debug_K = 0; debug_L = 0; debug_z = 0; debug_0 = 0;
+  memset(debug_flags, 0, sizeof(debug_flags));
 
   g_allow_slow_message = 1;
 
@@ -8539,60 +8534,6 @@ static int read_native_target(char *text, size_t last)
   g_target = target;
   return 1;
 }
-
-void set_debug_opts(char * str)
-{
-  char d;
-  while((d = *str)) {
-    switch(d) {
-    case 'a': debug_A |= DBG_RHS; break;
-    case 'b': debug_B |= DBG_RHS; break;
-    case 'c': debug_C |= DBG_RHS; break;
-    case 'd': debug_D |= DBG_RHS; break;
-    case 'e': debug_E |= DBG_RHS; break;
-    case 'f': debug_F |= DBG_RHS; break;
-    case 'g': debug_G |= DBG_RHS; break;
-    case 'h': debug_H |= DBG_RHS; break;
-    case 'i': debug_I |= DBG_RHS; break;
-    case 'j': debug_J |= DBG_RHS; break;
-    case 'k': debug_K |= DBG_RHS; break;
-    case 'l': debug_L |= DBG_RHS; break;
-    case 'm': debug_m = 1; break;
-    case 'M': debug_M = 1; break;
-    case 'n': debug_n = 1; break;
-    case 'N': debug_N = 1; break;
-    case 'o': debug_o = 1; break;
-    case 'p': debug_p = 1; break;
-    case 'q': debug_q = 1; break;
-    case 'r': debug_r = 1; break;
-    case 's': debug_s = 1; break;
-    case 't': debug_t = 1; break;
-    case 'u': debug_u = 1; break;
-    case 'v': debug_v = 1; break;
-    case 'w': debug_w = 1; break;
-    case 'x': debug_x = 1; break;
-    case 'y': debug_y = 1; break;
-    case 'z': debug_z = 1; break;
-    case 'A': debug_A |= DBG_LHS; break;
-    case 'B': debug_B |= DBG_LHS; break;
-    case 'C': debug_C |= DBG_LHS; break;
-    case 'D': debug_D |= DBG_LHS; break;
-    case 'E': debug_E |= DBG_LHS; break;
-    case 'F': debug_F |= DBG_LHS; break;
-    case 'G': debug_G |= DBG_LHS; break;
-    case 'H': debug_H |= DBG_LHS; break;
-    case 'I': debug_I |= DBG_LHS; break;
-    case 'J': debug_J |= DBG_LHS; break;
-    case 'K': debug_K |= DBG_LHS; break;
-    case 'L': debug_L |= DBG_LHS; break;
-    case 'Q': debug_Q = 1; break;
-    case 'S': debug_S = 1; break;
-    case '0': debug_0 = 1; break;
-    default: break;
-    }
-    str++;
-  }
-} /* End of set.debug_opts */
 
 /* Summary of how each of the restricted class options is implemented
 
@@ -8895,7 +8836,7 @@ static void apply_option(const struct ries_command *command)
     }
     case ShowWork: {
       /* Same as -Ds (sets debug_s flag) */
-      set_debug_opts((char *) "s");
+      ries_enable_debug(debug_flags, "s");
       return;
     }
     case SignificanceLossMargin: {
@@ -8912,93 +8853,51 @@ static void apply_option(const struct ries_command *command)
       }
       return;
     }
-    case SymbolNames: {
-      if (count) {
-        char space_sym = ' ';
-        /* Override the standard symbol names. Multiple arguments may
-           be given. */
-        for (size_t iarg = 0; iarg < count; ++iarg) {
-          char * a;
-          symbol sym;
-          a = words[iarg];
-          if (  (a[0] == ':') && a[1]
-             && (a[2] == ':') && (a[3]==a[1]) && (a[4] == 0)
-             && (space_sym == ' ')) {
-            /* This syntax is used to define a symbol that stands in for
-               blank space. */
-            space_sym = a[1];
-          } else if ((a[0] == ':') && a[1] && (a[2] == ':')) {
-            sym = (symbol) a[1];
-            if (strlen(a+3) <= MAX_SYM_NAME_LEN) {
-              str_remap(a+3, space_sym, ' ');
-              sym_attrs[sym].sa_name =
-              sym_attrs[sym].name_forth = a+3;
-              /* printf("setsym %c:%s\n", sym, a+3); */
-            } else {
-              printf("%s: Symbol name can be at most %d characters\n"
-                  "(I got '%s')\n", g_argv0, MAX_SYM_NAME_LEN, a+3);
-              print_end(-1);
-            }
-          } else {
-            printf("%s: --symbol-names argument syntax is :<sym>:name,"
-                                                              " for example\n"
-                "  :-:deme   to set name of '-' to 'deme'\n"
-                "  Instead I got '%s'\n", g_argv0, a);
-            print_end(-1);
-          }
-        }
-      } else {
-        printf(
-            "%s: --symbol-names should be followed by one or more tuples\n"
-            "  of the form <sym>:name, for example:\n"
-            "  :-:deme   to set name of '-' to 'deme'\n", g_argv0);
+    case RenameSymbol: {
+      symbol sym = (symbol)modifier;
+      if (strlen(value) > MAX_SYM_NAME_LEN) {
+        printf("%s: Symbol name can be at most %d characters\n"
+               "(I got '%s')\n", g_argv0, MAX_SYM_NAME_LEN, value);
         print_end(-1);
       }
+      str_remap(value, (char)command->separator, ' ');
+      sym_attrs[sym].sa_name = sym_attrs[sym].name_forth = value;
       return;
     }
-    case SymbolWeights: {
-      if (count) {
-        /* Override the standard symbol weights. Multiple arguments may
-           be given. */
-        for (size_t iarg = 0; iarg < count; ++iarg) {
-          char * a;
-          unsigned char argtmp[20];
-          int i; ries_dif w;
-          a = words[iarg];
-          ries_strncpy((char *) argtmp, a, 20);
-          /* Skip the numeric portion */
-          for(i=0;
-              (argtmp[i]=='.') || ((argtmp[i]>='0') && (argtmp[i]<='9'));
-              i++ ) {  }
-          if ((argtmp[i] == ':') && (argtmp[i+1])) {
-            argtmp[i++] = 0; /* Null-terminate the numeric portion by
-                                overwriting the ':' */
-            w = strtod((char *) argtmp, 0);
-            if (w <= MIN_SYMBOL_WEIGHT) {
-              printf("%s: Symbol weight may not be %f or less.\n",
-                g_argv0, MIN_SYMBOL_WEIGHT);
-              print_end(-1);
-            }
-            if (w > MAX_SYMBOL_WEIGHT) { w = MAX_SYMBOL_WEIGHT; }
-            /* printf("set weight of '%c' to %d\n", argtmp[i], (int) w); */
-            sym_attrs[argtmp[i]].preempt_weight = (s16) floor(w + 0.5);
-          } else {
-            printf("%s: --symbol-weights argument syntax is NUMBER:<sym>,"
-                                                              " for example\n"
-                "  12:^   to set weight of '^' to 12\n"
-                "  Instead I got '%s'\n", g_argv0, a);
-            print_end(-1);
-          }
-        }
-      } else {
-        printf(
-            "%s: --symbol-weights should be followed by one or more tuples\n"
-            "  of the form NUMBER:<sym>, for example"
-                             " 12:^   to set weight of '^' to 12\n", g_argv0);
+    case ReweightSymbol: {
+      double weight = command->number;
+      if (weight <= MIN_SYMBOL_WEIGHT) {
+        printf("%s: Symbol weight may not be %f or less.\n", g_argv0, MIN_SYMBOL_WEIGHT);
         print_end(-1);
       }
+      if (weight > MAX_SYMBOL_WEIGHT) { weight = MAX_SYMBOL_WEIGHT; }
+      sym_attrs[(symbol)modifier].preempt_weight = (s16)floor(weight + 0.5);
       return;
     }
+    case InvalidSymbolName:
+      printf("%s: --symbol-names argument syntax is :<sym>:name, for example\n"
+             "  :-:deme   to set name of '-' to 'deme'\n"
+             "  Instead I got '%s'\n", g_argv0, spelling);
+      print_end(-1);
+      return;
+    case InvalidSymbolWeight:
+      printf("%s: --symbol-weights argument syntax is NUMBER:<sym>, for example\n"
+             "  12:^   to set weight of '^' to 12\n"
+             "  Instead I got '%s'\n", g_argv0, spelling);
+      print_end(-1);
+      return;
+    case SymbolNames:
+      printf("%s: --symbol-names should be followed by one or more tuples\n"
+             "  of the form <sym>:name, for example:\n"
+             "  :-:deme   to set name of '-' to 'deme'\n", g_argv0);
+      print_end(-1);
+      return;
+    case SymbolWeights:
+      printf("%s: --symbol-weights should be followed by one or more tuples\n"
+             "  of the form NUMBER:<sym>, for example 12:^   to set weight of '^' to 12\n",
+             g_argv0);
+      print_end(-1);
+      return;
     case TrigArgumentScale: {
       ries_val t = native_option_value(command);
       if ((t >= 0.0) && (t < 100.0)) {
@@ -9059,7 +8958,7 @@ static void apply_option(const struct ries_command *command)
     }
     case Debug: {
       /* Debugging options */
-      set_debug_opts(value); /* +2 to skip the "-D" */
+      ries_enable_debug(debug_flags, value);
       return;
     }
     case EnableSymbols: {
