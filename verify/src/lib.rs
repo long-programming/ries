@@ -3,6 +3,7 @@ mod decimal;
 mod display;
 mod eval;
 mod index;
+mod messages;
 mod report;
 mod select;
 mod solve;

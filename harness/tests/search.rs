@@ -423,6 +423,16 @@ fn symbol_list_reports_custom_names_and_weights() {
 }
 
 #[test]
+fn eval_reports_the_previous_steps_before_a_stack_error() {
+    let out = run(&binary(), &["1.25", "--eval-expression", "x1", "x+"]);
+    let text = search_text(&out).unwrap();
+    assert!(
+        text.contains("1 = 1 int\nError: incomplete expression (1 item(s) remain on stack)\n\n")
+    );
+    assert!(text.contains("x = 1.25 (d/dx = 1) rat\nError -17 from eval: Stack underflow\n\n"));
+}
+
+#[test]
 fn infix_rendering_preserves_operand_order_and_names() {
     let out = run(
         &binary(),
