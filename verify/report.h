@@ -24,4 +24,13 @@ struct ries_search_stats {
 void ries_print_summary(int exact_note, int roundoff_note, const struct ries_legend *,
                         const struct ries_search_stats *, ries_output);
 void ries_print_progress(double generated, double seconds, ries_output);
+struct ries_symbol_info {
+    uint8_t effect;
+    int16_t weight;
+    const char *name, *description;
+};
+void ries_print_symbols(const struct ries_symbol_info symbols[256], ries_output);
+void ries_print_help(ries_output);
+void ries_print_version(const char *version, const char *precision, int nominal, int usable,
+                        int max_len, const char *profile, void (*math_details)(void), ries_output);
 #endif

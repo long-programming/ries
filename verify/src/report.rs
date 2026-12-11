@@ -277,6 +277,116 @@ pub extern "C" fn ries_print_progress(generated: f64, seconds: f64, emit: Output
     emit(msg.as_ptr(), msg.len());
 }
 
+#[no_mangle]
+pub extern "C" fn ries_print_help(emit: Output) {
+    let text = b"Usage:
+  ries [options] target-value
+
+Target value is required and may be any number. Options include:
+  -l3   Search further (``level-3 search'')
+  -x    Show matched values as ``x = value'' rather than ``x = T + epsilon''
+  -s    (Sort of) solve by transforming to ``x = ...'' form
+  -N+-/ Do not use symbols +, - or /
+  -S    Show list of all available symbols
+  -l    Restrict to Liouvillian solutions
+  -a    Restrict to algebraic solutions
+  -c    Restrict to ``constructible'' (straightedge and compass) solutions
+  -r    Restrict to rational solutions (-re for exact match)
+  -i    Restrict to integer solutions (-ie for exact match)
+
+There are many more options; get the full manual at mrob.com/ries
+";
+    emit(text.as_ptr(), text.len());
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ries_print_version(
+    version: *const c_char,
+    precision: *const c_char,
+    nominal: c_int,
+    usable: c_int,
+    max_len: c_int,
+    profile: *const c_char,
+    math_details: Option<extern "C" fn()>,
+    emit: Output,
+) {
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "Intel-64",
+        "x86" => "Intel-32",
+        "powerpc" | "powerpc64" => "PowerPC",
+        _ => "Unknown",
+    };
+    let mathlib = if math_details.is_some() {
+        "stand-alone"
+    } else {
+        "standard"
+    };
+    // These two names are build constants. Profile paths and symbol names are raw bytes.
+    let version = CStr::from_ptr(version).to_string_lossy();
+    let precision = CStr::from_ptr(precision).to_string_lossy();
+    let mut out = format!(
+        "ries version of {version}, Copyright (C) 2000-2026 Robert P. Munafo
+  architecture: {arch}
+  precision: {precision} ({nominal} nominal, {usable} usable)
+  mathlib: {mathlib}
+  candidate verification: Rust/MPFR (at least 256 bits)
+  MAX_ELEN == {max_len}
+"
+    )
+    .into_bytes();
+    if !profile.is_null() {
+        out.extend(b"  profile: ");
+        out.extend(CStr::from_ptr(profile).to_bytes());
+        out.push(b'\n');
+    }
+    if let Some(details) = math_details {
+        out.push(b'\n');
+        emit(out.as_ptr(), out.len());
+        out.clear();
+        details();
+    }
+    out.extend(b"\nRIES is provided under the GPL license v3. Source code at mrob.com/ries\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n");
+    emit(out.as_ptr(), out.len());
+}
+
+#[repr(C)]
+pub struct SymbolInfo {
+    effect: u8,
+    weight: i16,
+    name: *const c_char,
+    description: *const c_char,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ries_print_symbols(symbols: &[SymbolInfo; 256], emit: Output) {
+    let mut out = Vec::new();
+    for (effect, title) in [
+        (b'a', "Explicit values"),
+        (b'b', "Functions of one argument"),
+        (b'c', "Functions of two arguments"),
+    ] {
+        writeln!(out, "{title}:\n sym seft wght name description").unwrap();
+        for (op, sym) in symbols
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.effect == effect)
+        {
+            out.extend([b' ', b' ', op as u8]);
+            write!(out, "    {}   {:2}   ", effect as char, sym.weight).unwrap();
+            let name = CStr::from_ptr(sym.name).to_bytes();
+            out.extend(name);
+            spaces(&mut out, 4_usize.saturating_sub(name.len()));
+            if !sym.description.is_null() {
+                out.push(b' ');
+                out.extend(CStr::from_ptr(sym.description).to_bytes());
+            }
+            out.push(b'\n');
+        }
+        out.push(b'\n');
+    }
+    emit(out.as_ptr(), out.len());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

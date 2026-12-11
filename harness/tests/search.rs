@@ -402,6 +402,27 @@ fn wide_output_aligns_exact_and_approximate_matches() {
 }
 
 #[test]
+fn symbol_list_reports_custom_names_and_weights() {
+    let out = run(
+        &binary(),
+        &[
+            "-S",
+            "--symbol-names",
+            ":x:quantity",
+            "--symbol-weights",
+            "97:x",
+        ],
+    );
+    let text = search_text(&out).unwrap();
+    let row = "  x    a   97   quantity the variable of the equation";
+    assert!(text.lines().any(|line| line == row), "{text}");
+    assert!(
+        text.find(row) < text.find("Functions of one argument:"),
+        "{text}"
+    );
+}
+
+#[test]
 fn infix_rendering_preserves_operand_order_and_names() {
     let out = run(
         &binary(),

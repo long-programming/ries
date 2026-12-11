@@ -3689,90 +3689,31 @@ int main(int nargs, char *argv[]);
 
 char * pa_def_path;
 
+static void write_output(const uint8_t *text, size_t size)
+{
+  fwrite(text, 1, size, stdout);
+}
+
 void show_version(void)
 {
-  printf(
-    "ries version of %s, Copyright (C) 2000-2026 Robert P. Munafo\n",
-    RIES_VERSION);
-
-  printf(
-    "  architecture: %s\n",
-#ifdef __POWERPC__
-    "PowerPC"
-#else
-# ifdef __i386__
-    "Intel-32"
-# else
-#   ifdef __x86_64__
-    "Intel-64"
-#   else
-    "Unknown"
-#   endif
-# endif
-#endif
-  );
-
-  printf(
-    "  precision: %s (%d nominal, %d usable)\n",
 #ifdef RIES_VAL_LDBL
-    "long double",
+  const char *precision = "long double";
 #else
-    "double",
+  const char *precision = "double";
 #endif
-    k_nominal_digits, k_usable_digits
-  );
-
-  printf(
-    "  mathlib: %s\n",
 #ifdef RIES_USE_SA_M64
-  "stand-alone"
+  void (*math_details)(void) = msal_version_info;
 #else
-  "standard"
+  void (*math_details)(void) = NULL;
 #endif
-  );
-
-  printf("  candidate verification: Rust/MPFR (at least 256 bits)\n");
-  printf("  MAX_ELEN == %d\n", MAX_ELEN);
-
-  if (pa_def_path) {
-    printf("  profile: %s\n", pa_def_path);
-  }
-
-#ifdef RIES_USE_SA_M64
-  printf("\n");
-  msal_version_info();
-#endif
-
-  printf("\n");
-  printf("%s",
-"RIES is provided under the GPL license v3. Source code at mrob.com/ries\n"
-"This is free software; see the source for copying conditions.  There is NO\n"
-"warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n"
-  );
+  ries_print_version(RIES_VERSION, precision, k_nominal_digits, k_usable_digits,
+                     MAX_ELEN, pa_def_path, math_details, write_output);
 }
 
 void brief_help(void)
 {
-  printf("%s",
-"Usage:\n"
-"  ries [options] target-value\n"
-"\n"
-"Target value is required and may be any number. Options include:\n"
-"  -l3   Search further (``level-3 search'')\n"
-"  -x    Show matched values as ``x = value'' rather than ``x = T + epsilon''\n"
-"  -s    (Sort of) solve by transforming to ``x = ...'' form\n"
-"  -N+-/ Do not use symbols +, - or /\n"
-"  -S    Show list of all available symbols\n"
-); printf("%s",
-"  -l    Restrict to Liouvillian solutions\n"
-"  -a    Restrict to algebraic solutions\n"
-"  -c    Restrict to ``constructible'' (straightedge and compass) solutions\n"
-"  -r    Restrict to rational solutions (-re for exact match)\n"
-"  -i    Restrict to integer solutions (-ie for exact match)\n"
-"\n"
-"There are many more options; get the full manual at mrob.com/ries\n"
-);
-} /* End of brief.help */
+  ries_print_help(write_output);
+}
 
 /* -------------- formatting and conversion ------------------------------- */
 
@@ -5916,11 +5857,6 @@ s16 exec(metastack *ms, symbol op, s16 *undo_count, s16 do_dx)
 #define DISPLAY_CAP(n) (MAX_SYM_NAME_LEN * INFIX_CAP(n) + 1)
 
 static struct ries_display_symbols display_symbols;
-
-static void write_output(const uint8_t *text, size_t size)
-{
-  fwrite(text, 1, size, stdout);
-}
 
 static void format_expression(symbol *expr, int format, char *out, size_t capacity,
                               char *compact, size_t compact_capacity)
@@ -8479,39 +8415,19 @@ void setup_abc_mmw(void)
   }
 } /* End of setup.abc_mmw */
 
-const char * seft_names[3] = {
-  "Explicit values",
-  "Functions of one argument",
-  "Functions of two arguments",
-};
-
-/* Show the set of symbols that is defined, along with seft, weight,
-   definition, etc. */
 void show_symset(void)
 {
-  int i, seft;
-  const char * def;
-
-  for(seft = 'a'; seft <= 'c'; seft++) {
-    printf("%s:\n", seft_names[seft-'a']);
-    printf(" sym seft wght name description\n");
-    for (i=0; i<SYMBOL_RANGE; i++) {
-      if (!(IS_PHANTOM(i)) && (sym_attrs[i].seft == seft) && (sym_attrs[i].sa_alwd)) {
-        printf("  %c    %c   %2d   %-4s", i, sym_attrs[i].seft,
-          sym_attrs[i].sa_wgt, sym_attrs[i].sa_name);
-        def = sym_attrs[i].defn;
-        if (def == 0) {
-          def = sym_attrs[i].desc;
-        }
-        if (def) {
-          printf(" %s", def);
-        }
-        printf("\n");
-      }
+  struct ries_symbol_info symbols[SYMBOL_RANGE] = {0};
+  for (int i = 0; i < SYMBOL_RANGE; i++) {
+    if (!IS_PHANTOM(i) && sym_attrs[i].sa_alwd) {
+      const sym_attr_block *s = &sym_attrs[i];
+      symbols[i] = (struct ries_symbol_info) {
+        s->seft, s->sa_wgt, s->sa_name, s->defn ? s->defn : s->desc
+      };
     }
-    printf("\n");
   }
-} /* End of show.symset */
+  ries_print_symbols(symbols, write_output);
+}
 
 /* add.rule compares a pruning rule's attributes to the list of valid
 symbols; if the rule matches (i.e. if the set of permitted symbols
