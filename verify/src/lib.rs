@@ -36,7 +36,10 @@ pub use input::{Bound, InputError, Inputs};
 pub use messages::{search_advice, search_exhausted};
 pub use report::{print_help, print_progress, print_version};
 use rug::Float;
+pub use rules::pruning_rules;
 pub use scalar::Machine;
+pub use select::Alphabet;
+pub use walk::{Engine, Pass};
 
 pub struct Verifier {
     history: history::History,

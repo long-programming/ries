@@ -12,7 +12,7 @@ struct ries_stack {
   struct ries_operand *values;
   struct ries_position *history;
   size_t action_len, capacity, max_saved, max_actions;
-  void (*trace)(unsigned char, size_t, size_t, size_t, const struct ries_operand *);
+  const struct ries_machine *trace;
 };
 /* Constants are phi, e, pi, trig scale, trig magnitude limit, sin clip, -1/e, digits 1..9, significance threshold, its inverse, exp limit. */
 struct ries_machine {
@@ -24,7 +24,7 @@ struct ries_machine {
   size_t native_bytes;
   int (*math)(int, const union ries_raw *, const union ries_raw *, union ries_raw *);
   int (*angle_slope)(const union ries_raw *, const union ries_raw *, double, double, double *);
-  void (*trace)(unsigned char, int, const struct ries_operand *, const struct ries_operand *, const struct ries_operand *);
+  uint8_t trace;
 };
 void ries_format_native(const struct ries_machine *, char *, int, unsigned char, int, const union ries_raw *);
 /* Before initialization, constants[3..6] hold scale, cycles, sin clip and -1/e. */
@@ -33,11 +33,15 @@ struct ries_checks {
   union ries_raw min, max;
   double overflow, vanished;
   int16_t restriction, canon, find, side;
-  const int16_t *limits;
   const unsigned char *debug;
   long *exec_calls, *cv_calls;
   void (*prune)(int, const uint8_t *, const struct ries_operand *);
-  void (*visit)(uint8_t *, int16_t, int16_t, const struct ries_operand *, int);
+  int (*visit)(uint8_t *, int16_t, int16_t, const struct ries_operand *, int);
+};
+struct ries_engine {
+  struct ries_checks checks;
+  const struct ries_machine *machine;
+  struct ries_stack *stack;
 };
 struct ries_evaluation {
   const struct ries_machine *machine;

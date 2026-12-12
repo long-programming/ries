@@ -1,7 +1,7 @@
 //! Balance the two sides by retained values, then stop at the configured work budget.
 use crate::{settings::*, timing::ries_elapsed};
 use libc::{c_char, c_int, c_long, printf};
-use ries_verify::{print_progress, search_advice, search_exhausted};
+use ries_verify::{print_progress, search_advice, search_exhausted, Engine, Pass};
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -37,15 +37,6 @@ fn next_pass(search: &mut Search) -> bool {
     let side = search.side(lhs);
     side.high = side.high.saturating_add(1);
     lhs
-}
-
-#[repr(C)]
-#[derive(Default)]
-struct Pass {
-    forms: f64,
-    generated: f64,
-    pruned: f64,
-    inserted: c_long,
 }
 
 fn finish_pass(
@@ -90,9 +81,8 @@ extern "C" {
     #[link_name = "search"]
     static mut SNAPSHOT: Search;
     static mut g_num_matches: f64;
-    static mut g_exhaust_cpx: i16;
     fn ries_prepare_search(options: &mut Options, budget: f64, target: *const c_char);
-    fn ries_generate_pass(weight: i16, lhs: i16) -> Pass;
+    fn ries_search_engine() -> Engine<'static>;
     fn bt_stats();
     fn write_output(text: *const u8, size: usize);
 }
@@ -114,6 +104,8 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
         return 1;
     };
     ries_prepare_search(&mut options, budget, digits.as_ptr());
+    let alphabet = crate::symbols::alphabet();
+    let mut engine = ries_search_engine();
     let mut state = Search::default();
     state.lhs.high = 1;
     state.rhs.high = 1;
@@ -122,7 +114,7 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
         let high = state.side(lhs).high;
         // A match or allocation limit can print the partial summary inside this pass.
         SNAPSHOT = state;
-        let pass = ries_generate_pass(high, lhs.into());
+        let pass = engine.generate(&alphabet, high, lhs);
         if options.trace != 0 {
             let side = if lhs { c"LHS" } else { c"RHS" };
             printf(
@@ -141,7 +133,7 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
             &mut state,
             lhs,
             pass,
-            g_exhaust_cpx,
+            alphabet.max_complexity(),
             g_one_sided != 0,
             budget,
         );

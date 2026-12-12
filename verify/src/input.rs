@@ -13,11 +13,11 @@ pub enum Bound {
 
 #[repr(C)]
 pub struct Inputs {
-    target: Raw,
-    minimum: Raw,
-    maximum: Raw,
-    scale: Raw,
-    cycles: Raw,
+    pub(crate) target: Raw,
+    pub(crate) minimum: Raw,
+    pub(crate) maximum: Raw,
+    pub(crate) scale: Raw,
+    pub(crate) cycles: Raw,
 }
 
 fn scan(m: &Machine, text: &CStr) -> Option<Raw> {
