@@ -101,14 +101,14 @@ unsafe fn format(value: Arg) -> c_int {
 
 #[repr(C)]
 pub struct Command {
-    option: OptionId,
-    spelling: Arg,
-    value: Arg,
-    count: usize,
-    words: *const Arg,
-    modifier: c_int,
-    separator: u8,
-    number: f64,
+    pub option: OptionId,
+    pub spelling: Arg,
+    pub value: Arg,
+    pub count: usize,
+    pub words: *const Arg,
+    pub modifier: c_int,
+    pub separator: u8,
+    pub number: f64,
 }
 
 impl Command {
@@ -302,7 +302,36 @@ impl Cli {
         None
     }
 
-    unsafe fn next(&mut self) -> Option<Command> {
+    /// # Safety
+    /// The argument array and its writable C strings must outlive this parser.
+    pub unsafe fn new(argv: &[Arg]) -> Self {
+        let mut root = Frame {
+            next: argv.as_ptr(),
+            len: argv.len(),
+        };
+        let default = default_path();
+        let initial = if root
+            .words()
+            .first()
+            .is_some_and(|p| CStr::from_ptr(*p).to_bytes() == b"-p")
+        {
+            root.pop();
+            None
+        } else {
+            default.as_ref().map(|s| s.as_ptr().cast_mut())
+        };
+        Self {
+            frames: vec![root],
+            profiles: Vec::new(),
+            symbols: None,
+            default,
+            initial,
+        }
+    }
+
+    /// # Safety
+    /// Keep the parser and its argument storage alive while using each command.
+    pub unsafe fn next_command(&mut self) -> Option<Command> {
         loop {
             if let Some(symbols) = &mut self.symbols {
                 if let Some(command) = symbols.next() {
@@ -352,54 +381,6 @@ impl Cli {
             }
         }
     }
-}
-
-/// # Safety
-/// argv points to a non-null aligned array of count writable C strings that live until ries_cli_free.
-#[no_mangle]
-pub unsafe extern "C" fn ries_cli_new(count: usize, argv: *const Arg) -> *mut Cli {
-    let mut root = Frame {
-        next: argv,
-        len: count,
-    };
-    let default = default_path();
-    let initial = if root
-        .words()
-        .first()
-        .is_some_and(|p| CStr::from_ptr(*p).to_bytes() == b"-p")
-    {
-        root.pop();
-        None
-    } else {
-        default.as_ref().map(|s| s.as_ptr().cast_mut())
-    };
-    Box::into_raw(Box::new(Cli {
-        frames: vec![root],
-        profiles: Vec::new(),
-        symbols: None,
-        default,
-        initial,
-    }))
-}
-
-/// # Safety
-/// cli is live and out is writable. On success all returned operands remain
-/// valid until the CLI is freed, including strings the native search renames.
-#[no_mangle]
-pub unsafe extern "C" fn ries_cli_next(cli: &mut Cli, out: *mut Command) -> c_int {
-    if let Some(command) = cli.next() {
-        out.write(command);
-        1
-    } else {
-        0
-    }
-}
-
-/// # Safety
-/// Free the pointer from ries_cli_new exactly once.
-#[no_mangle]
-pub unsafe extern "C" fn ries_cli_free(cli: *mut Cli) {
-    drop(Box::from_raw(cli));
 }
 
 /// # Safety
