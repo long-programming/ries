@@ -82,6 +82,24 @@ macro_rules! native_precision {
 }
 pub(crate) use native_precision;
 
+const POWER_SLOTS: usize = 2048;
+
+#[derive(Default)]
+pub(crate) struct MathCache {
+    angle: Option<[Extended; 3]>,
+    powers: Vec<[Extended; 3]>,
+}
+
+impl crate::Stack<'_> {
+    // Optional workspace for repeated extended powers in the search loop.
+    pub fn cache_powers(&mut self) {
+        let table = &mut self.cache.powers;
+        if table.try_reserve_exact(POWER_SLOTS).is_ok() {
+            table.resize(POWER_SLOTS, [Extended::widen(0.); 3]);
+        }
+    }
+}
+
 pub trait Real:
     Copy
     + PartialOrd
@@ -102,9 +120,12 @@ pub trait Real:
     fn integral(self, m: &Machine) -> bool;
     fn sqrt(self, m: &Machine) -> Self;
     fn math(self, op: u8, b: Self, m: &Machine) -> Self;
+    fn power(self, b: Self, m: &Machine, _: &mut MathCache) -> Self {
+        self.math(b'^', b, m)
+    }
     fn lambert(self) -> Option<Self>;
     fn slope(self, b: Self, da: f64, db: f64, m: &Machine) -> Result<f64, i16>;
-    fn sin_cos(self, m: &Machine) -> (Self, Self) {
+    fn sin_cos(self, m: &Machine, _: &mut MathCache) -> (Self, Self) {
         (self.math(b'S', self, m), self.math(b'C', self, m))
     }
 }
@@ -158,6 +179,35 @@ impl Real for f64 {
 }
 
 impl Real for Extended {
+    fn sin_cos(self, m: &Machine, cache: &mut MathCache) -> (Self, Self) {
+        // Sine and cosine often visit the same argument consecutively.
+        // Numeric equality conflates signed zeros, so recompute those.
+        if let Some([a, sin, cos]) = cache.angle {
+            if self == a && a != Self::widen(0.) {
+                return (sin, cos);
+            }
+        }
+        let (sin, cos) = (self.math(b'S', self, m), self.math(b'C', self, m));
+        cache.angle = Some([self, sin, cos]);
+        (sin, cos)
+    }
+    fn power(self, b: Self, m: &Machine, cache: &mut MathCache) -> Self {
+        if cache.powers.is_empty() || self == Self::widen(0.) {
+            return self.math(b'^', b, m);
+        }
+        // Only the slot selection rounds to binary64. A collision or a
+        // near miss must still compare both operands at native precision.
+        let hash = (self.double().to_bits() ^ b.double().to_bits().rotate_left(9))
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let i = (hash >> (64 - POWER_SLOTS.ilog2())) as usize;
+        let entry = &mut cache.powers[i];
+        if entry[0] == self && entry[1] == b {
+            return entry[2];
+        }
+        let value = self.math(b'^', b, m);
+        *entry = [self, b, value];
+        value
+    }
     fn slope(self, b: Self, da: f64, db: f64, _: &Machine) -> Result<f64, i16> {
         self.angle_slope(b, da, db)
     }
@@ -197,6 +247,42 @@ impl Real for Extended {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memoized_math_keeps_native_operands_and_signed_zeros() {
+        let m = Machine::new(false);
+        let x = Extended::widen;
+        let mut stack = crate::Stack::new(8, None);
+        stack.cache_powers();
+        let cache = &mut stack.cache;
+        let one = x(1.);
+        let near = one + x(2_f64.powi(-63));
+        assert!(one != near && one.narrow() == near.narrow());
+        for (a, b) in [
+            (one, x(2.)),
+            (near, x(2.)),
+            (one, x(2.)),
+            (x(8.), one),
+            (x(8.), near),
+            (x(8.), one),
+        ] {
+            let expected = a.math(b'^', b, &m);
+            for _ in 0..2 {
+                assert!(a.power(b, &m, cache) == expected);
+            }
+        }
+        for a in [one, near, near, x(0.), x(-0.), x(0.)] {
+            let (sin, cos) = a.sin_cos(&m, cache);
+            assert!(sin == a.math(b'S', a, &m) && cos == a.math(b'C', a, &m));
+            if a == x(0.) {
+                assert_eq!(sin.narrow().to_bits(), a.narrow().to_bits());
+                assert_eq!(
+                    a.power(x(3.), &m, cache).narrow().to_bits(),
+                    a.narrow().to_bits()
+                );
+            }
+        }
+    }
 
     #[test]
     fn system_math_keeps_precision_and_argument_order() {

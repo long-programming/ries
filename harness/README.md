@@ -9,6 +9,31 @@ make -s bench REPEATS=3 > results.csv
 
 To compare a candidate executable with the reference build, set `RIES_BIN` to its absolute path. For the double-precision tests, `RIES_DOUBLE_BIN` selects the comparison binary. Both executables must support the RIES CLI and compact postfix output (`-F0`). Searches run with the C locale and a leading `-p` to disable the user's profile.
 
+## Compact records and repeated native operations
+
+[Individual trials](baselines/2026-12-12-index-math.csv) compare the Rust release solver at `1f54f17`, the index change at `eb74de9` (merged as `b3912ce`) and both changes together at `6d0faf8`. The cases and hardware are the same as in the profile below. We alternated build order in each series on logical CPU 11, using CPU 15 for the separate math comparison and CPU 31 for the binary64 repeat. The last column is the median of the within-pair time changes. Component percentages come from separate runs and cannot be added.
+
+| Change | Precision | Case | Pairs | Median before ms | Median after ms | Paired time change |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Index | Extended | Gaussian | 16 | 74.736 | 73.394 | −1.6% |
+| Index | Extended | Deep | 4 | 5,260.805 | 4,914.538 | −6.1% |
+| Index | Binary64 | Deep | 4 | 4,008.499 | 3,763.537 | −5.4% |
+| Math | Extended | Gaussian | 20 | 73.349 | 69.743 | −5.2% |
+| Math | Extended | Deep | 4 | 5,187.529 | 4,939.572 | −5.0% |
+| Both | Extended | Gaussian | 16 | 73.737 | 69.184 | −6.3% |
+| Both | Extended | Deep | 5 | 5,271.001 | 5,011.048 | −5.4% |
+| Both | Binary64 | Deep, busy host | 5 | 12,037.813 | 11,053.578 | −8.2% |
+| Both | Binary64 | Deep, repeat | 3 | 10,205.848 | 10,468.795 | −4.8% |
+
+The host became busy during the combined binary64 series. Deep took 6.5–15.5 seconds on the baseline during that series. The repeat on a different core still experienced heavy load. It improved in two of three pairs but its overall median rose. Treat the combined binary64 speed estimates as uncertain. The earlier index-only comparison improved in four of four pairs and reduced median deep RSS from 174,280 to 134,196 KiB. Short searches (neighbors in either mode and binary64 Gaussian) are sensitive to startup and system load. We saw no consistent speedup there. Ordered matches and all four search counters agreed in every pair. The MPFR oracle returned the same best errors listed below.
+
+On extended deep, the index retains 2,684,343 distinct records from 8,425,880 generated expressions. It now writes only unique records and pads each to its native alignment. Median peak RSS fell from 195,600 to 157,416 KiB in the combined run. Searches with a byte limit may progress further. The power cache uses up to 96 KiB for unrestricted extended searches. Binary64 and memory-limited searches skip this allocation. Rounded operands select a slot, and both native operands must match before reuse.
+
+In a separate instrumented deep run, extended power calls fell from 1,514,934 to 1,111,468. Calls to each of sine and cosine fell from 424,875 to 180,904 calls. With the same sampling method as below, the math library share fell from 13.7% to 10.3% on deep and 15.6% to 10.9% on Gaussian. The index probe remains the largest deep cost at 42.7% of samples versus 40.6% before. The end-to-end index gains include less record copying and cheaper matching. These profiles do not establish a reduction in time spent inside the probe alone.
+
+The two changes together increased production code from 7,459 to 7,494 lines excluding comments, blank lines and tests. Including comments and blank lines, the solver totals 8,077 lines and 265,608 bytes.
+
+
 ## Rust search profile and numerical guards
 
 [All 140 measurements](baselines/2026-12-12-rust-search.csv) compare the Rust solver before these changes (`a9260ad`) with the compact index and derivative checks (`b3f1991`). We ran the release binaries in alternating order on logical CPU 11 of a Ryzen 9 5950X under Linux. Commands used the targets and options in the C baseline below with `-p -F0`. Wall time includes process startup and GNU time. Each percentage is the median of the changes within individual pairs. Load varied, especially in the first extended deep pair. All runs are included.
