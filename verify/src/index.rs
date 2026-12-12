@@ -14,10 +14,22 @@ const NONE: Id = Id::MAX;
 const WIDTH: usize = 32;
 pub(super) const NEAR: usize = 2;
 const CHUNK: usize = 64;
-// Each non-root branch has at least WIDTH/2 children. A deeper
-// tree would require more leaves than we can address with Id.
-const LEVELS: usize = (Id::BITS / (WIDTH / 2).ilog2()) as usize;
-type Path = [(Id, usize); LEVELS];
+
+// Monotone bins on each side of zero. Keep ten fraction bits for the
+// 16 exponents from -8 through 7 and clamp the tails (including infinities).
+// Signed zeros compare equal and must use the same bin.
+const BITS: u32 = 10;
+const HALF: usize = 16 << BITS;
+
+fn bucket(x: f32) -> usize {
+    let n = ((x.abs().to_bits() >> (23 - BITS)).saturating_sub((127 - 8) << BITS) as usize)
+        .min(HALF - 1);
+    if x < 0. {
+        HALF - 1 - n
+    } else {
+        HALF + n
+    }
+}
 
 #[cfg(feature = "bench-index")]
 #[path = "../../harness/lookup.rs"]
@@ -36,6 +48,7 @@ struct Page {
     prev: Id,
     exprs: [Expr; WIDTH],
     next: Id,
+    parent: Id,
 }
 
 impl Page {
@@ -55,6 +68,7 @@ impl Page {
             children: [NONE; WIDTH + 1],
             prev: NONE,
             next: NONE,
+            parent: NONE,
         }
     }
 }
@@ -165,9 +179,10 @@ pub struct ExprIndex {
     arena: Arena,
     pages: Pages,
     root: Id,
-    depth: u32,
+    routes: Box<[Id]>,
+    unrestricted: bool,
+    depth: u8,
     pub(super) value_bytes: usize,
-    remaining: Option<usize>,
 }
 
 pub(super) struct Neighbors {
@@ -177,48 +192,75 @@ pub(super) struct Neighbors {
 }
 
 impl ExprIndex {
-    fn page(&mut self) -> Option<Id> {
-        self.pages.push(&mut self.remaining)
-    }
-
-    // Only split on a new key in a full leaf. If its parent also needs
-    // space, the promoted separator moves the later children to its right.
-    fn split(&mut self, left: Id, path: &[(Id, usize)]) -> Option<Id> {
+    // Find the parent slot only when splitting. Splitting an ancestor
+    // can move this page to a different parent, so read the link again.
+    fn split(&mut self, left: Id, remaining: &mut Option<usize>) -> Option<Id> {
         let mid = WIDTH / 2;
-        let (parent, pos) = if let Some((&(parent, pos), rest)) = path.split_last() {
-            if self.pages[parent].len == WIDTH {
-                let right = self.split(parent, rest)?;
-                if pos > mid {
-                    (right, pos - mid - 1)
-                } else {
-                    (parent, pos)
-                }
-            } else {
-                (parent, pos)
-            }
+        let mut parent = self.pages[left].parent;
+        let root = parent == NONE;
+        let pos = if root {
+            parent = self.pages.push(remaining)?;
+            self.pages[parent].children[0] = left;
+            0
         } else {
-            let root = self.page()?;
-            self.pages[root].children[0] = left;
-            (root, 0)
+            if self.pages[parent].len == WIDTH {
+                self.split(parent, remaining)?;
+                parent = self.pages[left].parent;
+            }
+            let p = &self.pages[parent];
+            p.children[..=p.len]
+                .iter()
+                .position(|&id| id == left)
+                .unwrap()
         };
         let internal = self.pages[left].children[0] != NONE;
-        let Some(right) = self.page() else {
-            if path.is_empty() {
+        let Some(right) = self.pages.push(remaining) else {
+            if root {
                 self.pages.blocks.last_mut()?.pop();
                 self.pages.len -= 1;
             }
             return None;
         };
-        if path.is_empty() {
+        if root {
+            self.pages[left].parent = parent;
             self.root = parent;
             self.depth += 1;
         }
+        self.pages[right].parent = parent;
         let first = mid + usize::from(internal);
         let count = WIDTH - first;
         let sep = Slot {
             hint: self.pages[left].hints[mid],
             expr: self.pages[left].exprs[mid],
         };
+        // When the first leaf parent splits, every bin still names it.
+        // Skip this optional directory for budgeted searches.
+        let bytes = HALF * 2 * size_of::<Id>();
+        if root && self.depth == 3 && self.unrestricted && (*remaining)? >= bytes {
+            let mut routes = Vec::new();
+            if routes.try_reserve_exact(HALF * 2).is_ok() {
+                *remaining = Some((*remaining)? - bytes);
+                routes.resize(HALF * 2, left);
+                self.routes = routes.into_boxed_slice();
+            }
+        }
+        if !self.routes.is_empty()
+            && internal
+            && self.pages[self.pages[left].children[0]].children[0] == NONE
+        {
+            // A bin containing a separator must start at the root, even
+            // for an exact hit. Only the contiguous bins owned by the
+            // left page above the pivot move right. Higher splits leave
+            // leaf parent IDs unchanged.
+            let pivot = bucket(sep.hint);
+            self.routes[pivot] = NONE;
+            for slot in &mut self.routes[pivot + 1..] {
+                if *slot != left {
+                    break;
+                }
+                *slot = right;
+            }
+        }
         for i in 0..count {
             self.pages[right].hints[i] = self.pages[left].hints[first + i];
             self.pages[right].exprs[i] = self.pages[left].exprs[first + i];
@@ -236,7 +278,9 @@ impl ExprIndex {
             }
         } else {
             for i in 0..=count {
-                self.pages[right].children[i] = self.pages[left].children[first + i];
+                let child = self.pages[left].children[first + i];
+                self.pages[right].children[i] = child;
+                self.pages[child].parent = right;
             }
         }
         let p = &mut self.pages[parent];
@@ -276,14 +320,11 @@ impl ExprIndex {
     }
 
     #[inline]
-    fn locate(
-        &self,
-        hint: f32,
-        path: &mut Path,
-        compare: impl Fn(Expr) -> Ordering,
-    ) -> Result<Expr, (Id, usize)> {
-        let mut depth = 0;
-        let mut id = self.root;
+    fn locate(&self, hint: f32, compare: impl Fn(Expr) -> Ordering) -> Result<Expr, (Id, usize)> {
+        let mut id = self.routes.get(bucket(hint)).copied().unwrap_or(NONE);
+        if id == NONE {
+            id = self.root;
+        }
         loop {
             let p = &self.pages[id];
             // Count strictly smaller projections across a fixed, vectorizable
@@ -298,8 +339,6 @@ impl ExprIndex {
                 }
             }
             if p.children[0] != NONE {
-                path[depth] = (id, pos);
-                depth += 1;
                 id = p.children[pos];
                 continue;
             }
@@ -313,16 +352,16 @@ impl ExprIndex {
         write: impl FnOnce(Expr),
         used: usize,
         out: &mut Neighbors,
+        remaining: &mut Option<usize>,
         compare: impl Fn(Expr) -> Ordering,
     ) -> Option<i32> {
         if self.root == NONE {
-            self.root = self.page()?;
+            self.root = self.pages.push(remaining)?;
             self.depth = 1;
         }
-        let mut path = [(NONE, 0); LEVELS];
         #[cfg(feature = "bench-index")]
         let start = std::time::Instant::now();
-        let found = self.locate(hint, &mut path, compare);
+        let found = self.locate(hint, compare);
         #[cfg(feature = "bench-index")]
         self.timings.record(start.elapsed(), found.is_ok());
         let (mut id, mut pos) = match found {
@@ -333,13 +372,13 @@ impl ExprIndex {
             Err(place) => place,
         };
         if self.pages[id].len == WIDTH {
-            let right = self.split(id, &path[..self.depth as usize - 1])?;
+            let right = self.split(id, remaining)?;
             if pos > WIDTH / 2 {
                 id = right;
                 pos -= WIDTH / 2;
             }
         }
-        let expr = self.arena.reserve(used, &mut self.remaining)?;
+        let expr = self.arena.reserve(used, remaining)?;
         write(expr);
         out.stored = expr;
         self.adjacent(id, pos, &mut out.near);
@@ -406,15 +445,19 @@ unsafe fn allocate(
         timings: lookup::Timings::default(),
         pages: Pages::new(),
         root: NONE,
+        routes: Box::default(),
+        unrestricted: limit == usize::MAX,
         depth: 0,
         value_bytes,
-        remaining: Some(usize::MAX),
     }))
 }
 
 impl ExprIndex {
     pub(super) fn reserved(&self) -> usize {
-        size_of::<Self>() + self.pages.reserved + self.arena.reserved
+        size_of::<Self>()
+            + self.pages.reserved
+            + self.arena.reserved
+            + self.routes.len() * size_of::<Id>()
     }
 
     // Compare against the candidate in place. Only a unique key needs
@@ -432,11 +475,18 @@ impl ExprIndex {
             stored: ptr::null_mut(),
             reserved: 0,
         };
-        self.remaining = Some(available);
-        let status = self.insert(hint as f32, write, used, &mut result, compare);
+        let mut remaining = Some(available);
+        let status = self.insert(
+            hint as f32,
+            write,
+            used,
+            &mut result,
+            &mut remaining,
+            compare,
+        );
         result.reserved = self.reserved();
         (
-            status.unwrap_or(if self.remaining.is_none() { -2 } else { -1 }),
+            status.unwrap_or(if remaining.is_none() { -2 } else { -1 }),
             result,
         )
     }
@@ -471,7 +521,7 @@ pub unsafe fn ries_index_visit(
             }
         }
     }
-    index.depth
+    index.depth.into()
 }
 
 /// # Safety
@@ -577,30 +627,37 @@ mod tests {
     fn neighborhoods_and_duplicates_across_splits() {
         // Force many native values to share a hint, including across leaf and
         // internal separators. Compare every answer with a fully ordered map.
-        let values: Vec<i32> = (-4096..4096).collect();
+        check_map(4096, usize::MAX, |key| match key.abs() {
+            0..=1023 => f64::from(key) * 1e-200,
+            1024..=2047 => f64::from(key.signum()) + f64::from(key) * 1e-12,
+            2048..=3071 => f64::from(key / 64),
+            _ => f64::from(key) * 1e200,
+        });
+    }
+
+    #[test]
+    fn routed_and_budgeted_searches_agree_with_ordered_map() {
+        for limit in [usize::MAX, 16 << 20] {
+            let index = check_map(32768, limit, |key| f64::from(key) / 4096.);
+            assert!(index.depth >= 4);
+            if limit == usize::MAX {
+                assert!(index.routes.contains(&NONE));
+                assert!(index.routes.iter().any(|&id| id != NONE));
+            } else {
+                assert!(index.routes.is_empty());
+            }
+        }
+    }
+
+    fn check_map(half: i32, limit: usize, project: impl Fn(i32) -> f64) -> Box<ExprIndex> {
         let mut map = BTreeMap::new();
-        let mut index = unsafe {
-            Box::from_raw(allocate(
-                4,
-                size_of::<i32>(),
-                align_of::<i32>(),
-                128,
-                usize::MAX,
-                &mut 0,
-            ))
-        };
-        for i in 0..values.len() * 2 {
-            let value = &values[(i * 4051) % 8192];
-            let key = *value;
-            // Exercise overflow, underflow and rounding to the same f32.
-            let hint = match key.abs() {
-                0..=1023 => f64::from(key) * 1e-200,
-                1024..=2047 => f64::from(key.signum()) + f64::from(key) * 1e-12,
-                2048..=3071 => f64::from(key / 64),
-                _ => f64::from(key) * 1e200,
-            };
+        let mut index = unsafe { Box::from_raw(allocate(4, 4, 4, 1024, limit, &mut 0)) };
+        for i in 0..half * 4 {
+            let key = (i * 4051) % (half * 2) - half;
+            let hint = project(key);
+            let available = limit - index.reserved();
             let (inserted, Neighbors { near, stored, .. }) =
-                probe(&mut index, key, hint, usize::MAX);
+                probe(&mut index, key, hint, available);
             if map.contains_key(&key) {
                 assert_eq!(inserted, 0);
                 assert_eq!(near[0], map[&key]);
@@ -619,5 +676,6 @@ mod tests {
             }
         }
         assert!(index.depth >= 3);
+        index
     }
 }

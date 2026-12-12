@@ -44,10 +44,9 @@ impl ExprIndex {
     }
 
     fn read_only<N: Real>(&self, m: &Machine) {
-        let mut path = [(NONE, 0); LEVELS];
         for &raw in &self.timings.queries {
             let key = N::load(raw, m);
-            let found = self.locate(key.double() as f32, &mut path, |p| {
+            let found = self.locate(key.double() as f32, |p| {
                 // Captured solver records have at least 16 bytes in either mode.
                 let other = unsafe { p.cast::<Raw>().read_unaligned() };
                 N::load(other, m).partial_cmp(&key).unwrap()
