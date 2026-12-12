@@ -2760,11 +2760,6 @@ variants. */
 /* The size of the memory blocks we use */
 #define ALLOC_SIZE 65536L  /* %%% should be at least 8x the VM page size */
 
-/* This can be increased to improve speed, but it also decreases the
-   efficiency of memory usage by having the balance of LHS's and RHS's be
-   further from a 1:1 ratio. */
-#define PASS_GRAN 1
-
 /* -------------- typedefs --------------------------------------------------
 /
 /  Our function validate_types() checks the sized integer types at runtime
@@ -3152,10 +3147,9 @@ static unsigned long long pair_comparisons;
 static struct ries_index *value_index;
 static size_t index_reserved, search_reserved, search_limit = SIZE_MAX;
 
-static struct ries_search search;
+struct ries_search search;
 
-extern double tlevel;     /* The maximum level (depth) of the search. The search
-                      ends when LHS + RHS > tlevel */
+
 
 static const char *g_target_text;
 static const char *g_trig_scale_text;
@@ -3199,7 +3193,6 @@ int used_atan2;
 extern b001 S_option;
 extern b001 NOS_options;
 extern b001 g_show_ss;
-extern b001 g_reported_exhaustion;
 
 extern ries_tgs g_restrict_subexpr; /* Set e.g. to TYPE_RAT by -r option */
 extern ries_tgs g_restrict_exponents; /* Set e.g. to TYPE_RAT by -a option */
@@ -3546,7 +3539,7 @@ ries_tgs guess_valtype(ries_val v);
 /* -------------- functions ----------------------------------------------- */
 
 
-static void write_output(const uint8_t *text, size_t size)
+void write_output(const uint8_t *text, size_t size)
 {
   fwrite(text, 1, size, stdout);
 }
@@ -6162,7 +6155,7 @@ static void print_index_value(expr *it, size_t ordinal)
   printf("\n");
 }
 
-static void bt_stats(void)
+void bt_stats(void)
 {
   unsigned int depth = ries_index_visit(value_index, debug_0 ? print_index_value : NULL);
   printf("Current tree stats:\n");
@@ -8069,9 +8062,12 @@ void ries_evaluate_argument(symbol *expr)
   ries_eval_result(expr, value, dx, tag, err, sp, cost, k_usable_digits, write_output);
 }
 
-int ries_engine_search(void)
+struct search_options {
+  int max_len, anagram, default_margin, narrow, trace, dump;
+};
+
+int ries_prepare_search(struct search_options *options, double budget)
 {
-  stats_count genf, lim_gentotal;
   ries_val tgt_to_print;
 
   /* -i option is of no use when X isn't an integer, because X is a
@@ -8249,28 +8245,9 @@ int ries_engine_search(void)
     printf("   %c   %3d   %3d   %3d\n", 'c', n_csym, g_c_minw, g_c_maxw);
   }
 
-  /* calculate search cutoff. This number is the total number of
-   * expressions generated. Note that the total number of possible
-   * combinations between LHS and RHS is much more: If N expressions
-   * are generated and equally divided between LHS and RHS, the total
-   * number of combinations is N^2/4. Thus, we get 4 times as many
-   * combinations each time we double this number.
-   *   The user interface says that each level will produce a 10-times
-   * greater search. This means checking 10 times as many combinations.
-   * however, as the number of combinations rises they also get more
-   * spread out, because more very large and very small numbers are
-   * getting generated. Because of this spreading out, LHS and RHS
-   * expressions become slightly less likely to be near each other as
-   * the number of combinations goes up. Therefore, in order to get 10
-   * times more "relevant" combinations, we multiply by factors of 4,
-   * since 4^2 is 16, somewhat more than 10. */
-  lim_gentotal = 2000.0;
-  if (tlevel >= -2.0) {
-    lim_gentotal *= pow(4.0, tlevel);
-  }
   if (debug_y) {
     printf("Will stop after generating searchmax=%g expressions\n",
-      lim_gentotal);
+      budget);
   }
 
 #ifdef RIES_USE_SA_M64
@@ -8297,65 +8274,26 @@ int ries_engine_search(void)
     }
   }
   init_search_storage();
-  search.lhs.high = search.rhs.high = PASS_GRAN;
-  got_exact = B_FALSE;
-  g_num_matches = 0;
-  for (;;) {
-    int lhs = ries_next_pass(&search, PASS_GRAN);
-    s16 high = lhs ? search.lhs.high : search.rhs.high;
-    s16 low = (s16)(high - PASS_GRAN + 1);
-    g_ne = 0; insert_count = 0; prune_count = 0;
-    g_dbg_side = lhs ? DBG_LHS : DBG_RHS;
-    genf = gen_forms(low, high, (s16)lhs);
-    if (debug_y) {
-      printf("finished %s from {%d} to {%d}: %g forms expanded, %g expressions.\n",
-             lhs ? "LHS" : "RHS", low, high, genf, g_ne);
-      if (lhs) putchar('\n');
-    }
-    int status = ries_finish_pass(&search, lhs, insert_count, g_ne, prune_count,
-                                  g_exhaust_cpx, g_one_sided, lim_gentotal);
-    if (status == 2) {
-      /* If no actual results have been given, report some reasons why this
-         might happen. Otherwise, we'll assume they know what they're doing.
-         For example, "ries 17 '-S+*-/' --numeric-anagram 4444 -Ox" prints
-         a single result and then triggers this code before the default
-         searchlevel is complete. */
-      if (g_num_matches == 0) {
-        ries_search_exhausted(search.lhs.high, search.rhs.high, MAX_ELEN, NOS_options,
-                              g_anagram != NULL, k_derivative_margin == 0, write_output);
-      }
-      g_reported_exhaustion = B_TRUE;
-    }
-
-    if (debug_y || debug_0) {
-      printf("gen_total %g (lhs %ld rhs %ld) searchmax %g gnm %ld\n",
-        search.total, search.lhs.inserted, search.rhs.inserted, lim_gentotal, (long) g_num_matches);
-      bt_stats();
-    }
-
-    /* If we have spent more than a couple seconds and still not reported
-       a match, it's probably because they made really stringent demands,
-       such as a very small k_max.match_dist value. Let them know that this
-       might take a while... */
-    if (g_num_matches == 0) {
-      time_flt tsec = ries_elapsed();
-      if (debug_y
-      || ((tsec > 2.0) && g_allow_slow_message)) {
-        ries_print_progress(search.total, tsec, write_output);
-        fflush(stdout);
-      }
-    }
-
-    if (status) break;
-  }
-
-  ries_search_advice(g_levadj, (int) floor(g_levadj + 1.0), debug_y,
-      g_enable_output && !g_reported_exhaustion, g_num_matches != 0, g_exact_exit,
-      g_init_match_dist < 0.001 * g_target, write_output);
-
-  print_end(0);
-
+  *options = (struct search_options) {
+    MAX_ELEN, g_anagram != NULL, k_derivative_margin == 0,
+    g_init_match_dist < 0.001 * g_target, debug_y, debug_0
+  };
   return 0;
+}
+
+struct pass_counts {
+  double forms, generated, pruned;
+  long inserted;
+};
+
+struct pass_counts ries_generate_pass(s16 high, s16 lhs)
+{
+  g_ne = 0;
+  insert_count = 0;
+  prune_count = 0;
+  g_dbg_side = lhs ? DBG_LHS : DBG_RHS;
+  double forms = gen_forms(high, high, lhs);
+  return (struct pass_counts) { forms, g_ne, prune_count, insert_count };
 }
 
 /*

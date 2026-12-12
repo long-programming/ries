@@ -1,4 +1,5 @@
 //! RIES process entry and search-mode dispatch.
+mod search;
 mod settings;
 mod timing;
 use libc::{c_char, c_int};
@@ -13,7 +14,6 @@ extern "C" {
     fn ries_show_symbols();
     fn ries_prepare_target_tags();
     fn ries_evaluate_argument(expression: *mut u8);
-    fn ries_engine_search() -> c_int;
 }
 
 // Some native operations exit immediately. Release loaded profiles on those
@@ -55,7 +55,7 @@ unsafe fn run(args: &[*mut c_char]) -> c_int {
         ries_missing_target();
         return 1;
     }
-    ries_engine_search()
+    search::run()
 }
 
 #[cfg(unix)]
