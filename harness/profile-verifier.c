@@ -1,4 +1,4 @@
-/* Link with -Wl,--wrap=ries_verify_candidate to time the verification boundary. */
+/* Link with -Wl,--wrap=ries_promote to time candidate promotion. */
 #include "verify/verify.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,18 +22,18 @@ static void report(void)
     fprintf(stderr, "verifier_cpu_ns=%llu\n", total_ns);
 }
 
-int __real_ries_verify_candidate(struct ries_verifier *, const unsigned char *,
-    const unsigned char *, const struct ries_match_limits *, double *);
+int __real_ries_promote(struct ries_verifier *, const unsigned char *,
+    const unsigned char *, struct ries_promotion *);
 
-int __wrap_ries_verify_candidate(struct ries_verifier *v, const unsigned char *lhs,
-    const unsigned char *rhs, const struct ries_match_limits *limits, double *offset)
+int __wrap_ries_promote(struct ries_verifier *v, const unsigned char *lhs,
+    const unsigned char *rhs, struct ries_promotion *match)
 {
     if (!started) {
         atexit(report);
         started = 1;
     }
     unsigned long long start = thread_ns();
-    int decision = __real_ries_verify_candidate(v, lhs, rhs, limits, offset);
+    int decision = __real_ries_promote(v, lhs, rhs, match);
     total_ns += thread_ns() - start;
     return decision;
 }
