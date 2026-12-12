@@ -1,11 +1,13 @@
 //! Depth-first traversal of the eligible symbols of a postfix form.
+use crate::operations::ries_step;
 use crate::rules::prefix_attrs;
+use crate::scalar::Machine;
 use crate::select::{select, Op, Selection, SymbolFilter};
+use crate::stack::Stack;
 use std::ffi::{c_char, c_int, c_void};
 use std::slice;
 
-type Visit = extern "C" fn(*mut c_void, *mut u8, i16, i16, *const i16) -> i16;
-type Undo = extern "C" fn(*mut c_void, i16);
+type Visit = extern "C" fn(*mut c_void, *mut u8, i16, i16, *const i16, i16) -> i16;
 
 #[repr(C)]
 pub struct Plan {
@@ -33,7 +35,8 @@ struct Walker<'a> {
     rejected: f64,
     context: *mut c_void,
     visit: Visit,
-    undo: Undo,
+    machine: &'a Machine,
+    stack: *mut Stack,
 }
 
 unsafe extern "C" {
@@ -97,20 +100,24 @@ impl Walker<'_> {
             if self.used[sym] == op.limit {
                 self.exhausted[kind] |= bit;
             }
+            // The callback may append canonicalization operations to this
+            // same stack. A failed operation can also have consumed inputs.
+            let start = unsafe { (*self.stack).action_len };
+            let error =
+                unsafe { ries_step(self.machine, self.stack, op.sym, self.plan.lhs.into()) };
             match (self.visit)(
                 self.context,
                 self.expr.as_mut_ptr(),
                 (pos + 1) as i16,
                 next_weight,
                 self.used.as_ptr(),
+                error,
             ) {
                 -1 => {}
                 -2 => made += 1.0,
-                pending => {
-                    made += self.children(pos + 1, next_weight);
-                    (self.undo)(self.context, pending);
-                }
+                _ => made += self.children(pos + 1, next_weight),
             }
+            unsafe { (*self.stack).restore(start) };
             self.exhausted[kind] = exhausted;
             self.used[sym] -= 1;
         }
@@ -195,8 +202,9 @@ impl Walker<'_> {
 /// # Safety
 /// The plan and filters remain live through this traversal. scratch is a
 /// separate initialized buffer with room for canonicalization and a final NUL.
-/// visit returns -1 on rejection, -2 on completion, or an undo count for a
-/// live prefix. Numeric callbacks borrow the expression only while executing.
+/// stack and its arrays are exclusively borrowed for the traversal. The
+/// callback may access them through context during its call only. It returns
+/// -1 on rejection, -2 on completion or 0 for a live prefix.
 #[no_mangle]
 pub unsafe extern "C" fn ries_expand(
     plan: &Plan,
@@ -206,7 +214,8 @@ pub unsafe extern "C" fn ries_expand(
     pruned: *mut f64,
     context: *mut c_void,
     visit: Visit,
-    undo: Undo,
+    machine: &Machine,
+    stack: *mut Stack,
 ) -> f64 {
     let len = plan.len as usize;
     let mut walker = Walker {
@@ -222,7 +231,8 @@ pub unsafe extern "C" fn ries_expand(
         rejected: 0.0,
         context,
         visit,
-        undo,
+        machine,
+        stack,
     };
     let count = walker.children(0, 0);
     *pruned += walker.rejected;
