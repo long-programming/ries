@@ -1,20 +1,40 @@
 //! Byte-oriented report layout, including user-defined symbol names.
-use std::ffi::{c_char, c_int, CStr};
+use std::ffi::{c_int, CStr};
 use std::io::Write;
 
 pub(super) type Output = fn(&[u8]);
 
-unsafe extern "C" {
-    fn snprintf(out: *mut c_char, n: usize, format: *const c_char, ...) -> c_int;
+// Symbol names and profile paths need not be UTF-8.
+pub fn emit(text: &[u8]) {
+    let _ = std::io::stdout().lock().write_all(text);
+}
+
+pub fn diag(text: impl AsRef<[u8]>) {
+    emit(text.as_ref());
+}
+
+pub fn short(x: f64) -> String {
+    number(x, 6)
 }
 
 // Match the native printf rules for significant digits, exponent signs and rounding.
-pub(super) fn number(x: f64, format: &CStr, precision: c_int) -> String {
-    let mut buf = [0; 64];
+pub fn number(x: f64, precision: c_int) -> String {
+    formatted(x, c"%.*g", precision)
+}
+
+fn formatted(x: f64, format: &CStr, precision: c_int) -> String {
+    let mut buf = [0u8; 64];
     unsafe {
-        snprintf(buf.as_mut_ptr(), buf.len(), format.as_ptr(), precision, x);
+        libc::snprintf(
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            format.as_ptr(),
+            precision,
+            x,
+        );
     }
-    unsafe { CStr::from_ptr(buf.as_ptr()) }
+    CStr::from_bytes_until_nul(&buf)
+        .unwrap()
         .to_string_lossy()
         .into_owned()
 }
@@ -63,7 +83,7 @@ pub(super) fn print_match(
             line.extend(b"for x ");
         }
         line.extend(if delta < 0.0 { b"= T - " } else { b"= T + " });
-        line.extend(number(delta.abs(), c"%.*g", 6).bytes());
+        line.extend(number(delta.abs(), 6).bytes());
     }
     let value_width = if row.relative { 23 } else { 14 + row.digits };
     let overflow = (lhs.len() + rhs.len()).saturating_sub(width);
@@ -78,7 +98,7 @@ pub(super) fn print_match(
         } else if ratio < 1e8 {
             ((ratio + 0.5) as i32).to_string()
         } else {
-            number(ratio, c"%.*e", 3)
+            formatted(ratio, c"%.*e", 3)
         };
         write!(line, "{:<22}", format!("(1 part in {ratio})")).unwrap();
     }
@@ -136,7 +156,7 @@ impl Legend {
             let units = if self.radians != 0 {
                 "2 pi".into()
             } else {
-                number(self.trig_units, c"%.*g", 6)
+                number(self.trig_units, 6)
             };
             writeln!(
                 out,
@@ -161,9 +181,9 @@ pub struct SearchStats {
 
 fn count(x: f64, width: c_int) -> String {
     let digits = width - i32::from(x < 0.0);
-    let s = number(x, c"%.*g", digits);
+    let s = number(x, digits);
     if s.contains(['e', 'E']) {
-        number(x, c"%.*e", digits - 6)
+        formatted(x, c"%.*e", digits - 6)
     } else if s.contains('.') {
         s.trim_end_matches('0').trim_end_matches('.').to_owned()
     } else {
@@ -185,7 +205,7 @@ impl SearchStats {
             count(lp, 11),
             count(rp, 11),
             count(lp + rp, 11),
-            number(self.seconds, c"%.*f", 3)
+            formatted(self.seconds, c"%.*f", 3)
         )
         .unwrap();
         writeln!(
@@ -217,7 +237,7 @@ impl SearchStats {
         )
         .unwrap();
         if pairs > 9999.0 {
-            write!(out, " ({})", number(pairs, c"%.*g", 4)).unwrap();
+            write!(out, " ({})", number(pairs, 4)).unwrap();
         }
         out.push(b'\n');
     }
@@ -250,7 +270,7 @@ pub fn print_progress(generated: f64, seconds: f64, emit: Output) {
     let msg = format!(
         "  Still searching: {:>11} expr and {} sec so far...     \r",
         count(generated, 11),
-        number(seconds, c"%.*f", 3)
+        formatted(seconds, c"%.*f", 3)
     );
     emit(msg.as_bytes());
 }

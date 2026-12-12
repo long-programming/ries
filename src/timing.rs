@@ -1,6 +1,8 @@
 //! Elapsed search time and the optional -DM memory slowdown diagnostic.
-use libc::{c_long, printf};
+#![forbid(unsafe_code)]
+use libc::c_long;
 use ries_verify::Counters;
+use ries_verify::{diag, short};
 use std::time::Instant;
 
 #[derive(Default)]
@@ -63,40 +65,34 @@ impl Monitor {
         let ratio = rate / expected;
         let previous = self.slowdown;
         let slow = self.observe(rate, ratio, threshold, kib);
-        unsafe {
-            printf(
-                c"%4ld MiB, ex%8ld, cv%7ld: %6.3g/%6.3g = %6.3g".as_ptr(),
-                (kib + 512) / 1024,
-                exec,
-                cv,
-                rate,
-                expected,
-                ratio,
-            );
-            if slow {
-                printf(c" >%6.3g".as_ptr(), previous);
-            } else {
-                printf(c"        ".as_ptr());
-            }
+        diag(format!(
+            "{:4} MiB, ex{:8}, cv{:7}: {:>6}/{:>6} = {:>6}",
+            (kib + 512) / 1024,
+            exec,
+            cv,
+            short(rate),
+            short(expected),
+            short(ratio)
+        ));
+        if slow {
+            diag(format!(" >{:>6}", short(previous)));
+        } else {
+            diag("        ");
         }
         let mut stop = false;
         if kib >= self.last_report_kib + 10240 {
-            unsafe {
-                printf(
-                    c" avg %6.3g, run %u (%6.3g ; %6.3g sec/MB)".as_ptr(),
-                    self.slowdown,
-                    self.longest,
-                    self.average,
-                    self.fast,
-                );
-            }
+            diag(format!(
+                " avg {:>6}, run {} ({:>6} ; {:>6} sec/MB)",
+                short(self.slowdown),
+                self.longest,
+                short(self.average),
+                short(self.fast)
+            ));
             self.longest = 0;
             self.last_report_kib = kib;
             stop = kib as f64 * 1024.0 > minimum && self.recent.count_ones() >= 3;
         }
-        unsafe {
-            libc::putchar(10);
-        }
+        diag("\n");
         stop
     }
 }

@@ -1,5 +1,6 @@
 //! Verify the equation that will be displayed. Only accepted equations affect
 //! duplicate history. A less costly representation of a tie consumes no match.
+#![forbid(unsafe_code)]
 use crate::{
     display, format,
     interpreter::Evaluation,
@@ -8,7 +9,7 @@ use crate::{
     scalar::Real,
     solve, Decision, Limits,
 };
-use libc::{printf, puts};
+
 use std::{cell::Cell, ffi::CStr};
 
 /// End a search without counting the incomplete pass in its summary.
@@ -121,12 +122,7 @@ impl Promotion<'_> {
         (self.emit)(&text);
     }
 
-    unsafe fn solve<N: Real>(
-        &self,
-        eval: &mut Evaluation,
-        left: &mut [u8],
-        right: &mut [u8],
-    ) -> bool {
+    fn solve<N: Real>(&self, eval: &mut Evaluation, left: &mut [u8], right: &mut [u8]) -> bool {
         let effects: Vec<_> = left[..left.len() - 1]
             .iter()
             .map(|&s| self.symbols.effects[s as usize])
@@ -141,20 +137,22 @@ impl Promotion<'_> {
             });
             let negate = a * b < N::new(0., m);
             if negate && announce && self.trace(b'S') {
-                puts(c"  then negating the right side so the signs agree".as_ptr());
+                (self.emit)(b"  then negating the right side so the signs agree\n");
             }
             negate
         };
         let trace = |lhs: &[u8], rhs: &[u8], left: usize, before: &CStr, after: &CStr| {
-            printf(c"transforming: ".as_ptr());
+            (self.emit)(b"transforming: ");
             self.show(lhs);
-            printf(c" = ".as_ptr());
+            (self.emit)(b" = ");
             self.show(rhs);
-            printf(c"\n  by %s".as_ptr(), before.as_ptr());
+            (self.emit)(b"\n  by ");
+            (self.emit)(before.to_bytes());
             if !after.is_empty() {
                 self.show(&lhs[left..lhs.len() - 1]);
             }
-            puts(after.as_ptr());
+            (self.emit)(after.to_bytes());
+            (self.emit)(b"\n");
         };
         solve::solve(
             left,
@@ -166,7 +164,7 @@ impl Promotion<'_> {
         ) == 1
     }
 
-    unsafe fn explain<N: Real>(
+    fn explain<N: Real>(
         &self,
         eval: &mut Evaluation,
         original: [&CStr; 2],
@@ -175,10 +173,10 @@ impl Promotion<'_> {
     ) {
         let show = self.trace(b's');
         if self.solve && (self.trace(b'S') || show) {
-            puts(c"".as_ptr());
+            (self.emit)(b"\n");
         }
         if show {
-            puts(c"based on:".as_ptr());
+            (self.emit)(b"based on:\n");
         }
         if show || b"Nmr".iter().any(|&op| self.trace(op)) {
             let prev = eval.trace;
@@ -191,13 +189,13 @@ impl Promotion<'_> {
             eval.trace = prev;
         }
         if show {
-            printf(c"then equating ".as_ptr());
+            (self.emit)(b"then equating ");
             self.show(original[0].to_bytes());
-            printf(c" to ".as_ptr());
+            (self.emit)(b" to ");
             self.show(original[1].to_bytes());
-            printf(c",\n  ".as_ptr());
+            (self.emit)(b",\n  ");
             if newton {
-                printf(c"and solving for x by the Newton-Raphson method, ".as_ptr());
+                (self.emit)(b"and solving for x by the Newton-Raphson method, ");
             }
             let m = eval.machine;
             let digits = format::render(
@@ -207,48 +205,45 @@ impl Promotion<'_> {
                 0,
                 self.digits,
             );
-            printf(
-                c"I got\n  x = %.*s = T %c %.6g\n".as_ptr(),
-                digits.len() as i32,
-                digits.as_ptr(),
-                i32::from(if delta < 0. { b'-' } else { b'+' }),
-                delta.abs(),
+            let sign = if delta < 0. { '-' } else { '+' };
+            (self.emit)(
+                format!(
+                    "I got\n  x = {digits} = T {sign} {}\n",
+                    report::short(delta.abs())
+                )
+                .as_bytes(),
             );
         }
     }
-    fn duplicate(&self, stage: i32, lhs: *const u8, rhs: *const u8) {
-        unsafe {
-            if self.trace(b'o') {
-                let reason = if stage == 4 {
-                    c"duplicte delta value"
-                } else {
-                    c"already reported"
-                };
-                libc::printf(
-                    c"reject%d [%s]=[%s], %s\n".as_ptr(),
-                    stage,
-                    lhs,
-                    rhs,
-                    reason.as_ptr(),
-                );
-            } else if matches!(stage, 2 | 3) && self.trace(b's') {
-                libc::puts(c"result rejected by unique_eqn() test.".as_ptr());
-            }
+    fn duplicate(&self, stage: i32, lhs: &[u8], rhs: &[u8]) {
+        if self.trace(b'o') {
+            let reason = if stage == 4 {
+                "duplicte delta value"
+            } else {
+                "already reported"
+            };
+            (self.emit)(format!("reject{stage} [").as_bytes());
+            (self.emit)(lhs);
+            (self.emit)(b"]=[");
+            (self.emit)(rhs);
+            (self.emit)(format!("], {reason}\n").as_bytes());
+        } else if matches!(stage, 2 | 3) && self.trace(b's') {
+            (self.emit)(b"result rejected by unique_eqn() test.\n");
         }
     }
 }
 
 impl crate::matching::Matching<'_> {
-    pub(super) unsafe fn report<N: Real>(
+    pub(super) fn report<N: Real>(
         &mut self,
-        lhs: *const u8,
-        rhs: *const u8,
+        lhs: &CStr,
+        rhs: &CStr,
         seed: f64,
         newton: bool,
     ) -> Result<bool, Stop> {
         #[cfg(all(feature = "profile-verifier", target_os = "linux"))]
         let _timer = crate::profile::start();
-        let original = [lhs, rhs].map(|p| CStr::from_ptr(p.cast()));
+        let original = [lhs, rhs];
         let p = &mut self.reports;
         let eval = &mut self.eval;
         let state = p.state;
@@ -294,40 +289,33 @@ impl crate::matching::Matching<'_> {
                 return Ok(false);
             }
             if v.history.seen_delta(delta) {
-                p.duplicate(4, lhs, rhs);
+                p.duplicate(4, lhs.to_bytes(), rhs.to_bytes());
                 return Ok(false);
             }
             if v.history.contains(original_key[0], original_key[1]) {
-                p.duplicate(1, lhs, rhs);
+                p.duplicate(1, lhs.to_bytes(), rhs.to_bytes());
                 return Ok(false);
             }
         }
         p.explain::<N>(eval, original, delta, newton);
         if keep_all && p.solve && v.history.contains(solved_key[0], solved_key[1]) {
-            p.duplicate(2, lhs, rhs);
+            p.duplicate(2, lhs.to_bytes(), rhs.to_bytes());
             return Ok(false);
         }
 
         // Historical Forth columns have distinct left and right limits.
-        let mut rendered = [0, 1].map(|side| p.render(solved_key[side], p.format, side));
+        let rendered = [0, 1].map(|side| p.render(solved_key[side], p.format, side));
         let infix = matches!(p.format, 1 | 2);
         if keep_all
             && infix
             && v.history
                 .contains(&rendered[0].compact, &rendered[1].compact)
         {
-            for side in &mut rendered {
-                side.compact.push(0);
-            }
-            p.duplicate(
-                3,
-                rendered[0].compact.as_ptr(),
-                rendered[1].compact.as_ptr(),
-            );
+            p.duplicate(3, &rendered[0].compact, &rendered[1].compact);
             return Ok(false);
         }
         if decision == Decision::Record && p.trace(b's') {
-            libc::puts(c"therefore:".as_ptr());
+            (p.emit)(b"therefore:\n");
         }
         if keep_all {
             let compact = rendered.each_ref().map(|s| s.compact.as_slice());
@@ -347,14 +335,11 @@ impl crate::matching::Matching<'_> {
 
         let text = rendered.map(|side| side.text);
         if decision == Decision::Simpler && p.output && text != v.last {
-            libc::printf(
-                c"     Simpler match at the same distance: %.*s = %.*s (complexity %d)\n".as_ptr(),
-                text[0].len() as i32,
-                text[0].as_ptr(),
-                text[1].len() as i32,
-                text[1].as_ptr(),
-                cost,
-            );
+            (p.emit)(b"     Simpler match at the same distance: ");
+            (p.emit)(&text[0]);
+            (p.emit)(b" = ");
+            (p.emit)(&text[1]);
+            (p.emit)(format!(" (complexity {cost})\n").as_bytes());
         }
         v.last = text;
         for &op in solved_key.into_iter().flatten() {

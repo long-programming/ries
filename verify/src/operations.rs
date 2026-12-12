@@ -1,4 +1,5 @@
 //! Postfix operations, first derivatives and numeric class propagation.
+#![forbid(unsafe_code)]
 use crate::scalar::{Machine, Real};
 use crate::stack::{Operand, Raw, Stack};
 
@@ -132,42 +133,40 @@ fn trace<N: Real>(
     inputs: Option<(Term<N>, Term<N>)>,
     out: Term<N>,
 ) {
-    use libc::printf;
-    let code = i32::from(op);
-    unsafe {
-        if let Some((a, b)) = inputs {
-            if dx && binary {
-                printf(
-                    c"exec %8.5g (%8.5g)%x '%c' %8.5g (%8.5g)%x -> %10.6g d/dx=%10.6g\n".as_ptr(),
-                    a.v.double(),
-                    a.d,
-                    i32::from(a.tag),
-                    code,
-                    b.v.double(),
-                    b.d,
-                    i32::from(b.tag),
-                    out.v.double(),
-                    out.d,
-                );
-                return;
-            }
-            printf(c"exec %14.10g".as_ptr(), a.v.double());
-            if dx {
-                printf(c" (%14.10g)".as_ptr(), a.d);
-            }
-            printf(c"%x '%c'".as_ptr(), i32::from(a.tag), code);
-            if binary {
-                printf(c" %14.10g%x".as_ptr(), b.v.double(), i32::from(b.tag));
-            }
-        } else {
-            printf(c" '%c'".as_ptr(), code);
+    use crate::report::{diag, number, short};
+    let code = char::from(op);
+    let wide = |x| number(x, 10);
+    if let Some((a, b)) = inputs {
+        if dx && binary {
+            diag(format!(
+                "exec {:>8} ({:>8}){:x} '{code}' {:>8} ({:>8}){:x} -> {:>10} d/dx={:>10}\n",
+                number(a.v.double(), 5),
+                number(a.d, 5),
+                a.tag,
+                number(b.v.double(), 5),
+                number(b.d, 5),
+                b.tag,
+                short(out.v.double()),
+                short(out.d)
+            ));
+            return;
         }
-        printf(c" -> %14.10g".as_ptr(), out.v.double());
+        diag(format!("exec {:>14}", wide(a.v.double())));
         if dx {
-            printf(c" d/dx=%14.10g".as_ptr(), out.d);
+            diag(format!(" ({:>14})", wide(a.d)));
         }
-        printf(c" tag %x\n".as_ptr(), i32::from(out.tag));
+        diag(format!("{:x} '{code}'", a.tag));
+        if binary {
+            diag(format!(" {:>14}{:x}", wide(b.v.double()), b.tag));
+        }
+    } else {
+        diag(format!(" '{code}'"));
     }
+    diag(format!(" -> {:>14}", wide(out.v.double())));
+    if dx {
+        diag(format!(" d/dx={:>14}", wide(out.d)));
+    }
+    diag(format!(" tag {:x}\n", out.tag));
 }
 
 fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(), i16> {

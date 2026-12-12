@@ -1,14 +1,17 @@
 //! Depth-first traversal of the eligible symbols of a postfix form.
+#![forbid(unsafe_code)]
 use crate::forms::{self, Config};
 use crate::operations::step;
+use crate::report::diag;
+use crate::report::{number, short};
 use crate::rules::prefix_attrs;
 use crate::scalar::{native_precision, Machine, Real};
 use crate::select::{select, Alphabet, Op, Selection};
 use crate::stack::{Operand, Raw, Stack};
 use crate::Stop;
-use crate::{format::render, index::ExprIndex, matching::Matching, messages::tagname};
+use crate::{format::render, index::ExprIndex, matching::Matching, messages::tag};
 use std::cell::Cell;
-use std::ffi::{c_char, c_int, c_long, CStr};
+use std::ffi::{c_long, CStr};
 
 #[derive(Default)]
 pub struct Counters {
@@ -72,10 +75,6 @@ struct Walker<'a, 'm> {
     matching: &'a mut Matching<'m>,
 }
 
-unsafe extern "C" {
-    fn printf(fmt: *const c_char, ...) -> c_int;
-}
-
 impl Walker<'_, '_> {
     fn children<N: Real>(&mut self, pos: usize, weight: i16) -> Result<f64, Stop> {
         let kind = (self.shape[pos] - b'a') as usize;
@@ -107,12 +106,7 @@ impl Walker<'_, '_> {
             selection.eligible
         };
         if flags & 2 != 0 {
-            unsafe {
-                printf(
-                    c"%d symbols to try.\n".as_ptr(),
-                    group.all.count_ones() as i32,
-                );
-            }
+            diag(format!("{} symbols to try.\n", group.all.count_ones()));
         }
         let mut made = 0.0;
         while slots != 0 {
@@ -140,14 +134,10 @@ impl Walker<'_, '_> {
             }
             if let Err(error) = error {
                 if self.checks.tracing(b'A') {
-                    self.expr[pos + 1] = 0;
-                    unsafe {
-                        printf(
-                            c"prune partial exec error [%s) got %d\n".as_ptr(),
-                            self.expr.as_ptr(),
-                            error as i32,
-                        );
-                    }
+                    diag(format!(
+                        "prune partial exec error [{}) got {error}\n",
+                        String::from_utf8_lossy(&self.expr[..=pos])
+                    ));
                 }
             } else {
                 made += self.evaluate::<N>(pos + 1, next_weight)?;
@@ -212,23 +202,18 @@ impl Walker<'_, '_> {
                 Ok(result) => result,
                 Err(error) => {
                     if checks.tracing(b'G') {
-                        self.expr[len] = 0;
-                        unsafe {
-                            printf(
-                                c"prune canonval exec error [%s) got %d\n".as_ptr(),
-                                self.expr.as_ptr(),
-                                error as i32,
-                            );
-                        }
+                        diag(format!(
+                            "prune canonval exec error [{}) got {error}\n",
+                            String::from_utf8_lossy(&self.expr[..len])
+                        ));
                     }
                     return Ok(0.0);
                 }
             }
         };
-        let inserted = unsafe {
-            self.matching
-                .insert::<N>(self.index, &value, &self.expr[..=end])?
-        };
+        let inserted = self
+            .matching
+            .insert::<N>(self.index, &value, &self.expr[..=end])?;
         self.inserted += c_long::from(inserted);
         if checks.tracing(if inserted { b'G' } else { b'E' }) {
             self.trace_insert::<N>(end, weight, &value, inserted);
@@ -255,51 +240,49 @@ impl Walker<'_, '_> {
 
     #[cold]
     fn find<N: Real>(&self, len: usize, weight: i16, top: &Operand) {
-        unsafe {
-            for &name in self.checks.names {
-                if name.to_bytes() != &self.expr[..len] {
-                    continue;
-                }
-                printf(c" [%s] = ".as_ptr(), name.as_ptr());
-                self.print_value::<N>(top, false);
-                if top.dx != 0. {
-                    printf(c", d/dx = %g".as_ptr(), top.dx);
-                }
-                printf(
-                    c" %s, complexity = {%d}\n".as_ptr(),
-                    tagname(top.tag.into()),
-                    i32::from(weight),
-                );
+        for &name in self.checks.names {
+            if name.to_bytes() != &self.expr[..len] {
+                continue;
             }
+            diag(format!(" [{}] = ", name.to_string_lossy()));
+            self.print_value::<N>(top, false);
+            if top.dx != 0. {
+                diag(format!(", d/dx = {}", short(top.dx)));
+            }
+            diag(format!(
+                " {}, complexity = {{{weight}}}\n",
+                tag(top.tag.into())
+            ));
         }
     }
 
     #[cold]
+    fn derivative(&self, dx: f64) {
+        diag(format!(
+            ", d/dx = {}",
+            number(dx, self.matching.reports.digits as i32 - 8)
+        ));
+    }
+
+    #[cold]
     fn trace_insert<N: Real>(&self, len: usize, weight: i16, top: &Operand, inserted: bool) {
-        unsafe {
-            if !inserted {
-                printf(c"reject [%s] = ".as_ptr(), self.expr.as_ptr());
-                self.print_value::<N>(top, false);
-                libc::puts(c" (duplicate value)".as_ptr());
-                return;
-            }
-            printf(c"ge_2 inserted ".as_ptr());
-            self.matching.reports.show(&self.expr[..len]);
-            printf(c" = ".as_ptr());
+        if !inserted {
+            diag(format!(
+                "reject [{}] = ",
+                String::from_utf8_lossy(&self.expr[..len])
+            ));
             self.print_value::<N>(top, false);
-            if top.dx != 0. {
-                printf(
-                    c", d/dx = %.*g".as_ptr(),
-                    self.matching.reports.digits as i32 - 8,
-                    top.dx,
-                );
-            }
-            printf(
-                c" %s {%d}\n".as_ptr(),
-                tagname(top.tag.into()),
-                i32::from(weight),
-            );
+            diag(" (duplicate value)\n");
+            return;
         }
+        diag("ge_2 inserted ");
+        self.matching.reports.show(&self.expr[..len]);
+        diag(" = ");
+        self.print_value::<N>(top, false);
+        if top.dx != 0. {
+            self.derivative(top.dx);
+        }
+        diag(format!(" {} {{{weight}}}\n", tag(top.tag.into())));
     }
 
     #[inline]
@@ -311,53 +294,42 @@ impl Walker<'_, '_> {
         reason: usize,
     ) -> Result<f64, Stop> {
         if self.checks.tracing(flag) {
-            self.expr[len] = 0;
-            self.trace_prune::<N>(top, reason);
+            self.trace_prune::<N>(top, len, reason);
         }
         self.rejected += 1.;
         Ok(0.)
     }
 
     #[cold]
-    fn trace_prune<N: Real>(&self, top: &Operand, reason: usize) {
+    fn trace_prune<N: Real>(&self, top: &Operand, len: usize, reason: usize) {
         let labels = [
-            c"partial zero",
-            c"partial noninteger",
-            c"partial g_restr_sub",
-            c"partial overflow",
-            c"partial dx~=0",
-            c"full.1 dx~=0",
-            c"full.2 dx~=0",
-            c"equval",
-            c"equval",
+            "partial zero",
+            "partial noninteger",
+            "partial g_restr_sub",
+            "partial overflow",
+            "partial dx~=0",
+            "full.1 dx~=0",
+            "full.2 dx~=0",
+            "equval",
+            "equval",
         ];
-        unsafe {
-            let end = if reason == 5 { b']' } else { b')' };
-            printf(
-                c"prune %s [%s%c = ".as_ptr(),
-                labels[reason].as_ptr(),
-                self.expr.as_ptr(),
-                i32::from(end),
-            );
-            self.print_value::<N>(top, (1..=3).contains(&reason));
-            if (4..=6).contains(&reason) {
-                printf(
-                    c", d/dx = %.*g".as_ptr(),
-                    self.matching.reports.digits as i32 - 8,
-                    top.dx,
-                );
-            }
-            if matches!(reason, 1 | 2 | 4..=6) {
-                printf(c" %s".as_ptr(), tagname(top.tag.into()));
-            }
-            if reason >= 7 {
-                printf(
-                    c" too %s".as_ptr(),
-                    if reason == 7 { c"low" } else { c"high" }.as_ptr(),
-                );
-            }
-            libc::putchar(10);
+        let end = if reason == 5 { ']' } else { ')' };
+        diag(format!(
+            "prune {} [{}{end} = ",
+            labels[reason],
+            String::from_utf8_lossy(&self.expr[..len])
+        ));
+        self.print_value::<N>(top, (1..=3).contains(&reason));
+        if (4..=6).contains(&reason) {
+            self.derivative(top.dx);
         }
+        if matches!(reason, 1 | 2 | 4..=6) {
+            diag(format!(" {}", tag(top.tag.into())));
+        }
+        if reason >= 7 {
+            diag(if reason == 7 { " too low" } else { " too high" });
+        }
+        diag("\n");
     }
 
     // Apply each configured operation at most once, in historical order.
@@ -367,22 +339,18 @@ impl Walker<'_, '_> {
         let mut x = N::load(top.value, self.machine);
         let mut end = len;
         if trace {
-            unsafe {
-                printf(
-                    c"canonval: ip %d, el %d [%s] val=%g, dv=%g\n".as_ptr(),
-                    len as i32,
-                    len as i32,
-                    self.expr.as_ptr(),
-                    x.double(),
-                    top.dx,
-                );
-            }
+            diag(format!(
+                "canonval: ip {len}, el {len} [{}] val={}, dv={}\n",
+                String::from_utf8_lossy(&self.expr[..len]),
+                short(x.double()),
+                short(top.dx)
+            ));
         }
         for (mask, ops, label) in [
-            (1, b"n".as_slice(), c"   neg"),
-            (2, b"r", c" recip"),
-            (4, b"2/", c"    2/"),
-            (8, b"2*", c"    2*"),
+            (1, b"n".as_slice(), "   neg"),
+            (2, b"r", " recip"),
+            (4, b"2/", "    2/"),
+            (8, b"2*", "    2*"),
         ] {
             if self.checks.canon & mask == 0
                 || end + ops.len() >= self.expr.len()
@@ -409,18 +377,13 @@ impl Walker<'_, '_> {
             top = self.stack.peek().0;
             x = N::load(top.value, self.machine);
             if trace {
-                unsafe {
-                    printf(
-                        c"%s -> ip %d, el %d [%s] val=%g, dv=%g, tg %x\n".as_ptr(),
-                        label.as_ptr(),
-                        end as i32,
-                        len as i32,
-                        self.expr.as_ptr(),
-                        x.double(),
-                        top.dx,
-                        top.tag as u32,
-                    );
-                }
+                diag(format!(
+                    "{label} -> ip {end}, el {len} [{}] val={}, dv={}, tg {:x}\n",
+                    String::from_utf8_lossy(&self.expr[..end]),
+                    short(x.double()),
+                    short(top.dx),
+                    top.tag as u32
+                ));
             }
         }
         Ok((end, top))
@@ -440,70 +403,38 @@ impl Walker<'_, '_> {
         max: i16,
     ) {
         let flags = self.trace;
-        let symbol = i32::from(op.sym);
-        let weight = i32::from(weight);
-        let next = (pos + 1) as i32;
-        unsafe {
-            if flags & 2 != 0 {
-                printf(
-                    c"trying [%.*s) . '%c' {%d}:\n".as_ptr(),
-                    pos as i32,
-                    self.expr.as_ptr(),
-                    symbol,
-                    weight,
-                );
-            }
-            if choice.eligible & bit != 0 {
-                return;
-            }
-            if choice.heavy & bit != 0 {
-                if flags & 4 != 0 {
-                    printf(
-                        c"prune complexity {%d} + rminw[%d] {%d} > e_maxw {%d}\n".as_ptr(),
-                        weight,
-                        next,
-                        i32::from(min),
-                        i32::from(self.target),
-                    );
-                }
-            } else if choice.light & bit != 0 {
-                if flags & 4 != 0 {
-                    printf(
-                        c"prune complexity {%d} + rmaxw[%d] {%d} < e_minw {%d}\n".as_ptr(),
-                        weight,
-                        next,
-                        i32::from(max),
-                        i32::from(self.target),
-                    );
-                }
-            } else if choice.forbidden & bit != 0 {
-                if flags & 8 != 0 {
-                    let n = pos.min(3);
-                    printf(
-                        c"prune on symbol rules: %.*s:%c atts %x & mask %x == %x reject\n".as_ptr(),
-                        n as i32,
-                        self.expr[pos - n..].as_ptr(),
-                        symbol,
-                        attrs,
-                        op.rules,
-                        attrs & op.rules,
-                    );
-                }
-            } else if self.lhs && pos == 0 && op.sym != b'x' {
-                if flags & 8 != 0 {
-                    printf(c"prune LHS must start with 'x'\n".as_ptr());
-                }
-            } else if flags & 16 != 0 {
-                printf(c"prune symcount[%c]\n".as_ptr(), symbol);
-            }
+        let symbol = char::from(op.sym);
+        let next = pos + 1;
+        let target = self.target;
+        if flags & 2 != 0 {
+            diag(format!(
+                "trying [{}) . '{symbol}' {{{weight}}}:\n",
+                String::from_utf8_lossy(&self.expr[..pos])
+            ));
         }
-    }
-}
-
-// Use the same output stream as native diagnostic callbacks.
-fn form_trace(message: String) {
-    unsafe {
-        printf(c"%.*s".as_ptr(), message.len() as i32, message.as_ptr());
+        if choice.eligible & bit != 0 {
+            return;
+        }
+        if choice.heavy & bit != 0 {
+            if flags & 4 != 0 {
+                diag(format!("prune complexity {{{weight}}} + rminw[{next}] {{{min}}} > e_maxw {{{target}}}\n"));
+            }
+        } else if choice.light & bit != 0 {
+            if flags & 4 != 0 {
+                diag(format!("prune complexity {{{weight}}} + rmaxw[{next}] {{{max}}} < e_minw {{{target}}}\n"));
+            }
+        } else if choice.forbidden & bit != 0 {
+            if flags & 8 != 0 {
+                let tail = String::from_utf8_lossy(&self.expr[pos.saturating_sub(3)..pos]);
+                diag(format!("prune on symbol rules: {tail}:{symbol} atts {attrs:x} & mask {:x} == {:x} reject\n",op.rules, attrs & op.rules));
+            }
+        } else if self.lhs && pos == 0 && op.sym != b'x' {
+            if flags & 8 != 0 {
+                diag("prune LHS must start with 'x'\n");
+            }
+        } else if flags & 16 != 0 {
+            diag(format!("prune symcount[{symbol}]\n"));
+        }
     }
 }
 
@@ -559,10 +490,10 @@ impl Engine<'_> {
             let name = || std::str::from_utf8(shape).expect("forms contain only a, b and c");
             if debug(b't') {
                 let form = name();
-                form_trace(format!("ge_1 on form {{{form}}}\n{target:3} >= {min:3} <= {{{form}}} <= {max:3} >= {target:3}\n"));
+                diag(format!("ge_1 on form {{{form}}}\n{target:3} >= {min:3} <= {{{form}}} <= {max:3} >= {target:3}\n"));
             }
             if debug(b'u') {
-                form_trace(format!("setting up rminw and rmaxw arrays for form [{}] (length {len}):\n  position {len} (no sym): rminw[{len}] = 0, rmaxw[{len}] = 0.\n", name()));
+                diag(format!("setting up rminw and rmaxw arrays for form [{}] (length {len}):\n  position {len} (no sym): rminw[{len}] = 0, rmaxw[{len}] = 0.\n", name()));
             }
             min_remaining[len] = 0;
             max_remaining[len] = 0;
@@ -571,7 +502,7 @@ impl Engine<'_> {
                 min_remaining[i] = min_remaining[i + 1].wrapping_add(a);
                 max_remaining[i] = max_remaining[i + 1].wrapping_add(b);
                 if debug(b'u') {
-                    form_trace(format!(
+                    diag(format!(
                         "  position {i}, seft {}:  rminw[{i}] = {}, rmaxw[{i}] = {}.\n",
                         char::from(shape[i]),
                         min_remaining[i],
@@ -608,7 +539,7 @@ impl Engine<'_> {
                     0 => String::new(),
                     n => format!(" and inserted {n}"),
                 };
-                form_trace(format!(
+                diag(format!(
                     "form {} generated {} expressions{inserted}.\n",
                     name(),
                     generated as c_long

@@ -169,7 +169,7 @@ impl Settings {
             }
             Level => self.level = command.number,
             Format if command.modifier >= 0 => self.out_expr_format = command.modifier,
-            CanonReduction if !command.value.is_null() => self.canon_ops = command.modifier,
+            CanonReduction if command.value.is_some() => self.canon_ops = command.modifier,
             _ => return false,
         }
         true

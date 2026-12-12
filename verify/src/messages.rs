@@ -1,6 +1,6 @@
 //! Human-readable diagnostics and command-line search messages.
 use crate::report::{number, spaces, Output};
-use std::ffi::{c_char, c_int, CStr};
+use std::ffi::{c_int, CStr};
 use std::io::Write;
 
 // The native arithmetic and stack evaluator return 0 or a negative error code.
@@ -32,26 +32,18 @@ const ERRORS: [&CStr; 25] = [
     c"Lambert W outside its real domain",
 ];
 
-fn error(code: i16) -> &'static CStr {
+pub(super) fn error(code: i16) -> &'static CStr {
     ERRORS
         .get((-i32::from(code)) as usize)
         .copied()
         .unwrap_or(c"Unknown error")
 }
 
-fn tag(code: c_int) -> &'static CStr {
-    [c"none", c"tran", c"elem", c"alg", c"cons", c"rat", c"int"]
+pub(super) fn tag(code: c_int) -> &'static str {
+    ["none", "tran", "elem", "alg", "cons", "rat", "int"]
         .get(code as usize)
         .copied()
-        .unwrap_or(c"none")
-}
-
-pub fn err_string(code: i16) -> *const c_char {
-    error(code).as_ptr()
-}
-
-pub fn tagname(code: c_int) -> *const c_char {
-    tag(code).as_ptr()
+        .unwrap_or("none")
 }
 
 pub(crate) fn eval_step(
@@ -72,10 +64,10 @@ pub(crate) fn eval_step(
     line.extend(b" = ");
     line.extend(value.as_bytes());
     if dx != 0.0 {
-        write!(line, " (d/dx = {})", number(dx, c"%.*g", digits - 8)).unwrap();
+        write!(line, " (d/dx = {})", number(dx, digits - 8)).unwrap();
     }
     line.push(b' ');
-    line.extend(tag(type_tag).to_bytes());
+    line.extend(tag(type_tag).as_bytes());
     line.push(b'\n');
     emit(&line);
 }
@@ -121,10 +113,10 @@ pub(crate) fn eval_result(
                 out,
                 "] = {}; d/dx = {} ",
                 render(v.value),
-                number(v.dx, c"%.*g", digits - 8)
+                number(v.dx, digits - 8)
             )
             .unwrap();
-            out.extend(tag(v.tag.into()).to_bytes());
+            out.extend(tag(v.tag.into()).as_bytes());
             write!(out, ", complexity = {{{}}}", cost).unwrap();
         }
     }
@@ -179,7 +171,7 @@ pub fn search_advice(
 ) {
     let mut out = Vec::new();
     if debug != 0 {
-        writeln!(out, "Level {} search complete.", number(level, c"%.*g", 0)).unwrap();
+        writeln!(out, "Level {} search complete.", number(level, 0)).unwrap();
     }
     if show != 0 {
         let next = (level + 1.0).floor() as i32;
@@ -223,7 +215,7 @@ pub(super) fn stop(p: &crate::Promotion, exact: bool, close: bool) -> bool {
         _ if restricted => "--min-match-distance 0 or --max-match-distance 0\n  was given.".into(),
         _ if close => format!(
             "best match is within {:>7} of target value.",
-            number(p.best, c"%.*g", 3)
+            number(p.best, 3)
         ),
         _ if limit && matches == 1 => "1 match was found.".into(),
         _ if limit => format!("{matches} matches were found."),

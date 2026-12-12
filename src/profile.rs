@@ -1,18 +1,16 @@
 //! Native profile paths and argument bytes use the same C encoding as argv.
-use std::ffi::{c_char, c_int, CStr, CString};
+use std::ffi::{c_int, CStr, CString};
 
 pub(super) struct Profile {
-    _bytes: Vec<u8>,
-    pub args: Vec<*mut c_char>,
+    bytes: Vec<u8>,
+    cursor: usize,
 }
 
 impl Profile {
     pub fn load(filename: &CStr) -> Result<Self, c_int> {
-        let mut bytes = read(filename)?;
-        let args = tokenize(&mut bytes);
         Ok(Self {
-            _bytes: bytes,
-            args,
+            bytes: read(filename)?,
+            cursor: 0,
         })
     }
 }
@@ -77,38 +75,36 @@ fn read(filename: &CStr) -> Result<Vec<u8>, c_int> {
     }
 }
 
-fn tokenize(bytes: &mut Vec<u8>) -> Vec<*mut c_char> {
-    let end = bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len());
-    bytes.truncate(end);
-    bytes.reserve_exact(1);
-    bytes.push(0);
-    let mut starts = Vec::new();
-    let mut i = 0;
-    while i < end {
-        match bytes[i] {
-            0..=b' ' | 127 => {
-                bytes[i] = 0;
-                i += 1;
-            }
-            b'#' => {
-                while i < end && (bytes[i] == b'\t' || bytes[i] >= b' ') {
-                    i += 1;
+// Materialize one argument at a time. An include can then be dropped as
+// soon as it ends, even if an option still refers to one of its words.
+impl Iterator for Profile {
+    type Item = CString;
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some(&byte) = self.bytes.get(self.cursor) {
+            let start = self.cursor;
+            match byte {
+                0 => return None,
+                1..=b' ' | 127 => self.cursor += 1,
+                b'#' => {
+                    while self
+                        .bytes
+                        .get(self.cursor)
+                        .is_some_and(|&c| c == b'\t' || c >= b' ')
+                    {
+                        self.cursor += 1;
+                    }
                 }
-            }
-            _ => {
-                starts.push(i);
-                // Within a word, '#' and DEL are ordinary bytes.
-                while i < end && bytes[i] > b' ' {
-                    i += 1;
+                _ => {
+                    // Within a word, '#' and DEL are ordinary bytes.
+                    while self.bytes.get(self.cursor).is_some_and(|&c| c > b' ') {
+                        self.cursor += 1;
+                    }
+                    return Some(CString::new(&self.bytes[start..self.cursor]).unwrap());
                 }
             }
         }
+        None
     }
-    let base = bytes.as_mut_ptr();
-    starts
-        .into_iter()
-        .map(|i| base.wrapping_add(i).cast())
-        .collect()
 }
 
 #[cfg(test)]
@@ -117,14 +113,11 @@ mod tests {
 
     #[test]
     fn binary_words_and_comment_boundaries() {
-        let mut bytes =
+        let bytes =
             b" \x7f -F0\t# ignored\t\x7fstuff\r\n\x01\xf0#X\x7fZ\x0b#comment\x0c2\x7f\t# eof\0\nignored"
                 .to_vec();
-        let args = tokenize(&mut bytes);
-        let words: Vec<_> = args
-            .iter()
-            .map(|&p| unsafe { CStr::from_ptr(p).to_bytes() })
-            .collect();
+        let args: Vec<_> = Profile { bytes, cursor: 0 }.collect();
+        let words: Vec<_> = args.iter().map(|s| s.as_bytes()).collect();
         assert_eq!(words, [b"-F0".as_slice(), b"\xf0#X\x7fZ", b"2\x7f"]);
     }
 }
