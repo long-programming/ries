@@ -1,30 +1,67 @@
-//! Arithmetic in the configured C search precision. The host math callback
-//! selects the same transcendental library as the command-line build.
+//! Select binary64 or the target's extended arithmetic once per search loop.
 use crate::stack::Raw;
 use std::{
-    cmp::Ordering,
+    mem::MaybeUninit,
     ops::{Add, Div, Mul, Neg, Sub},
 };
 
-type Math = unsafe extern "C" fn(i32, *const Raw, *const Raw, *mut Raw) -> i32;
-type Angle = unsafe extern "C" fn(*const Raw, *const Raw, f64, f64, *mut f64) -> i32;
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "linux",
+    target_env = "gnu",
+    target_pointer_width = "64"
+))]
+pub(crate) use crate::extended::Extended;
+#[cfg(not(all(
+    target_arch = "x86_64",
+    target_os = "linux",
+    target_env = "gnu",
+    target_pointer_width = "64"
+)))]
+pub(crate) use crate::native::software::Extended;
 
-#[repr(C)]
 pub struct Machine {
-    pub constants: [Raw; 19],
+    pub(crate) constants: [Raw; 19],
     pub(crate) x: Raw,
     pub x_tag: i16,
-    pub tags: [i16; 3],
-    pub exp_restrict: i16,
-    pub trig_restrict: i16,
-    pub default_scale: u8,
-    pub format: u8,
-    math: Option<Math>,
-    angle: Option<Angle>,
-    pub trace: u8,
+    pub(crate) tags: [i16; 3],
+    pub(crate) exp_restrict: i16,
+    pub(crate) trig_restrict: i16,
+    pub(crate) default_scale: u8,
+    pub(crate) format: u8,
+    pub(crate) trace: u8,
 }
 
 impl Machine {
+    pub const fn new(double: bool) -> Self {
+        let zero = Raw([MaybeUninit::new(0); 16]);
+        Self {
+            constants: [zero; 19],
+            x: zero,
+            x_tag: 0,
+            tags: [0; 3],
+            exp_restrict: 0,
+            trig_restrict: 0,
+            default_scale: 0,
+            format: if double { 1 } else { 2 },
+            trace: 0,
+        }
+    }
+    pub const fn value_bytes(&self) -> usize {
+        if self.format == 1 {
+            size_of::<f64>()
+        } else {
+            size_of::<Extended>()
+        }
+    }
+    pub const fn mantissa_bits(&self) -> i32 {
+        if self.format == 1 {
+            f64::MANTISSA_DIGITS as i32
+        } else {
+            Extended::BITS as i32
+        }
+    }
+
     #[inline]
     pub fn variable(&self) -> Raw {
         self.x
@@ -34,25 +71,12 @@ impl Machine {
 // Select the numeric type once per native entry, outside the loops.
 macro_rules! native_precision {
     ($machine:expr, $number:ident, $body:expr) => {
-        match $machine.format {
-            1 => {
-                type $number = f64;
-                $body
-            }
-            #[cfg(all(
-                target_arch = "x86_64",
-                target_os = "linux",
-                target_env = "gnu",
-                target_pointer_width = "64"
-            ))]
-            2 => {
-                type $number = $crate::extended::Extended;
-                $body
-            }
-            _ => {
-                type $number = $crate::scalar::Portable;
-                $body
-            }
+        if $machine.format == 1 {
+            type $number = f64;
+            $body
+        } else {
+            type $number = $crate::scalar::Extended;
+            $body
         }
     };
 }
@@ -75,70 +99,20 @@ pub trait Real:
         ((rhs - self) / Self::new(dx, m)).double()
     }
     fn abs(self) -> Self;
-    fn integral(self, m: &Machine) -> bool {
-        self == self.math(b'F', self, m)
-    }
-    fn sqrt(self, m: &Machine) -> Self {
-        self.math(b'q', self, m)
-    }
-    fn native(self, op: u8, b: Self) -> Self;
-    fn slope(self, b: Self, da: f64, db: f64, m: &Machine) -> Result<f64, i16> {
-        if let Some(angle) = m.angle {
-            let mut d = 0.;
-            let code = unsafe { angle(&self.pack(), &b.pack(), da, db, &mut d) };
-            return if code == 0 { Ok(d) } else { Err(code as i16) };
-        }
-        #[cfg(all(
-            target_arch = "x86_64",
-            target_os = "linux",
-            target_env = "gnu",
-            target_pointer_width = "64"
-        ))]
-        {
-            use crate::extended::Extended;
-            let widen = |v: Self| {
-                if m.format == 1 {
-                    Extended::widen(v.double())
-                } else {
-                    unsafe { v.pack().read::<Extended>() }
-                }
-            };
-            widen(self).angle_slope(widen(b), da, db)
-        }
-        #[cfg(not(all(
-            target_arch = "x86_64",
-            target_os = "linux",
-            target_env = "gnu",
-            target_pointer_width = "64"
-        )))]
-        unreachable!()
-    }
+    fn integral(self, m: &Machine) -> bool;
+    fn sqrt(self, m: &Machine) -> Self;
+    fn math(self, op: u8, b: Self, m: &Machine) -> Self;
+    fn slope(self, b: Self, da: f64, db: f64, m: &Machine) -> Result<f64, i16>;
     fn sin_cos(self, m: &Machine) -> (Self, Self) {
-        let Some(math) = m.math else {
-            return (self.native(b'S', self), self.native(b'C', self));
-        };
-        let a = self.pack();
-        let mut pair = [Raw::new(0_u128); 2];
-        unsafe {
-            math(i32::from(b'B'), &a, &a, pair.as_mut_ptr());
-        }
-        (Self::load(pair[0], m), Self::load(pair[1], m))
-    }
-    #[inline]
-    fn math(self, op: u8, b: Self, m: &Machine) -> Self {
-        let Some(math) = m.math else {
-            return self.native(op, b);
-        };
-        let mut out = Raw::new(0_u128);
-        unsafe {
-            math(i32::from(op), &self.pack(), &b.pack(), &mut out);
-        }
-        Self::load(out, m)
+        (self.math(b'S', self, m), self.math(b'C', self, m))
     }
 }
 
 impl Real for f64 {
-    fn native(self, op: u8, b: Self) -> Self {
+    fn slope(self, b: Self, da: f64, db: f64, _: &Machine) -> Result<f64, i16> {
+        Extended::widen(self).angle_slope(Extended::widen(b), da, db)
+    }
+    fn math(self, op: u8, b: Self, _: &Machine) -> Self {
         match op {
             b'g' => self.log10().floor(),
             b'l' => self.ln(),
@@ -177,14 +151,11 @@ impl Real for f64 {
     }
 }
 
-#[cfg(all(
-    target_arch = "x86_64",
-    target_os = "linux",
-    target_env = "gnu",
-    target_pointer_width = "64"
-))]
-impl Real for crate::extended::Extended {
-    fn native(self, op: u8, b: Self) -> Self {
+impl Real for Extended {
+    fn slope(self, b: Self, da: f64, db: f64, _: &Machine) -> Result<f64, i16> {
+        self.angle_slope(b, da, db)
+    }
+    fn math(self, op: u8, b: Self, _: &Machine) -> Self {
         if op == b'W' {
             Self::widen(0.)
         } else {
@@ -218,79 +189,72 @@ impl Real for crate::extended::Extended {
     }
 }
 
-// The platform adapter handles arithmetic for other native representations,
-// including IEEE binary128. No conversion to f64 occurs between operations.
-#[derive(Copy, Clone)]
-pub struct Portable {
-    value: Raw,
-    apply: Math,
-}
-impl Portable {
-    fn operation(self, code: u8, b: Self) -> Self {
-        let mut out = Raw::new(0_u128);
-        unsafe {
-            (self.apply)(i32::from(code), &self.value, &b.value, &mut out);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_math_keeps_precision_and_argument_order() {
+        let x = Extended::widen;
+        let one = x(1.);
+        let tiny = x(2_f64.powi(1 - Machine::new(false).mantissa_bits()));
+        assert!(one + tiny / x(2.) == one);
+        assert!(one + tiny > one);
+        assert!(Extended::parse(c"1.0000000000000000001").unwrap() > one);
+        assert!(Extended::parse(c" -0x1.0000000000000002p1x").unwrap() < x(-2.));
+        assert_eq!(
+            (one + tiny).transcendental(b'l', one).narrow(),
+            tiny.narrow()
+        );
+        assert!(x(2.).transcendental(b'^', x(3.)) == x(8.));
+        assert!(x(-0.).transcendental(b'A', x(-0.)) == x(0.));
+        assert_eq!(x(1.).angle_slope(x(1.), 1., 0.), Ok(0.5));
+        assert_eq!(x(0.).angle_slope(x(-1.), 1., 0.), Err(-22));
+        for exp in [-1000, 1000] {
+            let value = 2f64.powi(exp);
+            assert_eq!(x(value).angle_slope(x(value), value, 0.), Ok(0.5));
         }
-        Self { value: out, ..self }
+        let least = crate::native::powi(x(0.5), 16381 + Extended::BITS as i32, one);
+        assert!(least > x(0.) && least / x(2.) == x(0.));
+        let sub = Extended::parse(c"1e-4940").unwrap();
+        assert!(sub > x(0.) && sub + sub > sub);
+        assert_eq!(sub.angle_slope(sub, 1., 0.), Err(-22));
+        assert!(Extended::parse(c"1e-5500").unwrap() == x(0.));
+        assert!(Extended::parse(c"1e5000").unwrap() == x(f64::INFINITY));
     }
-}
-impl Real for Portable {
-    fn native(self, op: u8, b: Self) -> Self {
-        self.operation(op, b)
-    }
-    fn load(value: Raw, m: &Machine) -> Self {
-        Self {
-            value,
-            apply: m.math.unwrap(),
-        }
-    }
-    fn pack(self) -> Raw {
-        self.value
-    }
-    fn new(v: f64, m: &Machine) -> Self {
-        let x = Self::load(Raw::new(v), m);
-        x.operation(b'd', x)
-    }
-    fn double(self) -> f64 {
-        unsafe { self.operation(b'D', self).value.read() }
-    }
-    fn abs(self) -> Self {
-        self.operation(b'|', self)
-    }
-}
-impl PartialOrd for Portable {
-    fn partial_cmp(&self, b: &Self) -> Option<Ordering> {
-        let mut unused = Raw::new(0_u128);
-        match unsafe { (self.apply)(i32::from(b'?'), &self.value, &b.value, &mut unused) } {
-            -1 => Some(Ordering::Less),
-            0 => Some(Ordering::Equal),
-            1 => Some(Ordering::Greater),
-            _ => None,
-        }
-    }
-}
-impl PartialEq for Portable {
-    fn eq(&self, b: &Self) -> bool {
-        self.partial_cmp(b) == Some(Ordering::Equal)
-    }
-}
-macro_rules! binary {
-    ($trait:ident,$method:ident,$op:expr) => {
-        impl $trait for Portable {
-            type Output = Self;
-            fn $method(self, rhs: Self) -> Self {
-                self.operation($op, rhs)
+
+    #[test]
+    fn widening_and_order_agree_with_binary64_at_boundaries() {
+        let values = [
+            f64::NEG_INFINITY,
+            -1.,
+            -0.,
+            0.,
+            f64::from_bits(1),
+            f64::MIN_POSITIVE,
+            1.,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+        ];
+        for a in values {
+            let x = Extended::widen(a);
+            if a.is_nan() {
+                assert!(x.narrow().is_nan()); // MPFR can canonicalize the NaN sign.
+            } else {
+                assert_eq!(x.narrow().to_bits(), a.to_bits());
+            }
+            assert_eq!(x.is_integral(), a == a.floor());
+            for b in values {
+                let y = Extended::widen(b);
+                assert_eq!(x == y, a == b);
+                assert_eq!(x.partial_cmp(&y), a.partial_cmp(&b));
             }
         }
-    };
-}
-binary!(Add, add, b'+');
-binary!(Sub, sub, b'-');
-binary!(Mul, mul, b'*');
-binary!(Div, div, b'/');
-impl Neg for Portable {
-    type Output = Self;
-    fn neg(self) -> Self {
-        self.operation(b'n', self)
+        let one = Extended::widen(1.);
+        let next = one + Extended::widen(2_f64.powi(-63));
+        assert!(next > one && !next.is_integral());
+        assert_eq!(next.narrow(), 1.);
+        assert_eq!((next - one).narrow(), 2_f64.powi(-63));
     }
 }

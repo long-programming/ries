@@ -1,4 +1,4 @@
-//! High-precision verification at the C search engine's promotion boundary.
+//! RIES expression search and high-precision candidate verification.
 mod decimal;
 mod display;
 mod eval;

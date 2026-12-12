@@ -6,7 +6,6 @@ const REV_DIV: u8 = 2;
 const REV_POW: u8 = 4;
 pub(super) type Trace = fn(&[u8]);
 
-#[repr(C)]
 pub struct Symbols {
     pub effects: [u8; 256],
     pub infix: [*const c_char; 256],

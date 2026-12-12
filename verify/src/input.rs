@@ -1,5 +1,5 @@
 //! Parse CLI values directly in the selected native representation.
-use crate::scalar::{native_precision, Machine, Real};
+use crate::scalar::{native_precision, Extended, Machine, Real};
 use crate::stack::Raw;
 use crate::{format::render, Decimal};
 use std::{ffi::CStr, mem::MaybeUninit};
@@ -11,7 +11,6 @@ pub enum Bound {
     Scale,
 }
 
-#[repr(C)]
 pub struct Inputs {
     pub(crate) target: Raw,
     pub(crate) minimum: Raw,
@@ -21,10 +20,13 @@ pub struct Inputs {
 }
 
 fn scan(m: &Machine, text: &CStr) -> Option<Raw> {
-    let mut raw = Raw::new(0_u128);
-    let format = if m.format == 1 { c"%lf" } else { c"%Lf" };
-    let count = unsafe { libc::sscanf(text.as_ptr(), format.as_ptr(), &mut raw as *mut Raw) };
-    (count == 1).then_some(raw)
+    if m.format == 1 {
+        let mut x = 0_f64;
+        let count = unsafe { libc::sscanf(text.as_ptr(), c"%lf".as_ptr(), &mut x as *mut f64) };
+        (count == 1).then(|| Raw::new(x))
+    } else {
+        Some(Raw::new(Extended::parse(text)?))
+    }
 }
 
 const PI: &CStr = c"3.14159265358979323846264338327950288419716";

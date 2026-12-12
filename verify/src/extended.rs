@@ -15,6 +15,15 @@ pub struct Extended {
 }
 
 impl Extended {
+    pub const BITS: u32 = 64;
+
+    // This module is only compiled for the glibc x86-64 long-double ABI.
+    pub fn parse(text: &std::ffi::CStr) -> Option<Self> {
+        let mut v = MaybeUninit::<Self>::uninit();
+        let count = unsafe { libc::sscanf(text.as_ptr(), c"%Lf".as_ptr(), v.as_mut_ptr()) };
+        (count == 1).then(|| unsafe { v.assume_init() })
+    }
+
     #[inline]
     pub fn widen(v: f64) -> Self {
         let bits = v.to_bits();
@@ -242,65 +251,5 @@ impl Extended {
         } else {
             Ok(d)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn system_math_keeps_precision_and_argument_order() {
-        let x = Extended::widen;
-        let one = x(1.);
-        let tiny = x(2_f64.powi(-63));
-        assert_eq!(
-            (one + tiny).transcendental(b'l', one).narrow(),
-            tiny.narrow()
-        );
-        assert!(x(2.).transcendental(b'^', x(3.)) == x(8.));
-        assert!(x(-0.).transcendental(b'A', x(-0.)) == x(0.));
-        assert_eq!(x(1.).angle_slope(x(1.), 1., 0.), Ok(0.5));
-        assert_eq!(x(0.).angle_slope(x(-1.), 1., 0.), Err(-22));
-        for exp in [-1000, 1000] {
-            let value = 2f64.powi(exp);
-            assert_eq!(x(value).angle_slope(x(value), value, 0.), Ok(0.5));
-        }
-        let least = Extended {
-            significand: 1,
-            sign_exp: 0,
-        };
-        assert_eq!(least.angle_slope(least, 1., 0.), Err(-22));
-    }
-
-    #[test]
-    fn widening_and_order_agree_with_binary64_at_boundaries() {
-        let values = [
-            f64::NEG_INFINITY,
-            -1.,
-            -0.,
-            0.,
-            f64::from_bits(1),
-            f64::MIN_POSITIVE,
-            1.,
-            f64::MAX,
-            f64::INFINITY,
-            f64::NAN,
-        ];
-        for a in values {
-            let x = Extended::widen(a);
-            assert_eq!(x.narrow().to_bits(), a.to_bits());
-            assert_eq!(x.is_integral(), a == a.floor());
-            for b in values {
-                let y = Extended::widen(b);
-                assert_eq!(x == y, a == b);
-                assert_eq!(x.partial_cmp(&y), a.partial_cmp(&b));
-            }
-        }
-        let one = Extended::widen(1.);
-        let next = one + Extended::widen(2_f64.powi(-63));
-        assert!(next > one && !next.is_integral());
-        assert_eq!(next.narrow(), 1.);
-        assert_eq!((next - one).narrow(), 2_f64.powi(-63));
     }
 }

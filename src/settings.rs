@@ -84,15 +84,12 @@ fn limits(bits: c_int) -> (c_int, c_int, f64, f64) {
 }
 
 pub unsafe fn initialize_precision() {
-    extern "C" {
-        static ries_mantissa_bits: c_int;
-    }
     (
         k_nominal_digits,
         k_usable_digits,
         k_precision_ulp,
         rv_maxint,
-    ) = limits(ries_mantissa_bits);
+    ) = limits(crate::options::INITIAL.mantissa_bits());
     k_min_best_match = 9.0072 * k_precision_ulp;
 }
 

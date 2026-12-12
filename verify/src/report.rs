@@ -48,7 +48,9 @@ pub(super) fn print_match(
     if row.wide {
         line.extend(b"x = ");
         line.extend(root);
-        spaces(&mut line, 2 + 20_usize.saturating_sub(root.len()));
+        // Reserve the digits plus a possible sign and decimal point.
+        let root_width = (row.digits + 2).max(20);
+        spaces(&mut line, 2 + root_width.saturating_sub(root.len()));
     }
     let start = line.len();
     if delta == 0.0 {
@@ -283,7 +285,6 @@ pub fn print_version(
     usable: c_int,
     max_len: c_int,
     profile: Option<&CStr>,
-    math_details: Option<extern "C" fn()>,
     emit: Output,
 ) {
     let arch = match std::env::consts::ARCH {
@@ -292,17 +293,12 @@ pub fn print_version(
         "powerpc" | "powerpc64" => "PowerPC",
         _ => "Unknown",
     };
-    let mathlib = if math_details.is_some() {
-        "stand-alone"
-    } else {
-        "standard"
-    };
     let version = "2026 May 06";
     let mut out = format!(
         "ries version of {version}, Copyright (C) 2000-2026 Robert P. Munafo
   architecture: {arch}
   precision: {precision} ({nominal} nominal, {usable} usable)
-  mathlib: {mathlib}
+  mathlib: standard
   candidate verification: Rust/MPFR (at least 256 bits)
   MAX_ELEN == {max_len}
 "
@@ -312,12 +308,6 @@ pub fn print_version(
         out.extend(b"  profile: ");
         out.extend(profile.to_bytes());
         out.push(b'\n');
-    }
-    if let Some(details) = math_details {
-        out.push(b'\n');
-        emit(&out);
-        out.clear();
-        details();
     }
     out.extend(b"\nRIES is provided under the GPL license v3. Source code at mrob.com/ries\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n");
     emit(&out);

@@ -9,6 +9,20 @@ make -s bench REPEATS=3 > results.csv
 
 To compare a candidate executable with the reference build, set `RIES_BIN` to its absolute path. For the double-precision tests, `RIES_DOUBLE_BIN` selects the comparison binary. Both executables must support the RIES CLI and compact postfix output (`-F0`). Searches run with the C locale and a leading `-p` to disable the user's profile.
 
+## Rust port benchmark
+
+We compared the original C solver (`a50fa1f`), the last mixed-language build (`a315c52`, labeled `main`) and the Rust solver (`d0160d8`). The harness ran on December 12, 2026 on a Ryzen 9 5950X with x86-64 Linux and glibc. Each of the six possible build orders ran once on logical CPU 8. All builds used extended precision. The two Cargo release builds used identical GMP and MPFR archives. The original build used GCC with `-O2 -DRIES_WANT_LDBL`. [All 54 measurements](baselines/2026-12-12-rust.csv)
+
+| Case | C median ms | Mixed median ms | Rust median ms | Median peak KiB, C / mixed / Rust |
+| --- | ---: | ---: | ---: | ---: |
+| Gaussian | 47.982 | 79.660 | 82.339 | 6,816 / 8,830 / 8,726 |
+| Neighbors | 1.691 | 2.211 | 2.263 | 2,730 / 3,974 / 3,850 |
+| Deep | 6,530.760 | 5,835.818 | 6,126.018 | 210,620 / 197,368 / 197,356 |
+
+Machine load varied during the trials. Treat the medians as observations on this host. Each process includes startup, which matters for the short neighbors run. The mixed and Rust builds returned the same number of matches, best equations, verified errors and search counters on every trial. Compared with the original C solver, both found a closer root on neighbors (absolute error 0.00183729 versus 0.00404714). On Gaussian the original stopped early, while the two verified builds searched 131,872 expressions. All three found the same best verified error on Gaussian and deep.
+
+To repeat a block, set `RIES_BIN` to each executable's absolute path in turn and run `taskset -c 8 make -s bench REPEATS=1` from the current checkout. Use the same available CPU for all builds.
+
 ## C baseline
 
 The [nine individual trials](baselines/2026-12-10-linux-x86_64.csv) were recorded on December 10, 2026, on an AMD Ryzen 9 5950X running x86-64 Linux 7.0.0-48-generic. The C source is from commit `3a20c7ba6eab4a2a15673e1278301e28ff1fab34`. GCC 15.2.0 built it with `cc -DRIES_WANT_LDBL -O2 -o ries ries.c -lm`. RIES reported 18 usable digits. The harness used Rust 1.100.1.
@@ -37,7 +51,7 @@ All five cases below failed on the original C build and now run in the default s
 
 ## Expression index
 
-The Rust B+ tree retains the first expression at each native value. It compares binary64 projections first and calls C to resolve ties at the configured precision. After an insertion, RIES examines the two nearest retained values on each side, including across leaf boundaries. Only opposite-side equations go through the matcher. This reaches the three shallow regression witnesses while keeping the neighborhood bounded as the database grows.
+The Rust B+ tree retains the first expression at each native value. It compares binary64 projections first and resolves ties at the configured precision in Rust. After an insertion, RIES examines the two nearest retained values on each side, including across leaf boundaries. Only opposite-side equations go through the matcher. This reaches the three shallow regression witnesses while keeping the neighborhood bounded as the database grows.
 
 The summary and benchmark CSV report actual pair comparisons, including opposite-side exact-value collisions. The product of retained LHS and RHS counts is labeled `Possible retained pairs`. The ordered `-Dy0` dump prints the retained expressions and tree depth in pages.
 
@@ -111,7 +125,7 @@ RIES_BIN="$PWD/ries" taskset -c 8 make -s bench REPEATS=1
 
 ## Decimal-target parser
 
-The parser delegates native rounding to a small C adapter. A narrow build can therefore disable `--match-all-digits` when adjacent decimal inputs round together, while an extended-precision build can distinguish the same inputs.
+The parser rounds the decimal directly in the selected search precision. A narrow build can therefore disable `--match-all-digits` when adjacent decimal inputs round together, while an extended-precision build can distinguish the same inputs.
 
 | Component | Before lines / bytes | After lines / bytes |
 | --- | ---: | ---: |

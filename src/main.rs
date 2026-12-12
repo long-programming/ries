@@ -1,3 +1,7 @@
+// RIES — Find Algebraic Equations, Given Their Solution
+// Copyright (C) 2000-2026 Robert P. Munafo
+// Rust port by long-programming, December 2026, based on the May 6 release.
+// Free software under GPL-3.0-or-later, without warranty. See COPYING.
 //! RIES process entry and search-mode dispatch.
 mod cli;
 mod options;

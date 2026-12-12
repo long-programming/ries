@@ -4,12 +4,12 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-[lib]
-crate-type = ["rlib", "staticlib"]
-
 [features]
 profile-verifier = []
 
 [dependencies]
 libc = "0.2"
 rug.workspace = true
+
+[target.'cfg(not(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu", target_pointer_width = "64")))'.dependencies]
+rug = { workspace = true, features = ["integer"] }
