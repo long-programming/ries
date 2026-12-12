@@ -65,7 +65,6 @@ struct Walker<'a, 'm> {
     stack: &'a mut Stack<'m>,
     index: *mut ExprIndex,
     matching: &'a mut Matching<'m>,
-    record: &'a mut [Raw],
 }
 
 unsafe extern "C" {
@@ -223,7 +222,7 @@ impl Walker<'_, '_> {
         };
         let status = unsafe {
             self.matching
-                .insert::<N>(&mut *self.index, self.record, &value, &self.expr[..=end])
+                .insert::<N>(&mut *self.index, &value, &self.expr[..=end])
         };
         match status {
             -1 => (checks.allocation_failure)(),
@@ -533,8 +532,6 @@ impl Engine<'_> {
         // Each recursive walk restores its stack before the next form.
         let capacity = limit.max(0) as usize + 1;
         let mut scratch = vec![0; capacity];
-        let bytes = size_of::<Raw>() + size_of::<f64>() + capacity;
-        let mut record = vec![Raw::new(0u128); bytes.div_ceil(size_of::<Raw>())];
         let mut min_remaining = vec![0i16; capacity];
         let mut max_remaining = vec![0i16; capacity];
         pass.forms = forms::generate(&cfg, |shape, arg1, min, max| {
@@ -581,7 +578,6 @@ impl Engine<'_> {
                 stack: &mut self.stack,
                 index: self.index,
                 matching: &mut self.matching,
-                record: &mut record,
             };
             let generated = walker.children::<N>(0, 0);
             pass.generated += generated;

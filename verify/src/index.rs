@@ -110,17 +110,18 @@ struct Arena {
     block: *mut u8,
     offset: usize,
     stride: usize,
-    header: usize,
+    alignment: usize,
     bytes: usize,
     reserved: usize,
 }
 
 impl Arena {
-    unsafe fn store(&mut self, src: Expr, used: usize, budget: &mut Option<usize>) -> Option<Expr> {
-        if used > self.stride {
+    unsafe fn reserve(&mut self, used: usize, budget: &mut Option<usize>) -> Option<Expr> {
+        if used == 0 || used > self.stride {
             return None;
         }
-        if self.offset > self.bytes - self.stride {
+        let size = used.next_multiple_of(self.alignment);
+        if self.offset > self.bytes - size {
             *budget = budget.as_ref()?.checked_sub(self.bytes);
             (*budget)?;
             let block = libc::malloc(self.bytes).cast::<u8>();
@@ -129,12 +130,11 @@ impl Arena {
             }
             block.cast::<*mut u8>().write(self.block);
             self.block = block;
-            self.offset = self.header;
+            self.offset = size_of::<Expr>().next_multiple_of(self.alignment);
             self.reserved += self.bytes;
         }
         let dst = self.block.add(self.offset);
-        ptr::copy_nonoverlapping(src.cast::<u8>(), dst, used);
-        self.offset += self.stride;
+        self.offset += size;
         Some(dst.cast())
     }
 }
@@ -267,10 +267,11 @@ impl ExprIndex {
 
     unsafe fn insert(
         &mut self,
-        mut value: Slot,
+        hint: f32,
+        write: impl FnOnce(Expr),
         used: usize,
         out: &mut Neighbors,
-        compare: impl Fn(Expr, Expr) -> Ordering + Copy,
+        compare: impl Fn(Expr) -> Ordering,
     ) -> Option<i32> {
         if self.root == NONE {
             self.root = self.page()?;
@@ -287,13 +288,9 @@ impl ExprIndex {
             // Count strictly smaller projections across a fixed, vectorizable
             // span. Infinity padding never counts, even for overflowing hints.
             // Compare ties in native precision, including signed zeros.
-            let mut pos = p
-                .hints
-                .iter()
-                .map(|&s| u32::from(s < value.hint))
-                .sum::<u32>() as usize;
-            while pos < p.len && p.hints[pos] == value.hint {
-                match compare(p.exprs[pos], value.expr) {
+            let mut pos = p.hints.iter().map(|&s| u32::from(s < hint)).sum::<u32>() as usize;
+            while pos < p.len && p.hints[pos] == hint {
+                match compare(p.exprs[pos]) {
                     Ordering::Less => pos += 1,
                     Ordering::Greater => break,
                     Ordering::Equal => {
@@ -315,18 +312,19 @@ impl ExprIndex {
                     pos -= WIDTH / 2;
                 }
             }
-            value.expr = self.arena.store(value.expr, used, &mut self.remaining)?;
-            out.stored = value.expr;
+            let expr = self.arena.reserve(used, &mut self.remaining)?;
+            write(expr);
+            out.stored = expr;
             self.adjacent(id, pos, &mut out.near);
-            self.pages[id].insert(pos, value);
+            self.pages[id].insert(pos, Slot { expr, hint });
             return Some(1);
         }
     }
 }
 
 // Retain the native value, a binary64 slope, then NUL-terminated symbols.
-// Keep the original per-record padding so the memory budget counts the same
-// number of records in both precision modes.
+// The maximum stride bounds one allocation. Shorter records only need
+// padding up to the next native alignment boundary.
 fn layout(value_bytes: usize, max_len: usize) -> (usize, usize) {
     let alignment = (1usize << value_bytes.trailing_zeros()).max(align_of::<f64>());
     let stride = (value_bytes + size_of::<f64>() + max_len + 1).next_multiple_of(alignment);
@@ -374,7 +372,7 @@ unsafe fn allocate(
             block: ptr::null_mut(),
             offset: block_bytes,
             stride,
-            header,
+            alignment,
             bytes: block_bytes,
             reserved: 0,
         },
@@ -391,14 +389,15 @@ impl ExprIndex {
         size_of::<Self>() + self.pages.reserved + self.arena.reserved
     }
 
-    // The caller supplies a live record with at most one arena stride of bytes.
+    // Compare against the candidate in place. Only a unique key needs
+    // storage. Its writer must initialize the record within `used` bytes.
     pub(super) unsafe fn probe(
         &mut self,
         hint: f64,
-        expr: Expr,
+        write: impl FnOnce(Expr),
         used: usize,
         available: usize,
-        compare: impl Fn(Expr, Expr) -> Ordering + Copy,
+        compare: impl Fn(Expr) -> Ordering,
     ) -> (i32, Neighbors) {
         let mut result = Neighbors {
             near: [ptr::null_mut(); NEAR * 2],
@@ -406,15 +405,7 @@ impl ExprIndex {
             reserved: 0,
         };
         self.remaining = Some(available);
-        let status = self.insert(
-            Slot {
-                hint: hint as f32,
-                expr,
-            },
-            used,
-            &mut result,
-            compare,
-        );
+        let status = self.insert(hint as f32, write, used, &mut result, compare);
         result.reserved = self.reserved();
         (
             status.unwrap_or(if self.remaining.is_none() { -2 } else { -1 }),
@@ -465,31 +456,48 @@ pub unsafe fn ries_index_free(index: *mut ExprIndex) {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    fn probe(index: &mut ExprIndex, key: i32, hint: f64, budget: usize) -> (i32, Neighbors) {
+        unsafe {
+            index.probe(
+                hint,
+                |p| p.cast::<i32>().write(key),
+                size_of::<i32>(),
+                budget,
+                |p| (*p.cast::<i32>()).cmp(&key),
+            )
+        }
+    }
+
     #[test]
     fn duplicate_in_full_root_needs_no_split_or_budget() {
         let mut index = unsafe { Box::from_raw(allocate(4, 4, 4, 1024, usize::MAX, &mut 0)) };
-        let mut insert = |mut key: i32, budget| unsafe {
-            index.probe(
-                f64::from(key),
-                ptr::from_mut(&mut key).cast(),
-                size_of::<i32>(),
-                budget,
-                compare,
-            )
-        };
         for key in 0..WIDTH as i32 {
-            assert_eq!(insert(key, usize::MAX).0, 1);
+            assert_eq!(probe(&mut index, key, f64::from(key), usize::MAX).0, 1);
         }
         let reserved = index.reserved();
-        let (status, duplicate) =
-            unsafe { index.probe(0.0, ptr::from_mut(&mut 0i32).cast(), 4, 0, compare) };
+        let (status, duplicate) = probe(&mut index, 0, 0.0, 0);
         assert_eq!(status, 0);
         assert_eq!(index.depth, 1);
         assert_eq!(duplicate.reserved, reserved);
     }
 
-    fn compare(a: Expr, b: Expr) -> Ordering {
-        unsafe { (*a.cast::<i32>()).cmp(&*b.cast::<i32>()) }
+    #[test]
+    fn short_records_share_blocks_without_overlapping() {
+        for (width, size, used) in [(8, 64, 19), (16, 80, 31)] {
+            unsafe {
+                let mut index = Box::from_raw(ries_index_new(width, 21, size, usize::MAX, &mut 0));
+                let mut budget = Some(size);
+                let first = index.arena.reserve(used, &mut budget).unwrap().cast::<u8>();
+                first.write_bytes(1, used);
+                let second = index.arena.reserve(used, &mut budget).unwrap().cast::<u8>();
+                second.write_bytes(2, used);
+                assert_eq!(second.addr() % width, 0);
+                assert_eq!(first.add(used - 1).read(), 1);
+                assert_eq!(budget, Some(0));
+                assert!(index.arena.reserve(used, &mut budget).is_none());
+            }
+        }
     }
 
     #[test]
@@ -506,12 +514,10 @@ mod tests {
                 assert!(ries_index_new(width, len, 64, usize::MAX, &mut 0).is_null());
             }
             let mut index = Box::from_raw(ries_index_new(8, 7, 64, usize::MAX, &mut 0));
-            let mut record = [0u8; 25];
-            let src = record.as_mut_ptr().cast();
             let mut budget = Some(64);
-            assert!(index.arena.store(src, 25, &mut budget).is_none());
+            assert!(index.arena.reserve(25, &mut budget).is_none());
             assert_eq!(budget, Some(64));
-            assert!(index.arena.store(src, 24, &mut budget).is_some());
+            assert!(index.arena.reserve(24, &mut budget).is_some());
             assert_eq!(budget, Some(0));
         }
     }
@@ -520,15 +526,7 @@ mod tests {
     fn full_arena_accepts_duplicates_and_retries_after_a_budget_stop() {
         // Each block fits one aligned record. No additional page is needed.
         let mut index = unsafe { Box::from_raw(allocate(4, 16, 16, 32, usize::MAX, &mut 0)) };
-        let mut insert = |mut key: i32, budget| unsafe {
-            index.probe(
-                0.0,
-                ptr::from_mut(&mut key).cast(),
-                size_of::<i32>(),
-                budget,
-                compare,
-            )
-        };
+        let mut insert = |key, budget| probe(&mut index, key, 0.0, budget);
         let (status, first) = insert(1, usize::MAX);
         assert_eq!(status, 1);
         assert_eq!(first.stored.addr() % 16, 0);
@@ -564,7 +562,6 @@ mod tests {
         for i in 0..values.len() * 2 {
             let value = &values[(i * 4051) % 8192];
             let key = *value;
-            let expr = ptr::from_ref(value).cast_mut().cast();
             // Exercise overflow, underflow and rounding to the same f32.
             let hint = match key.abs() {
                 0..=1023 => f64::from(key) * 1e-200,
@@ -573,7 +570,7 @@ mod tests {
                 _ => f64::from(key) * 1e200,
             };
             let (inserted, Neighbors { near, stored, .. }) =
-                unsafe { index.probe(hint, expr, size_of::<i32>(), usize::MAX, compare) };
+                probe(&mut index, key, hint, usize::MAX);
             if map.contains_key(&key) {
                 assert_eq!(inserted, 0);
                 assert_eq!(near[0], map[&key]);
