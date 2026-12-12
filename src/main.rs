@@ -13,8 +13,7 @@ use std::{process::ExitCode, ptr};
 
 extern "C" {
     fn print_end(code: c_int) -> !;
-    fn ries_engine_begin(program: *mut c_char);
-    fn ries_missing_target();
+    fn ries_engine_begin();
     fn init2();
     fn ries_show_symbols();
     fn ries_evaluate_argument(expression: *mut u8);
@@ -32,11 +31,12 @@ extern "C" fn close_cli() {
 unsafe fn run(args: &[*mut c_char]) -> c_int {
     timing::ries_elapsed();
     settings::initialize_precision();
-    ries_engine_begin(args[0]);
+    settings::g_argv0 = args[0];
+    ries_engine_begin();
     if args.len() < 2 {
-        ries_missing_target();
-        return 1;
+        options::missing_target(args[0]);
     }
+    options::initialize();
     symbols::initialize();
     CLI = Box::into_raw(Box::new(Cli::new(&args[1..])));
     libc::atexit(close_cli);
@@ -57,8 +57,7 @@ unsafe fn run(args: &[*mut c_char]) -> c_int {
         return 0;
     }
     if settings::g_got_target == 0 {
-        ries_missing_target();
-        return 1;
+        options::missing_target(args[0]);
     }
     search::run(args[0])
 }

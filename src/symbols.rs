@@ -105,7 +105,6 @@ static REGISTRY: OnceLock<Registry> = OnceLock::new();
 
 extern "C" {
     static ries_max_elen: i16;
-    fn ries_use_pi_units();
 }
 
 // Profile and argv storage outlive the single-threaded search. Native display
@@ -237,7 +236,7 @@ pub unsafe fn apply(command: &Command) -> bool {
                         g_restrict_subexpr = ALGEBRAIC;
                         g_restrict_exponents = RATIONAL;
                         g_restrict_trig_args = RATIONAL;
-                        ries_use_pi_units();
+                        crate::options::pi_units();
                     } else {
                         allow(b"eplEL", full);
                         g_restrict_subexpr = TRANSCENDENTAL;

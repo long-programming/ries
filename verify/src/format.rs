@@ -40,7 +40,13 @@ pub unsafe extern "C" fn ries_format_native(
     out.add(text.len()).write(0);
 }
 
-fn render<N: Real>(m: &Machine, value: N, len: usize, flag: u8, precision: usize) -> String {
+pub(crate) fn render<N: Real>(
+    m: &Machine,
+    value: N,
+    len: usize,
+    flag: u8,
+    precision: usize,
+) -> String {
     let num = |x| N::new(x, m);
     let sign = if value < num(0.) {
         b'-'
