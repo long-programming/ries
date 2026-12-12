@@ -118,6 +118,11 @@ pub(crate) mod software {
                 -value
             }
         }
+        pub fn principal_w(self) -> Option<Self> {
+            let x = Float::with_val(Self::BITS * 2 + 32, self.float());
+            crate::eval::lambert_w(x).ok().map(Self::round)
+        }
+
         pub fn parse(text: &CStr) -> Option<Self> {
             // Find the same numeric prefix as the original options parser.
             // Round decimal digits directly, even beyond the binary64 range.

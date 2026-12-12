@@ -102,6 +102,7 @@ pub trait Real:
     fn integral(self, m: &Machine) -> bool;
     fn sqrt(self, m: &Machine) -> Self;
     fn math(self, op: u8, b: Self, m: &Machine) -> Self;
+    fn lambert(self) -> Option<Self>;
     fn slope(self, b: Self, da: f64, db: f64, m: &Machine) -> Result<f64, i16>;
     fn sin_cos(self, m: &Machine) -> (Self, Self) {
         (self.math(b'S', self, m), self.math(b'C', self, m))
@@ -109,6 +110,12 @@ pub trait Real:
 }
 
 impl Real for f64 {
+    fn lambert(self) -> Option<Self> {
+        crate::eval::lambert_w(rug::Float::with_val(160, self))
+            .ok()
+            .map(|w| w.to_f64())
+    }
+
     fn slope(self, b: Self, da: f64, db: f64, _: &Machine) -> Result<f64, i16> {
         Extended::widen(self).angle_slope(Extended::widen(b), da, db)
     }
@@ -123,7 +130,6 @@ impl Real for f64 {
             b'T' => self.tan(),
             b'A' if self == 0. && b == 0. => 0.,
             b'A' => self.atan2(b),
-            b'W' => 0.,
             _ => unreachable!(),
         }
     }
@@ -156,11 +162,10 @@ impl Real for Extended {
         self.angle_slope(b, da, db)
     }
     fn math(self, op: u8, b: Self, _: &Machine) -> Self {
-        if op == b'W' {
-            Self::widen(0.)
-        } else {
-            self.transcendental(op, b)
-        }
+        self.transcendental(op, b)
+    }
+    fn lambert(self) -> Option<Self> {
+        self.principal_w()
     }
     fn load(raw: Raw, _: &Machine) -> Self {
         unsafe { raw.read() }

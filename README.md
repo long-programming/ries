@@ -21,6 +21,12 @@ Before a match is reported, the Rust verifier checks the displayed equation agai
 
 The default limit is 21 symbols per expression. Set it at build time with `RIES_MAX_EXPRESSION_LENGTH=29 make`. The old `-DRIES_MAX_EXPRESSION_LENGTH=29` setting in `CPPFLAGS` also works.
 
+## Lambert W
+
+The postfix operator `W` computes the principal real solution of `w exp(w) = z` for `z >= -1/e`. Try `./ries -p --eval-expression 2W` to get approximately 0.8526055020137255. The derivative is 1 at zero and singular at the branch point.
+
+Searches omit `W` by default. Add `-EW` to enable it, or include it in an explicit symbol set. For example, `./ries -p -Sx2W -n1 0.85260550201372549` finds `x = W(2)`. Evaluating this operator uses MPFR and can slow large searches.
+
 ## Test and benchmark
 
 Run `make test` for the Rust regression suite. It builds both precision modes and checks search results with MPFR. To record three trials of each benchmark on Linux, run `make -s bench > results.csv`. Set `REPEATS` to change the trial count.
