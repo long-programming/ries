@@ -9,6 +9,25 @@ make -s bench REPEATS=3 > results.csv
 
 To compare a candidate executable with the reference build, set `RIES_BIN` to its absolute path. For the double-precision tests, `RIES_DOUBLE_BIN` selects the comparison binary. Both executables must support the RIES CLI and compact postfix output (`-F0`). Searches run with the C locale and a leading `-p` to disable the user's profile.
 
+## Rust search profile and numerical guards
+
+[All 140 measurements](baselines/2026-12-12-rust-search.csv) compare the Rust solver before these changes (`a9260ad`) with the compact index and derivative checks (`b3f1991`). We ran the release binaries in alternating order on logical CPU 11 of a Ryzen 9 5950X under Linux. Commands used the targets and options in the C baseline below with `-p -F0`. Wall time includes process startup and GNU time. Each percentage is the median of the changes within individual pairs. Load varied, especially in the first extended deep pair. All runs are included.
+
+| Precision | Case | Pairs | Median before ms | Median after ms | Paired time change |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Extended | Gaussian | 16 | 82.363 | 76.150 | −7.2% |
+| Extended | Deep | 5 | 5,348.771 | 4,972.576 | −10.3% |
+| Extended | Neighbors | 14 | 1.830 | 1.811 | <0.1% |
+| Binary64 | Gaussian | 16 | 1.705 | 1.723 | +0.8% |
+| Binary64 | Deep | 5 | 4,072.540 | 3,389.008 | −12.2% |
+| Binary64 | Neighbors | 14 | 1.769 | 1.766 | −0.3% |
+
+Binary64 Gaussian stops after 197 expressions, versus 131,872 in extended precision. Startup dominates the short runs. Both builds produced identical ranked matches, generated counts, dead ends, pair comparisons and verification calls within each mode. The best MPFR absolute errors were 1.20788264241e−18 on Gaussian, 7.71144621458e−12 on deep and 1.83729435364e−3 on neighbors. Median peak RSS on deep fell from 197,448 to 195,600 KiB in extended precision and from 176,264 to 174,152 KiB in binary64.
+
+We separately sampled instruction addresses every 501 microseconds with a Linux interval timer over 48 extended Gaussian searches and one deep search per build. The index probe accounted for 19.3% → 12.9% of Gaussian samples and 44.6% → 39.5% of deep samples. Native operator evaluation and libm each accounted for another 14–16% after the change. These are self samples, including code inlined into each symbol. Only search hints use binary32. Ties always compare the stored native values. Delaying splits until insertion also lets duplicate keys succeed at a full memory budget. A fixed byte limit may now stop at a different expression.
+
+Excluding tests, blank lines and comments, solver source grew from 7,404 to 7,459 lines across both changes. The original C solver at `a50fa1f` had 6,669. Including comments and blank lines, Rust totals 8,031 lines and 263,620 bytes versus 12,589 lines and 462,229 bytes in C.
+
 ## Rust port benchmark
 
 We compared the original C solver (`a50fa1f`), the last mixed-language build (`a315c52`, labeled `main`) and the Rust solver (`d0160d8`). The harness ran on December 12, 2026 on a Ryzen 9 5950X with x86-64 Linux and glibc. Each of the six possible build orders ran once on logical CPU 8. All builds used extended precision. The two Cargo release builds used identical GMP and MPFR archives. The original build used GCC with `-O2 -DRIES_WANT_LDBL`. [All 54 measurements](baselines/2026-12-12-rust.csv)

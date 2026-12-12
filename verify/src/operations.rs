@@ -225,7 +225,13 @@ fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(),
                     return Err(DIV_ZERO);
                 }
                 if dx {
-                    d = finite((num(-da) / (a * a)).double())?;
+                    let square = a * a;
+                    let slope = if square.double().is_normal() {
+                        num(-da) / square
+                    } else {
+                        num(-da) / a / a
+                    };
+                    d = nonzero(slope.double(), da != 0.)?;
                 }
                 tag = ta.min(RAT);
                 num(1.0) / a
@@ -262,7 +268,7 @@ fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(),
                         return Err(LOSS);
                     }
                     if dx {
-                        d = finite((num(da) / a).double())?;
+                        d = (num(da) / a).double();
                     }
                     a.math(b'l', a, m)
                 } else {
@@ -354,10 +360,10 @@ fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(),
                         return Err(BAD_DX);
                     }
                     // W'(a) = exp(-W(a))/(1+W(a)), including W'(0)=1.
-                    d = finite(nonzero(
+                    d = nonzero(
                         (num(da) * (-v).math(b'E', v, m) / (num(1.) + v)).double(),
                         da != 0.,
-                    )?)?;
+                    )?;
                 }
                 tag = ta.min(TRAN);
                 v
@@ -391,10 +397,18 @@ fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(),
                 a * b
             }
             b'/' => {
-                if dx {
-                    d = finite(((b * num(da) - a * num(db)) / (b * b)).double())?;
-                }
                 let v = a / b;
+                if dx {
+                    // Keep the usual rounding unless squaring the denominator
+                    // loses range. In that case use (a' - (a/b)b') / b.
+                    let square = b * b;
+                    let (numerator, denominator) = if square.double().is_normal() {
+                        (b * num(da) - a * num(db), square)
+                    } else {
+                        (num(da) - v * num(db), b)
+                    };
+                    d = nonzero((numerator / denominator).double(), numerator != zero)?;
+                }
                 tag = if ta.min(tb) >= RAT {
                     if v.integral(m) {
                         INT
@@ -415,10 +429,11 @@ fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(),
                 }
                 let v = a.math(b'^', b, m);
                 if dx {
-                    d = nonzero(
-                        finite((v * (b * num(da) / a + a.math(b'l', a, m) * num(db))).double())?,
-                        da != 0. || db != 0.,
-                    )?;
+                    let mut slope = b * num(da) / a;
+                    if db != 0. {
+                        slope = slope + a.math(b'l', a, m) * num(db);
+                    }
+                    d = nonzero((v * slope).double(), da != 0. || db != 0.)?;
                 }
                 let magnitude = b.abs();
                 tag = match tb {
@@ -439,7 +454,8 @@ fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(),
             b'v' => {
                 let negative = a < zero;
                 if negative {
-                    if b != num(3.) {
+                    // A varying degree has no real neighborhood on this branch.
+                    if b != num(3.) || db != 0. {
                         return Err(ROOT_NEG);
                     }
                     a = -a;
@@ -447,10 +463,11 @@ fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(),
                 }
                 let v = a.math(b'^', num(1.) / b, m);
                 if dx {
-                    d = finite(nonzero(
-                        (v * (num(da) / (a * b) - a.math(b'l', a, m) * num(db) / (b * b))).double(),
-                        da != 0. || db != 0.,
-                    )?)?;
+                    let mut slope = num(da) / (a * b);
+                    if db != 0. {
+                        slope = slope - a.math(b'l', a, m) * num(db) / (b * b);
+                    }
+                    d = nonzero((v * slope).double(), da != 0. || db != 0.)?;
                 }
                 let abs = b.abs();
                 tag = if tb >= RAT {
@@ -484,7 +501,7 @@ fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(),
                 let v = a.math(b'l', a, m) / lb;
                 if dx {
                     d = nonzero(
-                        finite((num(da) / (a * lb) - v * num(db) / (b * lb)).double())?,
+                        (num(da) / (a * lb) - v * num(db) / (b * lb)).double(),
                         da != 0. || db != 0.,
                     )?;
                 }
@@ -503,7 +520,11 @@ fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(),
             }
             _ => return Err(UNKNOWN),
         };
-        Term { v, d, tag }
+        Term {
+            v,
+            d: finite(d)?,
+            tag,
+        }
     };
     if op != b' ' {
         s.push(result.pack())?;
