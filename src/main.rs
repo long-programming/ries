@@ -1,5 +1,6 @@
 //! RIES process entry and search-mode dispatch.
 mod settings;
+mod timing;
 use libc::{c_char, c_int};
 use ries_verify::cli::{Cli, Command};
 use std::{process::ExitCode, ptr};
@@ -25,6 +26,7 @@ extern "C" fn close_cli() {
 }
 
 unsafe fn run(args: &[*mut c_char]) -> c_int {
+    timing::ries_elapsed();
     ries_engine_begin(args[0]);
     if args.len() < 2 {
         ries_missing_target();

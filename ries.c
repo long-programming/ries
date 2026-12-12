@@ -2715,41 +2715,6 @@ variants. */
 # define SQRT(x) (sqrt((x)))
 #endif
 
-/*                      ---------gettimeofday---------
-   RIES uses gettimeofday() to measure how much time was used in the
-   search. To port RIES to another OS, add another #ifdef case to
-   provide another gettimeofday() function. */
-#ifdef _WIN32
-/* Windows version. Note that _WIN32 is defined even if building for a
-   64-bit target (which in addition defines _WIN64) */
-
-/* <sys/timeb.h> and <sys/types.h> are needed for _ftime()
-   http://msdn.microsoft.com/en-us/library/z54t9z5f(v=vs.71).aspx  */
-# include <sys/timeb.h>
-# include <sys/types.h>
-
-/* <winsock.h> defines the UNIX-compatible "timeval" structure that we take
-   as a parameter, allowing us to emulate the UNIX routine that RIES
-   was designed to use. It's in winsock because network protocols use a lot
-   of data structures that were originally defined by UNIX systems. */
-# include <winsock.h>
-
-  /* from www.linuxjournal.com/article/5574 */
-  void gettimeofday(struct timeval* t,void* timezone)
-  {
-    struct _timeb timebuffer;
-    _ftime( &timebuffer );
-    t->tv_sec=timebuffer.time;
-    t->tv_usec=1000*timebuffer.millitm;
-  }
-
-#else
-/* On UNIX, Linux, MacOS X, and CygWin systems the gettimeofday function
-   is in the standard libraries and is defined by these #includes. */
-# include  <sys/stat.h>
-# include  <sys/time.h>
-#endif
-
 /* -------------- defines ------------------------------------------------- */
 
 #define RIES_VERSION "2026 May 06"
@@ -3427,7 +3392,7 @@ extern int out_expr_format;
 #define OF_FORTH 3
 
 
-/* Counters used by thrash_check to estimate how long it should have taken
+/* Counters used by the memory monitor to estimate how long it should have taken
    us to use a given chunk of memory */
 long g_exec_calls;
 long g_cv_calls;
@@ -3511,10 +3476,8 @@ void msal_test_spfg(void);
 
 
 
-time_flt gettime(void);
-void inittime(void);
-int bitcount(unsigned long x);
-void thrash_check(long alloced);
+double ries_elapsed(void);
+int ries_memory_sample(size_t, long, long *, long *, double, double);
 
 void ms_init(metastack *ms);
 void ms_push(metastack *ms, ries_val x, ries_dif dx, ries_tgs tags);
@@ -3964,220 +3927,9 @@ void msal_test_spfg(void)
   Time measurement, memory allocation, and "thrashing" detection
 -----------------------------------------------------------------------------*/
 
-time_flt tod_start; /* gettime() value at program start */
-
-/* gettime is the only really OS-specific routine in this whole program.
-   It returns how long the program has been running, measured in tenths
-   of a second. For example, it returns 14 if the program has run for
-   1.4 seconds. This is actual elapsed "clock-on-the-wall" time, not
-   necessarily a measure of how much time the CPU has spent working on
-   RIES. For example, if you close your laptop while RIES is running it
-   will include the time the system was "asleep" in its final printout
-   of time used. */
-time_flt gettime(void)
-{
-  struct timeval tod_record;
-  time_flt t_now;
-
-  /* There is a block of code inside an #ifdef above (search for
-     "---gettimeofday---") that sets up the appropriate include files
-     and/or defines a gettimeofday() function based on compile-time flags
-     like _WIN32. See the block-comment there for more details. */
-
-  gettimeofday(&tod_record, 0);
-
-  t_now = ((time_flt) (tod_record.tv_sec))
-        + ((time_flt) (tod_record.tv_usec)) / 1.0e6;
-
-  return(t_now - tod_start);
-}
-
 extern time_flt g_min_memory;
 extern time_flt g_max_memory;
-time_flt g_avg_alloc_rate, g_good_alloc_rate;
-time_flt memstat_when;
-long memstat_where, rate_where;
-time_flt my_alloc_when, g_ttl_elapsed;
-long tc_alloced;
-long g_rate_increase_run, g_max_rir;
-time_flt g_decay_slug;
-unsigned long g_last_thrash;
-
-void inittime(void)
-{
-  time_flt now;
-
-  /* Init the global so gettime() has a valid value to subtract from
-     its new measurement */
-  tod_start = 0;
-
-  /* With tod_start set to 0 gettime will return the absolute current time */
-  now = gettime();
-
-  /* Set the global to this value. */
-  tod_start = now;
-
-  /* From now on, calls to gettime() will measure time from the moment we
-     made the preceding gettime() call. */
-
-  g_avg_alloc_rate = g_good_alloc_rate = 0.0;
-  my_alloc_when = memstat_when = gettime();
-  tc_alloced = 0; memstat_where = rate_where = 0;
-  g_cv_calls = 0; g_exec_calls = 0;
-  g_ttl_elapsed = 0; g_rate_increase_run = g_max_rir = 0;
-  g_last_thrash = 0;
-}
-
-int bitcount(unsigned long x)
-{
-  x = ((x & 0xAAAAAAAAL) >> 1) + (x & 0x55555555L);
-  x = ((x & 0xCCCCCCCCL) >> 2) + (x & 0x33333333L);
-  x = ((x & 0xF0F0F0F0L) >> 4) + (x & 0x0F0F0F0FL);
-  x = ((x & 0xFF00FF00L) >> 8) + (x & 0x00FF00FFL);
-  x = (x >> 16) + (x & 0x0000FFFFL);
-  return((int) x);
-}
-
 time_flt g_mem_bad_ratio = 2.0;
-
-/* Try to detect if the system is "thrashing" (swapping memory pages in
-and out from the hard drive) by measuring the elapsed time and comparing to
-an estimate of how much time our computation should have taken. */
-void thrash_check(long alloced)
-{
-  time_flt now, alloc_elapsed, predicted_rate;
-  time_flt this_alloc_rate;
-  time_flt decay_numer, decay_denom;
-  time_flt sluggish_ratio;
-
-  tc_alloced += alloced;
-  if (tc_alloced < (1024L*1024L)) {
-    /* It's not time to benchmark memory yet... */
-    return;
-  }
-
-  /* Look at how much time has passed since the last time we were here */
-  now = gettime();
-  alloc_elapsed = now - my_alloc_when;
-  /* Reset the timer for use next time */
-  my_alloc_when = now;
-
-  /* Convert to units of seconds per megabyte */
-  this_alloc_rate = alloc_elapsed * 1.0e6 / ((time_flt) tc_alloced);
-  g_ttl_elapsed += this_alloc_rate;
-
-  /* Determine the timebase we should use for our decaying averages: Short
-     halflife at first, then longer. */
-  if (mem_used_KiB < 20480) {
-    decay_numer = 0.9;
-  } else {
-    decay_numer = 0.993;
-  }
-  decay_denom = 1.0 - decay_numer;
-
-
-  /* Decaying average with half-life of roughly 100 samples:
-     0.5 ^ 0.01 = 0.993092... */
-  if (g_avg_alloc_rate == 0) {
-    g_avg_alloc_rate = this_alloc_rate;
-  } else {
-    g_avg_alloc_rate = (decay_numer * g_avg_alloc_rate)
-                     + (decay_denom * this_alloc_rate);
-  }
-  if (this_alloc_rate < g_avg_alloc_rate) {
-    /* This sample brought down the average, so it should be counted
-       towards the "good performance level" statistic. */
-    if (g_good_alloc_rate == 0) {
-      g_good_alloc_rate = this_alloc_rate;
-    } else {
-      g_good_alloc_rate = (decay_numer * g_good_alloc_rate)
-                        + (decay_denom * this_alloc_rate);
-    }
-  }
-
-  rate_where = mem_used_KiB;
-
-  /* Find out how many times exec() was called, which is a good measure of
-     how much computation we've done and therefore how much time "should
-     have" elapsed */
-  predicted_rate = (((time_flt) g_exec_calls) + 1.0) / 4.0e6
-                 + (((time_flt) g_cv_calls) + 1.0)   / 2.5e6;
-
-  /* From the prediction and the actual elapsed time, make a measure of
-     sluggishness. */
-  sluggish_ratio = g_ttl_elapsed / predicted_rate;
-
-  if (debug_M) {
-    printf(
-      "%4ld MiB, ex%8ld, cv%7ld: %6.3g/%6.3g = %6.3g",
-      ((mem_used_KiB >> 9) + 1) >> 1,
-      g_exec_calls, g_cv_calls,
-      g_ttl_elapsed, predicted_rate, sluggish_ratio);
-  }
-
-  /* Reset the raw counters for the next sample */
-  g_cv_calls = 0;
-  g_exec_calls = 0;
-  g_ttl_elapsed = 0;
-
-  /* Count how many times in a row the new sample is bigger than the
-     decaying average */
-  if (sluggish_ratio > g_decay_slug * g_mem_bad_ratio) {
-    if (debug_M) { printf(" >%6.3g", g_decay_slug); }
-    g_rate_increase_run++;
-  } else {
-    if (debug_M) { printf("  %6s", ""); }
-    g_rate_increase_run = 0;
-  }
-  /* g_max_rir keeps track of the longest "run" since the last time
-     g_max_rir was reset */
-  if (g_rate_increase_run > g_max_rir) {
-    g_max_rir = g_rate_increase_run;
-  }
-  /* Keep a bitmap of the history of recent extreme incidents */
-  if (sluggish_ratio > g_decay_slug * g_mem_bad_ratio) {
-    g_last_thrash |= 1;
-  }
-  g_last_thrash <<= 1;
-  g_last_thrash &= ((1 << 10) - 1);
-
-  /* Decay-average the slug ratio */
-  if (g_decay_slug == 0) {
-    g_decay_slug = sluggish_ratio;
-  } else {
-    g_decay_slug = (decay_numer * g_decay_slug)
-                 + (decay_denom * sluggish_ratio);
-  }
-
-  if (mem_used_KiB >= memstat_where + 10240) {
-    /* It's time to look at the stats and make a guess */
-
-    if (debug_M) {
-      /* To evaluate these measurements, run RIES in different memory
-      /  environments using a command like:
-      /      ries 2.50631415926535897932 -l8 -DM                       */
-      printf(" avg %6.3g", g_decay_slug);
-      printf(", run %ld", g_max_rir); g_max_rir = 0;
-      printf(" (%6.3g ; %6.3g sec/MB)", g_avg_alloc_rate, g_good_alloc_rate);
-
-      if (((time_flt)mem_used_KiB) * 1024.0 > g_min_memory) {
-        /* Here we would check for a "getting really slow" trend and quit
-           if it is exceeded */
-        if (bitcount(g_last_thrash) >= 3) {
-          /* Okay, pull the plug. */
-          printf("\nExiting now because memory has gotten very slow.\n");
-          print_end(EXIT_SUCCESS);
-        }
-      }
-    }
-    fflush(stdout);
-    memstat_when = now;
-    memstat_where = mem_used_KiB;
-  }
-  if (debug_M) { printf("\n"); }
-
-  tc_alloced = 0;
-} /* End of thrash.check */
 
 static void memory_limit_reached(void)
 {
@@ -4190,7 +3942,11 @@ static void record_reservation(size_t bytes)
 {
   search_reserved += bytes;
   mem_used_KiB = (long)(search_reserved / 1024 + (search_reserved % 1024 != 0));
-  if (debug_M) { thrash_check((long)bytes); }
+  if (debug_M && ries_memory_sample(bytes, mem_used_KiB, &g_exec_calls, &g_cv_calls,
+                                     g_mem_bad_ratio, g_min_memory)) {
+    printf("Exiting now because memory has gotten very slow.\n");
+    print_end(EXIT_SUCCESS);
+  }
 }
 
 static void *search_alloc(size_t bytes)
@@ -5899,7 +5655,7 @@ void print_end(int exit_code)
 {
   struct ries_search_stats stats = {
     {search.lhs.high, search.rhs.high}, {search.lhs.pruned, search.rhs.pruned},
-    {search.lhs.generated, search.rhs.generated, search.total}, gettime(),
+    {search.lhs.generated, search.rhs.generated, search.total}, ries_elapsed(),
     {search.lhs.inserted, search.rhs.inserted}, mem_used_KiB, search_reserved, g_verifications, pair_comparisons
   };
   struct ries_legend legend = { .atan1 = used_atan1, .atan2 = used_atan2,
@@ -8286,7 +8042,6 @@ void ries_engine_begin(char *program)
   ieee_paranoia();
   init_formats();
   g_argv0 = program;
-  inittime();
   init_options();
 }
 
@@ -8626,7 +8381,7 @@ int ries_engine_search(void)
        such as a very small k_max.match_dist value. Let them know that this
        might take a while... */
     if (g_num_matches == 0) {
-      time_flt tsec = gettime();
+      time_flt tsec = ries_elapsed();
       if (debug_y
       || ((tsec > 2.0) && g_allow_slow_message)) {
         ries_print_progress(search.total, tsec, write_output);
