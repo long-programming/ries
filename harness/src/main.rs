@@ -1,5 +1,6 @@
 use ries_harness::{
-    binary, candidates, generated, search_args, search_text, Case, DEEP, GAUSSIAN, NEIGHBORS,
+    binary, candidates, generated, search_args, search_text, Case, DEEP, DEFAULT_LEVEL, GAUSSIAN,
+    NEIGHBORS,
 };
 use std::{
     env,
@@ -81,7 +82,7 @@ fn bench() -> Result<(), String> {
         .map_err(|e| format!("locating RIES executable: {e}"))?;
     println!("case,trial,exit_code,elapsed_ms,peak_rss_kib,generated,matches,best_lhs_postfix,best_rhs_postfix,best_verified_abs_error,verification_calls,cpu_seconds,pair_comparisons");
     for i in 1..=repeats {
-        for case in [&GAUSSIAN, &NEIGHBORS, &DEEP] {
+        for case in [&GAUSSIAN, &NEIGHBORS, &DEFAULT_LEVEL, &DEEP] {
             trial(&bin, case, i).map_err(|e| format!("{} trial {i}: {e}", case.name))?;
         }
     }

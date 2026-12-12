@@ -23,6 +23,11 @@ pub const NEIGHBORS: Case = Case {
     target: "3.688",
     options: &["-l-3"],
 };
+pub const DEFAULT_LEVEL: Case = Case {
+    name: "default",
+    target: DEEP.target,
+    options: &[],
+};
 pub const DEEP: Case = Case {
     name: "deep",
     target: "2.50631415926535897932",
