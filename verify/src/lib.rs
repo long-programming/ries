@@ -19,6 +19,7 @@ mod native;
 mod operations;
 mod promote;
 mod report;
+mod roots;
 mod rules;
 mod scalar;
 mod select;
