@@ -94,7 +94,6 @@ extern "C" {
     fn ries_prepare_search(options: &mut Options, budget: f64) -> c_int;
     fn ries_generate_pass(weight: i16, lhs: i16) -> Pass;
     fn bt_stats();
-    fn print_end(status: c_int);
     fn write_output(text: *const u8, size: usize);
 }
 
@@ -188,8 +187,7 @@ pub(super) unsafe fn run() -> c_int {
         options.narrow,
         emit,
     );
-    print_end(0);
-    0
+    crate::print_end(0)
 }
 
 #[cfg(test)]

@@ -1,16 +1,19 @@
 //! RIES process entry and search-mode dispatch.
+mod cli;
+mod options;
+mod profile;
 mod search;
 mod settings;
 mod symbols;
 mod timing;
+use cli::Cli;
 use libc::{c_char, c_int};
-use ries_verify::cli::{Cli, Command};
 use std::{process::ExitCode, ptr};
 
 extern "C" {
+    fn print_end(code: c_int) -> !;
     fn ries_engine_begin(program: *mut c_char);
     fn ries_missing_target();
-    fn ries_apply_option(option: *const Command);
     fn init2();
     fn ries_show_symbols();
     fn ries_prepare_target_tags();
@@ -38,7 +41,7 @@ unsafe fn run(args: &[*mut c_char]) -> c_int {
     libc::atexit(close_cli);
     while let Some(command) = (*CLI).next_command() {
         if !settings::apply(&command) && !symbols::apply(&command) {
-            ries_apply_option(&command);
+            options::apply(&command, args[0]);
         }
     }
     init2();
