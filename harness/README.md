@@ -13,7 +13,7 @@ To compare a candidate executable with the reference build, set `RIES_BIN` to it
 
 The `parity` example runs 32 reproducible signed decimal targets with eight combinations of search level, restricted symbols, solving and canonicalization. It requires two executables with the same precision. It compares the ordered postfix pairs and the best absolute root error using the harness's MPFR iteration. Errors within 2⁻¹⁵⁰ count as tied. It prints failing commands and returns nonzero on a worse best error, an unsuccessful run or an unreadable result. As in the benchmark, a documented C early stop with status 242 is accepted only from the reference.
 
-For a refactor, save the previous release binaries, rebuild, and use `--strict`. This requires equal output including search counters and memory totals, excluding elapsed time. The candidate defaults to `./ries`.
+To check for changes in search output, save the previous release binaries, rebuild and use `--strict`. This requires equal output including search counters and memory totals, excluding elapsed time. The candidate defaults to `./ries`.
 
 ```sh
 cargo build --locked --release -p ries-harness --example parity
@@ -333,3 +333,19 @@ Both precision builds were compared with `678f310` on 662 CLI invocations each. 
 | Whole solver including the option binding generator | 12,961 / 476,063 | 12,902 / 474,520 |
 
 The component includes the C argument functions, startup calls, debug flag storage and decoding, profile and parser modules, option IDs and shared declarations. The generated Rust enum duplicates the shared option IDs at build time and is counted once.
+
+## Rust search state and build settings
+
+Each invocation owns its settings, symbols, verifier and expression index. Early stops return through the search so that Rust drops those resources. The settings, display and interpreter modules forbid unsafe code. Low-level code still uses `unsafe` for argument parsing, C output, native arithmetic and packed index records.
+
+Both search modes use binary64 derivatives. The default expression length limit is 21 symbols. To change it, run `RIES_MAX_EXPRESSION_LENGTH=29 make`. The build also accepts `-DRIES_MAX_EXPRESSION_LENGTH=29` in `CPPFLAGS`.
+
+### Production source measurements
+
+| Revision | Physical lines | Bytes | Lines excluding comments and blanks |
+| --- | ---: | ---: | ---: |
+| Original C (`a50fa1f`) | 12,589 | 462,229 | 6,669 |
+| Rust before search state changes (`5871cfa`) | 8,161 | 268,386 | 7,568 |
+| Rust with per-search state (`e677af6`) | 8,168 | 272,445 | 7,613 |
+
+The C count includes the historical header. Rust counts include the build script, verifier and both extended arithmetic backends. All counts exclude tests, the benchmark harness and third-party code.
