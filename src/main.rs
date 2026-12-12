@@ -1,8 +1,8 @@
 //! RIES process entry and search-mode dispatch.
 mod settings;
 use libc::{c_char, c_int};
-use ries_verify::cli::{ries_cli_free, ries_cli_new, ries_cli_next, Cli, Command};
-use std::{mem::MaybeUninit, process::ExitCode, ptr};
+use ries_verify::cli::{Cli, Command};
+use std::{process::ExitCode, ptr};
 
 extern "C" {
     fn ries_engine_begin(program: *mut c_char);
@@ -20,7 +20,7 @@ extern "C" {
 static mut CLI: *mut Cli = ptr::null_mut();
 extern "C" fn close_cli() {
     unsafe {
-        ries_cli_free(CLI);
+        drop(Box::from_raw(CLI));
     }
 }
 
@@ -30,13 +30,11 @@ unsafe fn run(args: &[*mut c_char]) -> c_int {
         ries_missing_target();
         return 1;
     }
-    CLI = ries_cli_new(args.len() - 1, args[1..].as_ptr());
+    CLI = Box::into_raw(Box::new(Cli::new(&args[1..])));
     libc::atexit(close_cli);
-    let mut command = MaybeUninit::uninit();
-    while ries_cli_next(&mut *CLI, command.as_mut_ptr()) != 0 {
-        let command = command.assume_init_ref();
-        if !settings::apply(command) {
-            ries_apply_option(command);
+    while let Some(command) = (*CLI).next_command() {
+        if !settings::apply(&command) {
+            ries_apply_option(&command);
         }
     }
     init2();
