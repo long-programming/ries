@@ -156,9 +156,11 @@ impl Matching<'_> {
         }
         // Reuse the pass's aligned staging record. The index copies only the
         // prefix occupied by a unique value; the scratch record never escapes.
-        let candidate: Expr = storage.as_mut_ptr().cast();
         let symbols = index.value_bytes + size_of::<f64>();
-        debug_assert!(symbols + expr.len() <= size_of_val(storage));
+        if symbols + expr.len() > size_of_val(storage) || expr.last() != Some(&0) {
+            return -1;
+        }
+        let candidate: Expr = storage.as_mut_ptr().cast();
         candidate.cast::<Raw>().write(top.value);
         candidate
             .byte_add(index.value_bytes)
