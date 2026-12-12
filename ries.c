@@ -2654,7 +2654,6 @@ all three have to be within 10^-6 of each other.
 #include "verify/verify.h"
 #include "verify/display.h"
 #include "verify/report.h"
-#include "verify/select.h"
 #include "verify/forms.h"
 #include <float.h>
 #include <stdint.h>
@@ -3036,7 +3035,6 @@ typedef struct pe {
 
 
 
-static uint32_t rule_masks[SYMBOL_RANGE];
 
 typedef struct sym_attr_block {
   symbol seft;       /* the symbol's stack effect */
@@ -3103,16 +3101,8 @@ extern b001 g_wide_output; /* true if wide output mode is selected (perhaps
                           a bitmask in the future, but not yet) */
 extern b001 g_explicit_multiply; /* Always show '*' symbol for multiplication */
 
-struct symbol_group {
-  symbol ops[32];
-  s16 count, min, max;
-};
-static struct symbol_group groups[3];
-static struct ries_symbol_filter alphabet[3];
-static s16 s_minw;
-s16 g_exhaust_cpx;
-void ries_register_symbols(struct symbol_group groups[3], int pi_units,
-                           s16 *minimum, s16 *maximum);
+int ries_register_symbols(int pi_units, int radians);
+void ries_print_weights(void);
 
 ries_val k_0 = 0.0L;
 ries_val k_1 = 1.0L;
@@ -3148,9 +3138,6 @@ extern double rv_maxint;
 /* Variables used by the search algorithm */
 double best_match; /* verified offsets and the initial radius are binary64 */
 
-stats_count g_ne;
-long insert_count;
-stats_count prune_count;
 long mem_used_KiB;
 extern int out_expr_format;
 #define OF_POSTFIX 0
@@ -3190,24 +3177,12 @@ extern unsigned char debug_flags[128];
 #define debug_G debug_flags['G'] /*      insert                          96112     97337 */
 #define debug_0 debug_flags['0'] /*      dump entire database                    1712490 */
              /*    partial expr:                                     */
-#define debug_H debug_flags['H'] /*      rules                          409175    816240 */
-#define debug_I debug_flags['I'] /*      symbols to try                3904331   7759741 */
-#define debug_J debug_flags['J'] /*        prune complexity            2579116   5102516 */
-#define debug_K debug_flags['K'] /*        prune rules                  257302    558199 */
-#define debug_L debug_flags['L'] /*        prune symcount                61994    114453 */
              /*   (use: ries -l2 2.50631415926 '-O-+/^v*qsrlLeEpf' -Dl) */
              /*  ge_1:                                               */
-#define debug_t debug_flags['t'] /*    entry                                    11017    */
-#define debug_u debug_flags['u'] /*    rminw and rmaxw calculation              48895    */
-#define debug_v debug_flags['v'] /*    expressions generated                     5525    */
-#define debug_w debug_flags['w'] /*  gf_1                                       32922    */
-#define debug_x debug_flags['x'] /*  add.rule                                      91    */
 #define debug_y debug_flags['y'] /*  main loop                                    736    */
 #define debug_z debug_flags['z'] /*    init and miscellaneous                      55    */
 #define debug_M debug_flags['M'] /*    memory allocation                           46    */
 
-#define DBG_LHS 2
-#define DBG_RHS 1
 
 /* -------------- variables used for special commands --------------------- */
 
@@ -4002,7 +3977,7 @@ static void init_search_storage(void)
   static metastack scratch;
   size_t index_reserved;
   matching = (struct ries_matching) {
-    evaluation(&scratch, 0), g_verifier, &best_match, &pair_comparisons, &insert_count,
+    evaluation(&scratch, 0), g_verifier, &best_match, &pair_comparisons,
     offsetof(expr, der), offsetof(expr, sym), k_min_best_match, k_vanished_dx,
     g_min_matchsize, g_refinement, !g_no_cv_simplify, debug_flags,
     record_reservation, print_newton_value, report_match
@@ -4047,10 +4022,8 @@ s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 *res1)
   return inserted < 0;
 }
 
-s16    g_dbg_side;
 
 extern int g_canon_ops;
-static s16 search_limits[SYMBOL_RANGE];
 
 /* Diagnostic values use the search build's native decimal formatter. */
 static void trace_prune(int reason, const symbol *expr, const struct ries_operand *top)
@@ -4071,11 +4044,11 @@ static void trace_prune(int reason, const symbol *expr, const struct ries_operan
   putchar('\n');
 }
 
-static void visit_value(symbol *expr, s16 len, s16 weight, const struct ries_operand *top, int find)
+static int visit_value(symbol *expr, s16 len, s16 weight, const struct ries_operand *top, int side)
 {
   pe partial = {weight, len, expr};
   s16 inserted;
-  if (find) {
+  if (!side) {
     for (int i = 0; i < g_num_find_expr; i++) {
       if (symstrcmp(expr, g_find_expr[i]) != 0) continue;
       printf(" [%s] = ", expr);
@@ -4083,17 +4056,17 @@ static void visit_value(symbol *expr, s16 len, s16 weight, const struct ries_ope
       if (top->dx != 0) printf(", d/dx = %g", top->dx);
       printf(" %s, complexity = {%d}\n", tagname(top->tag), weight);
     }
-    return;
+    return 0;
   }
   if (bt_insert(top->value.v, top->dx, &partial, &inserted)) {
     fprintf(stderr, "%s: Out of memory\n", g_argv0);
     print_end(1);
   }
-  if (!inserted && (debug_E & g_dbg_side)) {
+  if (!inserted && (debug_E & side)) {
     printf("reject [%s] = ", expr);
     spfg(k_usable_digits, top->value.v);
     printf(" (duplicate value)\n");
-  } else if (inserted && (debug_G & g_dbg_side)) {
+  } else if (inserted && (debug_G & side)) {
     printf("ge_2 inserted ");
     expr_print_infix(expr, 0);
     printf(" = ");
@@ -4104,64 +4077,23 @@ static void visit_value(symbol *expr, s16 len, s16 weight, const struct ries_ope
     }
     printf(" %s {%d}\n", tagname(top->tag), weight);
   }
+  return inserted;
 }
 
-/* Rust owns form enumeration. These views are valid for this callback. */
-static void expand_form(const struct form_search *cfg, const symbol *shape,
-    const s16 *arg1, s16 len, s16 min, s16 max)
+/* Called once by the search driver. Matching has a separate evaluation stack. */
+struct ries_engine ries_search_engine(void)
 {
-  metastack ms;
-  symbol scratch[EXPR_ALLOC] = {0};
-  s16 min_remaining[EXPR_ALLOC], max_remaining[EXPR_ALLOC];
-  if (debug_t) {
-    printf("ge_1 on form {%s}\n", shape);
-    printf("%3d >= %3d <= {%s} <= %3d >= %3d\n", cfg->high, min, shape, max, cfg->low);
-  }
-  if (debug_u) {
-    printf("setting up rminw and rmaxw arrays for form [%s] (length %d):\n", shape, len);
-    printf("  position %d (no sym): rminw[%d] = 0, rmaxw[%d] = 0.\n", len, len, len);
-  }
-  min_remaining[len] = max_remaining[len] = 0;
-  for (int i = len - 1; i >= 0; i--) {
-    const s16 *weight = cfg->weight[shape[i] - 'a'];
-    min_remaining[i] = (s16)(min_remaining[i+1] + weight[0]);
-    max_remaining[i] = (s16)(max_remaining[i+1] + weight[1]);
-    if (debug_u) {
-      printf("  position %d, seft %c:  rminw[%d] = %d, rmaxw[%d] = %d.\n",
-             i, shape[i], i, min_remaining[i], i, max_remaining[i]);
-    }
-  }
+  static metastack ms;
   ms_init(&ms);
-  long start = insert_count;
-  uint8_t trace = !!(debug_H & g_dbg_side) | (!!(debug_I & g_dbg_side) << 1) |
-      (!!(debug_J & g_dbg_side) << 2) | (!!(debug_K & g_dbg_side) << 3) |
-      (!!(debug_L & g_dbg_side) << 4);
-  struct ries_walk plan = {shape, arg1, min_remaining, max_remaining, len,
-                           cfg->low, cfg->high, cfg->using_x, trace};
-  const struct ries_checks checks = {
-    { .v = g_min_equ_val }, { .v = g_max_equ_val }, p_ovr, k_vanished_dx,
-    g_restrict_subexpr, g_canon_ops, g_num_find_expr, g_dbg_side,
-    search_limits, debug_flags, debug_M ? &g_exec_calls : NULL, debug_M ? &g_cv_calls : NULL,
-    trace_prune, visit_value
+  return (struct ries_engine) {
+    {
+      { .v = g_min_equ_val }, { .v = g_max_equ_val }, p_ovr, k_vanished_dx,
+      g_restrict_subexpr, g_canon_ops, g_num_find_expr, 0, debug_flags,
+      debug_M ? &g_exec_calls : NULL, debug_M ? &g_cv_calls : NULL,
+      trace_prune, visit_value
+    },
+    &machine, &ms.state
   };
-  stats_count n = ries_expand(&plan, alphabet, scratch, EXPR_ALLOC, &prune_count,
-                              &checks, &machine, &ms.state);
-  if (debug_v) {
-    printf("form %s generated %ld expressions", shape, (long)n);
-    if (insert_count > start) printf(" and inserted %ld", insert_count - start);
-    printf(".\n");
-  }
-  g_ne += n;
-}
-
-static stats_count gen_forms(s16 low, s16 high, s16 using_x)
-{
-  const struct form_search cfg = {
-    low, high, using_x, s_minw, MAX_ELEN,
-    {{groups[0].min, groups[0].max}, {groups[1].min, groups[1].max}, {groups[2].min, groups[2].max}},
-    groups[1].count != 0, groups[2].count != 0, debug_w != 0
-  };
-  return ries_forms(&cfg, expand_form);
 }
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -4206,7 +4138,7 @@ void init2(void)
   printf("  MAX_ELEN == %d, TS_ALLOC_L == %d, TS_ALLOC_R == %d\n",
       ((int) MAX_ELEN), ((int) TS_ALLOC_L), ((int) TS_ALLOC_R));
     printf("  sizeof(sym_attr_block) == %d\n", (int) sizeof(sym_attr_block));
-    printf("  sizeof(struct ries_walk) == %d\n", (int) sizeof(struct ries_walk));
+    printf("  sizeof(struct ries_engine) == %d\n", (int) sizeof(struct ries_engine));
     printf("  sizeof(pe) == %d\n", (int) sizeof(pe));
     printf("  sizeof(metastack) == %d\n", (int) sizeof(metastack));
     printf("  sizeof(expr) == %d\n", (int) sizeof(expr));
@@ -4231,11 +4163,8 @@ void init2(void)
   }
 #endif
 
-  ries_register_symbols(groups, k_sincos_arg_scale == k_pi, &s_minw, &g_exhaust_cpx);
-
-  /* Report error and abort if there is only one type A symbol
-     (namely X, which is always included) */
-  if (groups[0].count < 2) {
+  int registration = ries_register_symbols(k_sincos_arg_scale == k_pi, k_sincos_arg_scale == 1);
+  if (registration == 1) {
     printf("%s: You must allow at least one constant symbol.\n",
       g_argv0);
     if (S_option) {
@@ -4245,7 +4174,7 @@ void init2(void)
     print_end(1);
   }
 
-  if (!groups[1].count && !groups[2].count) {
+  if (registration == 2) {
     printf("%s: You must allow at least one operator symbol.\n", g_argv0);
     brief_help();
     print_end(1);
@@ -4257,9 +4186,6 @@ void init2(void)
     display_symbols.forth[i] = sym_attrs[i].name_forth;
   }
 
-  s16 allowed[SYMBOL_RANGE];
-  for (i = 0; i < SYMBOL_RANGE; i++) allowed[i] = sym_attrs[i].sa_alwd;
-  ries_pruning_rules(allowed, MAX_ELEN, k_sincos_arg_scale == 1.0, debug_x, rule_masks);
 
   if (g_target == 0) {
     fprintf(stderr, "%s: Target number cannot be zero.\n", g_argv0);
@@ -4423,14 +4349,7 @@ void ries_prepare_search(struct search_options *options, double budget, const ch
   best_match = g_init_match_dist;
   if (g_enable_output) ries_target_banner(target, k_usable_digits, write_output);
 
-  /* printing symbol weight limits for debugging */
-  if (debug_z) {
-    printf("Symbol weight ranges:\n");
-    printf(" seft  num  minw  maxw\n");
-    for (int i = 0; i < 3; i++)
-      printf("   %c   %3d   %3d   %3d\n", 'a' + i, groups[i].count, groups[i].min, groups[i].max);
-  }
-
+  if (debug_z) ries_print_weights();
   if (debug_y) {
     printf("Will stop after generating searchmax=%g expressions\n",
       budget);
@@ -4449,35 +4368,11 @@ void ries_prepare_search(struct search_options *options, double budget, const ch
   }
 #endif
 
-  /* generate and print solutions */
-  for (int i = 0; i < SYMBOL_RANGE; i++) search_limits[i] = sym_attrs[i].sa_alwd;
-  for (int kind = 0; kind < 3; kind++) {
-    for (int i = 0; i < groups[kind].count; i++) {
-      symbol op = groups[kind].ops[i];
-      ries_filter_add(&alphabet[kind], UINT32_C(1) << i, op, sym_attrs[op].sa_wgt,
-                      sym_attrs[op].sa_alwd, rule_masks[op]);
-    }
-  }
   init_search_storage();
   *options = (struct search_options) {
     MAX_ELEN, g_anagram, k_derivative_margin == 0,
     g_init_match_dist < 0.001 * g_target, debug_y, debug_0
   };
-}
-
-struct pass_counts {
-  double forms, generated, pruned;
-  long inserted;
-};
-
-struct pass_counts ries_generate_pass(s16 high, s16 lhs)
-{
-  g_ne = 0;
-  insert_count = 0;
-  prune_count = 0;
-  g_dbg_side = lhs ? DBG_LHS : DBG_RHS;
-  double forms = gen_forms(high, high, lhs);
-  return (struct pass_counts) { forms, g_ne, prune_count, insert_count };
 }
 
 /*

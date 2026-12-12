@@ -7,7 +7,7 @@ use crate::roots::{self, Print};
 use crate::scalar::{native_precision, Real};
 use crate::stack::Raw;
 use crate::Verifier;
-use libc::{c_long, printf, puts};
+use libc::{printf, puts};
 use std::ffi::CStr;
 
 #[repr(C)]
@@ -16,7 +16,6 @@ pub struct Matching<'a> {
     verifier: *const Verifier,
     best: *const f64,
     comparisons: *mut u64,
-    inserted: *mut c_long,
     derivative: usize,
     symbols: usize,
     margin: f64,
@@ -169,9 +168,6 @@ impl Matching<'_> {
         }
         if status < 0 {
             return status;
-        }
-        if status == 1 {
-            *self.inserted += 1;
         }
         let dx = self.dx(candidate);
         for (i, other) in result.near.into_iter().enumerate() {
