@@ -6,35 +6,29 @@ use crate::messages::err_string;
 use crate::roots::{self, Print};
 use crate::scalar::{native_precision, Real};
 use crate::stack::Raw;
-use crate::Verifier;
+use crate::Promotion;
 use libc::{c_long, printf, puts};
 use std::ffi::CStr;
 
 #[repr(C)]
 pub struct Matching<'a> {
-    eval: Evaluation<'a>,
-    verifier: *const Verifier,
-    best: *const f64,
+    pub(super) eval: Evaluation<'a>,
+    pub(super) reports: &'a mut Promotion<'a>,
     comparisons: *mut u64,
     inserted: *mut c_long,
     derivative: usize,
     symbols: usize,
-    margin: f64,
+    pub(super) margin: f64,
     vanished: f64,
-    minimum: f64,
-    refine: i32,
     simplify: i32,
-    debug: &'a [u8; 128],
-    reserve: extern "C" fn(usize),
+    pub(super) reserve: extern "C" fn(usize),
     print: Print,
-    report: extern "C" fn(*const u8, *const u8, f64, i32) -> i32,
+    pub(super) trace_eval: crate::interpreter::Trace,
+    pub(super) full: extern "C" fn() -> !,
+    pub(super) budget: usize,
 }
 
 impl Matching<'_> {
-    fn trace(&self, flag: u8) -> bool {
-        self.debug[flag as usize] != 0
-    }
-
     // Every native record starts with the selected value followed by a double,
     // so at least 16 bytes are accessible even in the binary64 build. Raw can
     // hold the uninitialized padding of an extended value.
@@ -49,16 +43,22 @@ impl Matching<'_> {
     }
 
     unsafe fn seen(&self, left: *const u8, right: *const u8) -> bool {
-        self.refine == 0
-            && (*self.verifier).history.contains(
+        !self.reports.refine
+            && (*self.reports.verifier).history.contains(
                 CStr::from_ptr(left.cast()).to_bytes(),
                 CStr::from_ptr(right.cast()).to_bytes(),
             )
     }
 
-    unsafe fn exact(&self, left: *const u8, right: *const u8, dx: f64, existing_left: bool) {
+    unsafe fn exact<N: Real>(
+        &mut self,
+        left: *const u8,
+        right: *const u8,
+        dx: f64,
+        existing_left: bool,
+    ) {
         if dx.abs() < self.vanished {
-            if self.trace(b'q') {
+            if self.reports.trace(b'q') {
                 let prefix = if existing_left { c"it->" } else { c"" };
                 printf(
                     c"chk_ex_match %sdx = %g is too small\n".as_ptr(),
@@ -67,7 +67,7 @@ impl Matching<'_> {
                 );
             }
         } else if !self.seen(left, right) {
-            (self.report)(left, right, 0., 0);
+            self.report::<N>(left, right, 0., false);
         }
     }
 
@@ -82,7 +82,7 @@ impl Matching<'_> {
         let m = self.eval.machine;
         let limit = N::new(best, m) + N::new(self.margin, m);
         if N::new(estimate, m) > limit {
-            if self.trace(b'o') {
+            if self.reports.trace(b'o') {
                 printf(
                     c"            first score %g not good enough\n".as_ptr(),
                     estimate,
@@ -91,12 +91,12 @@ impl Matching<'_> {
             return false;
         }
         if self.seen(lhs, rhs) {
-            if self.trace(b'o') {
+            if self.reports.trace(b'o') {
                 puts(c"            already reported".as_ptr());
             }
             return false;
         }
-        if self.trace(b'q') {
+        if self.reports.trace(b'q') {
             printf(
                 c"            [%s] ~= [%s] (score %g), calling newton\n".as_ptr(),
                 lhs,
@@ -106,8 +106,8 @@ impl Matching<'_> {
         }
         let [mut l, mut r] =
             [lhs, rhs].map(|p| CStr::from_ptr(p.cast()).to_bytes_with_nul().to_vec());
-        let print = self.trace(b'n').then_some(self.print);
-        let trace = self.trace(b'Q');
+        let print = self.reports.trace(b'n').then_some(self.print);
+        let trace = self.reports.trace(b'Q');
         let result = match roots::refine::<N>(
             &mut self.eval,
             &mut l,
@@ -118,7 +118,7 @@ impl Matching<'_> {
         ) {
             Ok(result) => result,
             Err(err) => {
-                if self.trace(b'q') {
+                if self.reports.trace(b'q') {
                     printf(
                         c"            newton returned %d (%s)\n".as_ptr(),
                         i32::from(err),
@@ -131,7 +131,7 @@ impl Matching<'_> {
         let root = N::load(result.value, m);
         let target = N::load(m.variable(), m);
         let delta = (root - target).double();
-        if self.trace(b'q') {
+        if self.reports.trace(b'q') {
             printf(c"root: ".as_ptr());
             (self.print)(&result.value, 0);
             puts(c"".as_ptr());
@@ -146,7 +146,7 @@ impl Matching<'_> {
                 delta,
             );
         }
-        N::new(delta.abs(), m) <= limit && (self.report)(l.as_ptr(), r.as_ptr(), delta, 1) != 0
+        N::new(delta.abs(), m) <= limit && self.report::<N>(l.as_ptr(), r.as_ptr(), delta, true)
     }
 
     unsafe fn insert<N: Real>(
@@ -170,6 +170,7 @@ impl Matching<'_> {
         if status < 0 {
             return status;
         }
+        self.budget = available - (result.reserved - previous);
         if status == 1 {
             *self.inserted += 1;
         }
@@ -193,7 +194,7 @@ impl Matching<'_> {
             let lhs = left.byte_add(self.symbols).cast::<u8>();
             let rhs = right.byte_add(self.symbols).cast::<u8>();
             if status == 0 {
-                self.exact(lhs, rhs, slope, dx == 0.);
+                self.exact::<N>(lhs, rhs, slope, dx == 0.);
                 break;
             }
             let score = self
@@ -201,22 +202,22 @@ impl Matching<'_> {
                 .correction(self.value(right), slope, m)
                 .abs();
             // A preceding neighbor may have tightened the verified incumbent.
-            let best = *self.best;
+            let best = self.reports.best;
             // Reject distant binary64 estimates cheaply. At the rounding
             // boundary refine() compares in the full native precision.
-            if !self.trace(b'o') && score > (best + self.margin).next_up() {
+            if !self.reports.trace(b'o') && score > (best + self.margin).next_up() {
                 continue;
             }
-            if self.trace(b'o') {
+            if self.reports.trace(b'o') {
                 printf(c"check_match [%s] ?= [%s]\n".as_ptr(), lhs, rhs);
                 printf(
                     c"check_match score %g, best_match %g, g_mms %g\n".as_ptr(),
                     score,
                     best,
-                    self.minimum,
+                    self.reports.minimum,
                 );
             }
-            if self.refine::<N>(lhs, rhs, score, best) && self.trace(b'q') {
+            if self.refine::<N>(lhs, rhs, score, best) && self.reports.trace(b'q') {
                 let side = if i < NEAR { c"left" } else { c"right" };
                 printf(
                     c"Matched neighbor %d on the %s\n".as_ptr(),

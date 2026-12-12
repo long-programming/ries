@@ -18,6 +18,9 @@ mod matching;
 mod messages;
 mod native;
 mod operations;
+#[cfg(all(feature = "profile-verifier", target_os = "linux"))]
+#[path = "../../harness/profile-verifier.rs"]
+mod profile;
 mod promote;
 mod report;
 mod roots;
@@ -29,10 +32,12 @@ mod stack;
 mod structure;
 mod walk;
 pub use decimal::Decimal;
+pub use display::Symbols;
 pub use eval::eval;
 use eval::{eval_with_angles, Angles};
 pub use messages::{search_advice, search_exhausted};
-pub use report::print_progress;
+pub use promote::{Outcome, Promotion};
+pub use report::{print_progress, print_summary, Legend, SearchStats};
 use rug::Float;
 
 pub struct Verifier {

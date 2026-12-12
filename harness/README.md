@@ -137,13 +137,10 @@ Six alternating pairs of the standard harness workloads checked the other search
 
 The two affected production Rust files grew from 329 to 377 lines and from 10,773 to 12,216 bytes. Total production source grew from 12,944 to 12,992 lines (+0.37%) and from 475,061 to 476,504 bytes (+0.30%). The original C source was 12,589 lines. These counts exclude the test module, timing wrapper, and benchmark data.
 
-To reproduce the historical boundary timing on Linux, use the wrapper and build at the measured revision. The current wrapper times the entire promotion step, including solving and rendering. Run the ordinary executable separately for wall time. The wrapper prints `verifier_cpu_ns` on standard error for a search that performs verification.
+To measure promotion on Linux, enable the optional Rust timer. It reports thread CPU time in `verifier_cpu_ns` on standard error, including solving, verification, rendering and match handling. Use the ordinary executable for wall time. The earlier C wrapper is available at revision `dcf2e6b` for comparisons with that build.
 
 ```sh
-mkdir -p target/profile
-cc -O2 -I. -c harness/profile-verifier.c -o target/profile/verifier.o
-cargo rustc --locked --release -p ries --bin ries --target-dir target/profile -- \
-    -C link-arg=-Wl,--wrap=ries_promote -C link-arg=target/profile/verifier.o
+cargo build --locked --release -p ries --features ries-verify/profile-verifier --target-dir target/profile
 taskset -c 8 target/profile/release/ries -p -F0 1.25331413731550025 -s -l1
 ```
 

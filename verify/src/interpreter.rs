@@ -7,7 +7,7 @@ use crate::{
 };
 use std::ffi::CStr;
 
-type Trace = unsafe extern "C" fn(*const u8, usize, &Operand, i16);
+pub(super) type Trace = unsafe extern "C" fn(*const u8, usize, &Operand, i16);
 
 #[repr(C)]
 pub struct Evaluation<'a> {
@@ -15,7 +15,7 @@ pub struct Evaluation<'a> {
     stack: &'a mut Stack,
     effects: &'a [u8; 256],
     max_length: usize,
-    trace: Option<Trace>,
+    pub trace: Option<Trace>,
 }
 
 impl Evaluation<'_> {
