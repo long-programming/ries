@@ -4,8 +4,8 @@ use crate::index::{Expr, ExprIndex, NEAR};
 use crate::interpreter::Evaluation;
 use crate::messages::err_string;
 use crate::roots::{self, Print};
-use crate::scalar::{native_precision, Real};
-use crate::stack::Raw;
+use crate::scalar::Real;
+use crate::stack::{Operand, Raw};
 use crate::Promotion;
 use libc::{printf, puts};
 use std::ffi::CStr;
@@ -14,8 +14,6 @@ use std::ffi::CStr;
 pub struct Matching<'a> {
     pub(super) eval: Evaluation<'a>,
     pub(super) reports: &'a mut Promotion<'a>,
-    derivative: usize,
-    symbols: usize,
     pub(super) margin: f64,
     vanished: f64,
     simplify: i32,
@@ -33,8 +31,8 @@ impl Matching<'_> {
     }
 
     #[inline]
-    unsafe fn dx(&self, expr: Expr) -> f64 {
-        expr.byte_add(self.derivative).cast::<f64>().read()
+    unsafe fn dx(expr: Expr, value_bytes: usize) -> f64 {
+        expr.byte_add(value_bytes).cast::<f64>().read_unaligned()
     }
 
     unsafe fn seen(&self, left: *const u8, right: *const u8) -> bool {
@@ -144,27 +142,51 @@ impl Matching<'_> {
         N::new(delta.abs(), m) <= limit && self.report::<N>(l.as_ptr(), r.as_ptr(), delta, true)
     }
 
-    unsafe fn insert<N: Real>(
+    pub(super) unsafe fn insert<N: Real>(
         &mut self,
-        index: *mut ExprIndex,
-        candidate: Expr,
-        len: usize,
+        index: &mut ExprIndex,
+        storage: &mut [Raw],
+        top: &Operand,
+        expr: &[u8],
     ) -> i32 {
         let m = self.eval.machine;
-        let value: N = self.value(candidate);
-        let hint = value.double();
+        let hint = N::load(top.value, m).double();
         if hint.is_nan() {
             return 0;
         }
-        let previous = (*index).reserved();
-        let (status, result) = (*index).probe(
+        // Reuse the pass's aligned staging record. The index copies only the
+        // prefix occupied by a unique value; the scratch record never escapes.
+        let symbols = index.value_bytes + size_of::<f64>();
+        if symbols + expr.len() > size_of_val(storage) || expr.last() != Some(&0) {
+            return -1;
+        }
+        let candidate: Expr = storage.as_mut_ptr().cast();
+        candidate.cast::<Raw>().write(top.value);
+        candidate
+            .byte_add(index.value_bytes)
+            .cast::<f64>()
+            .write_unaligned(top.dx);
+        std::ptr::copy_nonoverlapping(
+            expr.as_ptr(),
+            candidate.byte_add(symbols).cast(),
+            expr.len(),
+        );
+        let previous = index.reserved();
+        let (status, result) = index.probe(
             hint,
             candidate,
-            self.symbols + len,
+            symbols + expr.len(),
             self.reports.remaining(),
+            |a, b| {
+                // Numeric hints can round distinct extended values together.
+                self.value::<N>(a)
+                    .partial_cmp(&self.value::<N>(b))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            },
         );
-        if result.reserved > previous {
-            self.reports.reserve(result.reserved - previous);
+        let growth = result.reserved - previous;
+        if growth != 0 {
+            self.reports.reserve(growth);
         }
         if status == -2 {
             self.reports.full();
@@ -172,12 +194,12 @@ impl Matching<'_> {
         if status < 0 {
             return status;
         }
-        let dx = self.dx(candidate);
+        let dx = top.dx;
         for (i, other) in result.near.into_iter().enumerate() {
             if other.is_null() {
                 continue;
             }
-            let other_dx = self.dx(other);
+            let other_dx = Self::dx(other, index.value_bytes);
             if (dx == 0.) == (other_dx == 0.) {
                 continue;
             }
@@ -190,8 +212,8 @@ impl Matching<'_> {
             } else {
                 (candidate, other, dx)
             };
-            let lhs = left.byte_add(self.symbols).cast::<u8>();
-            let rhs = right.byte_add(self.symbols).cast::<u8>();
+            let lhs = left.byte_add(symbols).cast::<u8>();
+            let rhs = right.byte_add(symbols).cast::<u8>();
             if status == 0 {
                 self.exact::<N>(lhs, rhs, slope, dx == 0.);
                 break;
@@ -227,22 +249,4 @@ impl Matching<'_> {
         }
         status
     }
-}
-
-/// # Safety
-/// The candidate and retained records have the given field offsets and a
-/// terminated expression. The verifier, index and counters are live for the
-/// search. Reporting may update the incumbent and verifier between neighbors.
-#[no_mangle]
-pub unsafe extern "C" fn ries_match_insert(
-    index: *mut ExprIndex,
-    matching: &mut Matching<'_>,
-    candidate: Expr,
-    len: usize,
-) -> i32 {
-    native_precision!(
-        matching.eval.machine,
-        N,
-        matching.insert::<N>(index, candidate, len)
-    )
 }

@@ -2790,13 +2790,6 @@ typedef double ries_dif;
 typedef s16 ries_tgs;
 #define TYPE_INT 6
 
-/* Payload stored by the ordered index. Its arena address stays stable. */
-typedef struct expr {
-  ries_val val;
-  ries_dif der;
-  symbol sym[EXPR_ALLOC];
-} expr;
-
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
        Obfuscated Binary Trees (An idea that seemed hackish at the time)
 
@@ -2942,39 +2935,6 @@ typedef struct metastack {
 } metastack;
 _Static_assert(MS_UNDO_MAX <= UINT16_MAX, "expression exceeds the stack index range");
 
-/* "pe" stands for "partial expression". This struct is used by the
-   recursive expression generator. Typically about half of its symbols
-   will be filled in, and the complexity of the symbols written so far is
-   compered to rminw and rmaxw for pruning.
-     Here's an example. Let's say the current weight limits are 30 to 31:
-   we're trying to generate expressions whose total weight is either 30
-   or 31. And suppose further that the partial expression currently contains
-   two symbols with a total weight of 18. That means that the remaining
-   symbols must add up to either 12 or 13 for the expression to be accepted.
-     When it's generating expressions, RIES already knows what form (see
-   below) the expression fits into, and therefore it knows how many symbols
-   are left to generate and what types they are. Therefore, certain statements
-   can be made about the weights of the symbols yet-to-be generated. Let's
-   say the current form calls for two more symbols, both of type 'b', and
-   suppose further that all 'b' symbols have weights of 8, 9 or 10. Well, that
-   means that at this point in our example equation, even if the two remaining
-   symbols are 8's, the total weight will be too high. Thus, the first two
-   symbols form an impossible combination (from the point of view of trying
-   to meet the current range of 30 to 31), and the expression generator
-   can backtrack immediately, without having to proceed to explore all the
-   combinations of two more type 'b' symbols that might be added here. That
-   saves a LOT of time -- this optimization alone cuts the number of
-   expressions by a factor of over 200 (for searches of 10,000,000 expressions)
-   and even more if a larger number of expressions is searched.
-*/
-typedef struct pe {
-  s16 cplx, elen;
-  symbol *sym;
-} pe;
-
-
-
-
 typedef struct sym_attr_block {
   symbol seft;       /* the symbol's stack effect */
   s16    sa_wgt;     /* for scoring */
@@ -2997,7 +2957,7 @@ extern const char *g_argv0;
 
 
 extern struct ries_index *value_index;
-const size_t ries_expr_stride = sizeof(expr), ries_expr_align = _Alignof(expr);
+const size_t ries_value_bytes = sizeof(ries_val);
 const size_t ries_block_bytes = ALLOC_SIZE;
 
 
@@ -3063,10 +3023,8 @@ extern unsigned char debug_flags[128];
              /*              (using command: "ries -l2 1047 -i -DC") */
 #define debug_D debug_flags['D'] /*      prune partial overflow           1751      4350 */
              /*    full expr:                                        */
-#define debug_E debug_flags['E'] /*      prune expr already in database 102356    272746 */
 #define debug_F debug_flags['F'] /*      canon.val                      349368    848882 */
              /*   (use: ries -l2 2.50631415926 --canon-reduction nr25 -DF) */
-#define debug_G debug_flags['G'] /*      insert                          96112     97337 */
 #define debug_0 debug_flags['0'] /*      dump entire database                    1712490 */
              /*    partial expr:                                     */
              /*   (use: ries -l2 2.50631415926 '-O-+/^v*qsrlLeEpf' -Dl) */
@@ -3106,16 +3064,13 @@ double arctan2(double a, double b);
 long double arctan2l(long double a, long double b);
 
 
-int symstrcmp(symbol * a, symbol * b);
 
 s16 complexity(symbol * expr);
 
-void expr_print_infix(symbol * expr, int justify);
 
 s16 eval(symbol * expr, ries_val * val, ries_dif * dx, ries_tgs * tags,
          s16 * sptr, s16 show_work);
 void print_end(int exit_code);
-s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 * res1);
 void show_symset(void);
 void init2(void);
 
@@ -3494,30 +3449,6 @@ static void format_infix(symbol *expr, char *out, size_t capacity)
   used_atan |= flags;
 }
 
-/* symstrcmp is like strcmp for symbol strings. */
-int symstrcmp(symbol * a, symbol * b)
-{
-  while((*a) && (*b) && (*a == *b)) {
-    a++;
-    b++;
-  }
-  if ((*a == 0) && (*b == 0)) {
-    return 0;
-  }
-  if (*a == 0) {
-    /* a ended, so b is lexicographically later */
-    return -1;
-  }
-  if (*b == 0) {
-    /* b ended, so a is later */
-    return 1;
-  }
-  if ((*a) > (*b)) {
-    return 1;
-  }
-  return -1;
-}
-
 /* complexity simply adds up the complexity scores (weights) in an
    expression. */
 s16 complexity(symbol * expr)
@@ -3530,18 +3461,6 @@ s16 complexity(symbol * expr)
     comp = (s16) (comp + sym_attrs[sym].sa_wgt);
   }
   return comp;
-}
-
-/*
- expr_print_infix does everything needed to format an expression
-(which must be complete) into an infix string and print it.
-  To right-justify the output, pass a positive field width in the justify
-parameter. */
-void expr_print_infix(symbol * expr, int justify)
-{
-  char output[DISPLAY_CAP(TS_ALLOC_R)]; /* solver diagnostics also print the expanded RHS */
-  format_infix(expr, output, sizeof(output));
-  printf("%*s", justify > 0 ? justify : 0, output);
 }
 
 /* Only the optional diagnostic formatting crosses back into C. */
@@ -3584,99 +3503,29 @@ static void print_newton_value(const union ries_raw *v, int fixed)
 
 static struct ries_matching matching;
 
-int compare_values(expr *a, expr *b)
-{
-  return (a->val > b->val) - (a->val < b->val);
-}
-
 static void init_search_storage(void *reports)
 {
   static metastack scratch;
   matching = (struct ries_matching) {
-    evaluation(&scratch, 0), reports,
-    offsetof(expr, der), offsetof(expr, sym), k_min_best_match, k_vanished_dx,
+    evaluation(&scratch, 0), reports, k_min_best_match, k_vanished_dx,
     !g_no_cv_simplify, print_newton_value, trace_eval
   };
 }
 
-void print_index_value(expr *it, size_t ordinal)
+void print_index_value(const union ries_raw *value, double dx, const symbol *sym, size_t ordinal)
 {
-  printf("%8zu %10s {%3d} = ", ordinal, it->sym, complexity(it->sym));
-  spff(k_nominal_digits, it->val);
-  if (it->der) {
-    printf(", dx = ");
-    printf("%.*g", k_usable_digits - 8, it->der);
-  }
+  printf("%8zu %10s {%3d} = ", ordinal, sym, complexity((symbol *)sym));
+  spff(k_nominal_digits, value->v);
+  if (dx) printf(", dx = %.*g", k_usable_digits - 8, dx);
   printf("\n");
 }
 
-s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 *res1)
-{
-  expr candidate;
-  candidate.val = x;
-  candidate.der = dx;
-  memcpy(candidate.sym, ex->sym, ex->elen + 1);
-  int inserted = ries_match_insert(value_index, &matching, &candidate, ex->elen + 1);
-  *res1 = inserted == 1;
-  return inserted < 0;
-}
-
-
 extern int g_canon_ops;
 
-/* Diagnostic values use the search build's native decimal formatter. */
-static void trace_prune(int reason, const symbol *expr, const struct ries_operand *top)
+static void allocation_failure(void)
 {
-  static const char *const labels[] = {
-    "partial zero", "partial noninteger", "partial g_restr_sub", "partial overflow",
-    "partial dx~=0", "full.1 dx~=0", "full.2 dx~=0", "equval", "equval"
-  };
-  printf("prune %s [%s%c = ", labels[reason], expr, reason == 5 ? ']' : ')');
-  spfg(reason >= 1 && reason <= 3 ? k_nominal_digits : k_usable_digits, top->value.v);
-  if (reason >= 4 && reason <= 6) {
-    printf(", d/dx = ");
-    printf("%.*g", k_usable_digits - 8, top->dx);
-  }
-  if (reason == 1 || reason == 2 || (reason >= 4 && reason <= 6))
-    printf(" %s", tagname(top->tag));
-  if (reason >= 7) printf(" too %s", reason == 7 ? "low" : "high");
-  putchar('\n');
-}
-
-static int visit_value(symbol *expr, s16 len, s16 weight, const struct ries_operand *top, int side)
-{
-  pe partial = {weight, len, expr};
-  s16 inserted;
-  if (!side) {
-    for (int i = 0; i < g_num_find_expr; i++) {
-      if (symstrcmp(expr, g_find_expr[i]) != 0) continue;
-      printf(" [%s] = ", expr);
-      spfg(k_usable_digits, top->value.v);
-      if (top->dx != 0) printf(", d/dx = %g", top->dx);
-      printf(" %s, complexity = {%d}\n", tagname(top->tag), weight);
-    }
-    return 0;
-  }
-  if (bt_insert(top->value.v, top->dx, &partial, &inserted)) {
-    fprintf(stderr, "%s: Out of memory\n", g_argv0);
-    print_end(1);
-  }
-  if (!inserted && (debug_E & side)) {
-    printf("reject [%s] = ", expr);
-    spfg(k_usable_digits, top->value.v);
-    printf(" (duplicate value)\n");
-  } else if (inserted && (debug_G & side)) {
-    printf("ge_2 inserted ");
-    expr_print_infix(expr, 0);
-    printf(" = ");
-    spfg(k_usable_digits, top->value.v);
-    if (top->dx != 0) {
-      printf(", d/dx = ");
-      printf("%.*g", k_usable_digits - 8, top->dx);
-    }
-    printf(" %s {%d}\n", tagname(top->tag), weight);
-  }
-  return inserted;
+  fprintf(stderr, "%s: Out of memory\n", g_argv0);
+  print_end(1);
 }
 
 /* Called once by the search driver. Matching has a separate evaluation stack. */
@@ -3689,9 +3538,9 @@ struct ries_engine ries_search_engine(void)
       { .v = g_min_equ_val }, { .v = g_max_equ_val }, p_ovr, k_vanished_dx,
       g_restrict_subexpr, g_canon_ops, g_num_find_expr, 0, debug_flags,
       debug_M ? &g_exec_calls : NULL, debug_M ? &g_cv_calls : NULL,
-      trace_prune, visit_value
+      g_find_expr, k_nominal_digits, allocation_failure
     },
-    &machine, &ms.state
+    &machine, &ms.state, value_index, &matching
   };
 }
 
@@ -3737,9 +3586,7 @@ void init2(void)
       ((int) MAX_ELEN), ((int) TS_ALLOC_L), ((int) TS_ALLOC_R));
     printf("  sizeof(sym_attr_block) == %d\n", (int) sizeof(sym_attr_block));
     printf("  sizeof(struct ries_engine) == %d\n", (int) sizeof(struct ries_engine));
-    printf("  sizeof(pe) == %d\n", (int) sizeof(pe));
     printf("  sizeof(metastack) == %d\n", (int) sizeof(metastack));
-    printf("  sizeof(expr) == %d\n", (int) sizeof(expr));
   }
 
   init_machine();

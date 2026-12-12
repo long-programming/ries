@@ -72,11 +72,9 @@ fn finish_pass(
 }
 
 extern "C" {
-    static ries_expr_stride: usize;
-    static ries_expr_align: usize;
+    static ries_value_bytes: usize;
     static ries_block_bytes: usize;
-    fn compare_values(a: *mut c_void, b: *mut c_void) -> i32;
-    fn print_index_value(expr: *mut c_void, n: usize);
+    fn print_index_value(value: *const c_void, dx: f64, expr: *const u8, n: usize);
     static mut used_atan: u8;
     fn ries_prepare_search(reports: *mut c_void);
     fn ries_search_engine() -> Engine<'static>;
@@ -100,9 +98,8 @@ extern "C" fn free_index() {
 unsafe fn init_index(reports: &Promotion) {
     let mut bytes = 0;
     value_index = ries_index_new(
-        compare_values,
-        ries_expr_stride,
-        ries_expr_align,
+        ries_value_bytes,
+        reports.max_len,
         ries_block_bytes,
         reports.remaining(),
         &mut bytes,

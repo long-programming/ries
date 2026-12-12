@@ -118,7 +118,7 @@ impl Promotion<'_> {
             .set(self.state.atan.get() | result.atan_flags);
         result
     }
-    unsafe fn show(&self, input: &[u8]) {
+    pub(super) unsafe fn show(&self, input: &[u8]) {
         let text = self.render(input, 2, 0).text;
         (self.emit)(text.as_ptr(), text.len());
     }
