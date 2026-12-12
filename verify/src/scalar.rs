@@ -1,0 +1,205 @@
+//! Arithmetic in the configured C search precision. The host math callback
+//! selects the same transcendental library as the command-line build.
+use crate::stack::{Operand, Raw};
+use std::{
+    cmp::Ordering,
+    ops::{Add, Div, Mul, Neg, Sub},
+};
+
+type Math = unsafe extern "C" fn(i32, *const Raw, *const Raw, *mut Raw) -> i32;
+type Angle = unsafe extern "C" fn(*const Raw, *const Raw, f64, f64, *mut f64) -> i32;
+type Trace = unsafe extern "C" fn(u8, i32, *const Operand, *const Operand, *const Operand);
+
+#[repr(C)]
+pub struct Machine {
+    pub constants: [Raw; 19],
+    x: *const u8,
+    pub x_tag: *const i16,
+    pub tags: [i16; 3],
+    pub exp_restrict: i16,
+    pub trig_restrict: i16,
+    pub default_scale: u8,
+    pub format: u8,
+    native_bytes: usize,
+    math: Math,
+    pub angle: Angle,
+    pub trace: Option<Trace>,
+}
+
+impl Machine {
+    #[inline]
+    pub fn variable(&self) -> Raw {
+        let mut value = Raw::new(0_u128);
+        unsafe {
+            std::ptr::copy_nonoverlapping(self.x.cast(), value.0.as_mut_ptr(), self.native_bytes);
+        }
+        value
+    }
+}
+
+pub trait Real:
+    Copy
+    + PartialOrd
+    + Add<Output = Self>
+    + Sub<Output = Self>
+    + Mul<Output = Self>
+    + Div<Output = Self>
+    + Neg<Output = Self>
+{
+    fn load(raw: Raw, m: &Machine) -> Self;
+    fn pack(self) -> Raw;
+    fn new(v: f64, m: &Machine) -> Self;
+    fn double(self) -> f64;
+    fn abs(self) -> Self;
+    fn integral(self, m: &Machine) -> bool {
+        self == self.math(b'F', self, m)
+    }
+    fn sqrt(self, m: &Machine) -> Self {
+        self.math(b'q', self, m)
+    }
+    fn sin_cos(self, m: &Machine) -> (Self, Self) {
+        let a = self.pack();
+        let mut pair = [Raw::new(0_u128); 2];
+        unsafe {
+            (m.math)(i32::from(b'B'), &a, &a, pair.as_mut_ptr());
+        }
+        (Self::load(pair[0], m), Self::load(pair[1], m))
+    }
+    #[inline]
+    fn math(self, op: u8, b: Self, m: &Machine) -> Self {
+        let mut out = Raw::new(0_u128);
+        unsafe {
+            (m.math)(i32::from(op), &self.pack(), &b.pack(), &mut out);
+        }
+        Self::load(out, m)
+    }
+}
+
+impl Real for f64 {
+    fn load(raw: Raw, _: &Machine) -> Self {
+        unsafe { raw.read() }
+    }
+    fn pack(self) -> Raw {
+        Raw::new(self)
+    }
+    fn new(v: f64, _: &Machine) -> Self {
+        v
+    }
+    fn double(self) -> f64 {
+        self
+    }
+    fn sqrt(self, _: &Machine) -> Self {
+        f64::sqrt(self)
+    }
+    fn integral(self, _: &Machine) -> bool {
+        self == self.floor()
+    }
+    fn abs(self) -> Self {
+        self.abs()
+    }
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "linux",
+    target_env = "gnu",
+    target_pointer_width = "64"
+))]
+impl Real for crate::extended::Extended {
+    fn load(raw: Raw, _: &Machine) -> Self {
+        unsafe { raw.read() }
+    }
+    fn pack(self) -> Raw {
+        Raw::new(self)
+    }
+    #[inline]
+    fn new(v: f64, _: &Machine) -> Self {
+        Self::widen(v)
+    }
+    fn double(self) -> f64 {
+        self.narrow()
+    }
+    fn sqrt(self, _: &Machine) -> Self {
+        self.square_root()
+    }
+    fn integral(self, _: &Machine) -> bool {
+        self.is_integral()
+    }
+    fn abs(self) -> Self {
+        self.magnitude()
+    }
+}
+
+// The platform adapter handles arithmetic for other native representations,
+// including IEEE binary128. No conversion to f64 occurs between operations.
+#[derive(Copy, Clone)]
+pub struct Portable {
+    value: Raw,
+    apply: Math,
+}
+impl Portable {
+    fn operation(self, code: u8, b: Self) -> Self {
+        let mut out = Raw::new(0_u128);
+        unsafe {
+            (self.apply)(i32::from(code), &self.value, &b.value, &mut out);
+        }
+        Self { value: out, ..self }
+    }
+}
+impl Real for Portable {
+    fn load(value: Raw, m: &Machine) -> Self {
+        Self {
+            value,
+            apply: m.math,
+        }
+    }
+    fn pack(self) -> Raw {
+        self.value
+    }
+    fn new(v: f64, m: &Machine) -> Self {
+        let x = Self::load(Raw::new(v), m);
+        x.operation(b'd', x)
+    }
+    fn double(self) -> f64 {
+        unsafe { self.operation(b'D', self).value.read() }
+    }
+    fn abs(self) -> Self {
+        self.operation(b'|', self)
+    }
+}
+impl PartialOrd for Portable {
+    fn partial_cmp(&self, b: &Self) -> Option<Ordering> {
+        let mut unused = Raw::new(0_u128);
+        match unsafe { (self.apply)(i32::from(b'?'), &self.value, &b.value, &mut unused) } {
+            -1 => Some(Ordering::Less),
+            0 => Some(Ordering::Equal),
+            1 => Some(Ordering::Greater),
+            _ => None,
+        }
+    }
+}
+impl PartialEq for Portable {
+    fn eq(&self, b: &Self) -> bool {
+        self.partial_cmp(b) == Some(Ordering::Equal)
+    }
+}
+macro_rules! binary {
+    ($trait:ident,$method:ident,$op:expr) => {
+        impl $trait for Portable {
+            type Output = Self;
+            fn $method(self, rhs: Self) -> Self {
+                self.operation($op, rhs)
+            }
+        }
+    };
+}
+binary!(Add, add, b'+');
+binary!(Sub, sub, b'-');
+binary!(Mul, mul, b'*');
+binary!(Div, div, b'/');
+impl Neg for Portable {
+    type Output = Self;
+    fn neg(self) -> Self {
+        self.operation(b'n', self)
+    }
+}
