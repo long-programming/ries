@@ -79,6 +79,24 @@ fn newton_refines_the_same_root_with_and_without_postfix_cancellation() {
 }
 
 #[test]
+fn target_and_constant_classes_follow_the_selected_restriction() {
+    for bin in [binary(), double_binary()] {
+        for (x, tag) in [("2", "int"), ("2.25", "rat"), ("2.125", "alg")] {
+            let out = run(&bin, &["-a", x, "--eval-expression", "x", "p", "e", "f"]);
+            let text = search_text(&out).unwrap();
+            for (op, class) in [("x", tag), ("p", "alg"), ("e", "alg"), ("f", "cons")] {
+                assert!(
+                    text.lines()
+                        .any(|line| line.starts_with(&format!("[{op}] = "))
+                            && line.contains(&format!(" {class}, complexity"))),
+                    "{text}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn postfix_square_uses_the_selected_native_precision() {
     for bin in [binary(), double_binary()] {
         let version = run(&bin, &["--version"]);
