@@ -1,10 +1,11 @@
 //! Search center, pruning limits and high-precision verifier ownership.
 #![forbid(unsafe_code)]
+use crate::{diag, short};
 use crate::{settings::*, symbols};
-use ries_verify::{diag, short};
 
-use ries_verify::{Target, Verifier};
-use std::io::Write;
+use crate::SearchError;
+use crate::{Target, Verifier};
+use std::ffi::CStr;
 
 const DEFAULT_MARGIN: f64 = 1.0e-6;
 
@@ -21,13 +22,16 @@ fn margin(magnitude: f64, requested: f64) -> (f64, bool) {
 }
 
 impl Settings {
-    fn thresholds(&mut self, target: &Target) -> bool {
+    fn thresholds(&mut self, target: &Target, program: Option<&CStr>) -> Result<bool, SearchError> {
         let value = target.value;
         let magnitude = value.abs();
+        if program.is_none() && (!magnitude.is_finite() || magnitude == 0.0) {
+            return Err(SearchError::TargetOutOfRange);
+        }
         let debug = self.debug[b'z' as usize] != 0;
         let (dx, automatic) = margin(magnitude, self.derivative_margin);
         self.vanished_dx = dx;
-        if automatic {
+        if automatic && program.is_some() {
             diag(format!("Auto-setting --derivative-margin {}\n", short(dx)));
         }
         let prune = dx / 1e4;
@@ -54,11 +58,13 @@ impl Settings {
         self.initial_distance = distance(self.max_match_distance);
         let (invalid, risk, narrow) = self.inputs.limits(&self.machine, dx, self.initial_distance);
         if invalid {
-            diag(self.program.as_bytes());
-            diag(format!(": With this --derivative-margin option ({}) and\n  target value ({}), I cannot compute any expressions.  Either\n  use a smaller target value, or a derivative margin below {}\n\n",short(dx),short(value),short(1.0 / magnitude)));
-            self.print_end(-1);
+            if let Some(name) = program {
+                diag(name.to_bytes());
+                diag(format!(": With this --derivative-margin option ({}) and\n  target value ({}), I cannot compute any expressions.  Either\n  use a smaller target value, or a derivative margin below {}\n\n",short(dx),short(value),short(1.0 / magnitude)));
+            }
+            return Err(SearchError::TargetOutOfRange);
         }
-        if risk && self.repeated_x() {
+        if program.is_some() && risk && self.repeated_x() {
             let safe_target = 10.0 / DEFAULT_MARGIN;
             if self.derivative_margin > 0.0 {
                 diag(format!("WARNING: Your --derivative-margin option ({})\n  is so small that RIES might report tautologies like x/x = 1. To avoid\n  this warning, use the option -Ox or give a target value smaller than\n  {}.\n\n",short(dx),short(safe_target)));
@@ -87,10 +93,13 @@ impl Settings {
                 ));
             }
         }
-        narrow
+        Ok(narrow)
     }
 
-    pub fn prepare(&mut self) -> Option<(bool, Verifier)> {
+    pub(crate) fn prepare(
+        &mut self,
+        program: Option<&CStr>,
+    ) -> Result<(bool, Verifier), SearchError> {
         let shifted = self.match_all_digits && self.mag_ulp > 0.0;
         // The banner and integer fallback use the original target. The search
         // uses its native center, while MPFR reads the user's decimal spelling.
@@ -108,11 +117,11 @@ impl Settings {
             if !self.wide_output {
                 self.relative_x = false;
             }
-        } else if self.match_all_digits {
+        } else if self.match_all_digits && program.is_some() {
             diag("Ignoring --match-all-digits option because I could not determine\nthe magnitude of the ULP (unit in the last place).\n");
         }
-        let narrow = self.thresholds(&target);
-        let text = self.target.as_deref()?;
+        let narrow = self.thresholds(&target, program)?;
+        let text = self.target.as_deref().ok_or(SearchError::InvalidTarget)?;
         let verifier = (|| {
             let scale = if target.pi_units {
                 None
@@ -125,21 +134,14 @@ impl Settings {
             };
             Verifier::new(text.to_str().ok()?, shifted, scale)
         })();
-        let Some(verifier) = verifier else {
-            let mut err = std::io::stderr().lock();
-            let _ = err.write_all(self.program.to_bytes());
-            let _ = err.write_all(b": invalid decimal target for verification: ");
-            let _ = err.write_all(text.to_bytes());
-            let _ = err.write_all(b"\n");
-            return None;
-        };
+        let verifier = verifier.ok_or(SearchError::InvalidTarget)?;
         if self.anagram {
             self.one_sided = true;
         }
         if self.enable_output {
-            ries_verify::target_banner(&target.digits, self.usable_digits, crate::search::emit);
+            crate::target_banner(&target.digits, self.usable_digits, crate::emit);
         }
-        Some((narrow, verifier))
+        Ok((narrow, verifier))
     }
 }
 #[cfg(test)]

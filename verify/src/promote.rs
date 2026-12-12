@@ -15,7 +15,7 @@ use std::{cell::Cell, ffi::CStr};
 /// End a search without counting the incomplete pass in its summary.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Stop {
-    Match,
+    Match(crate::StopReason),
     Memory,
     Slow,
     Allocation,
@@ -50,6 +50,7 @@ impl Outcome {
 
 pub struct Promotion<'a> {
     pub state: &'a Outcome,
+    pub collect: Option<&'a mut Vec<crate::Match>>,
     pub memory_limit: usize,
     pub monitor: Option<&'a mut dyn FnMut(usize, usize) -> bool>,
     pub symbols: &'a display::Symbols<'a>,
@@ -242,7 +243,7 @@ impl crate::matching::Matching<'_> {
         newton: bool,
     ) -> Result<bool, Stop> {
         #[cfg(all(feature = "profile-verifier", target_os = "linux"))]
-        let _timer = crate::profile::start();
+        let _timer = self.reports.collect.is_none().then(crate::profile::start);
         let original = [lhs, rhs];
         let p = &mut self.reports;
         let eval = &mut self.eval;
@@ -278,9 +279,10 @@ impl crate::matching::Matching<'_> {
         let [Ok(l), Ok(r)] = equation.map(CStr::to_str) else {
             return Ok(false);
         };
-        let Some((decision, delta)) = v.consider(l, r, seed, &limits) else {
+        let Some((decision, offset)) = v.consider(l, r, seed, &limits) else {
             return Ok(false);
         };
+        let delta = offset.to_f64();
         let original_key = original.map(CStr::to_bytes);
         let solved_key = equation.map(CStr::to_bytes);
         let keep_all = !p.refine;
@@ -334,7 +336,29 @@ impl crate::matching::Matching<'_> {
         }
 
         let text = rendered.map(|side| side.text);
-        if decision == Decision::Simpler && p.output && text != v.last {
+        let simpler = decision == Decision::Simpler && text != v.last;
+        if let Some(matches) = &mut p.collect {
+            if decision == Decision::Record || simpler {
+                matches.push(crate::Match {
+                    lhs: l.to_owned(),
+                    rhs: r.to_owned(),
+                    equation: format!(
+                        "{} = {}",
+                        String::from_utf8_lossy(&text[0]),
+                        String::from_utf8_lossy(&text[1])
+                    ),
+                    complexity: cost,
+                    root: offset.clone() + &v.target,
+                    offset,
+                    kind: if simpler {
+                        crate::MatchKind::Simpler
+                    } else {
+                        crate::MatchKind::Record
+                    },
+                });
+            }
+        }
+        if simpler && p.output {
             (p.emit)(b"     Simpler match at the same distance: ");
             (p.emit)(&text[0]);
             (p.emit)(b" = ");
@@ -379,8 +403,8 @@ impl crate::matching::Matching<'_> {
         let close = p.refine
             && delta != 0.
             && value(p.best) * value(0.999) < value(p.minimum + self.margin);
-        if messages::stop(p, delta == 0., close) {
-            return Err(Stop::Match);
+        if let Some(reason) = messages::stop(p, delta == 0., close) {
+            return Err(Stop::Match(reason));
         }
         Ok(true)
     }

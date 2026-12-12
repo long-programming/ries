@@ -1,13 +1,25 @@
 //! Balance the two sides by retained values, then stop at the configured work budget.
 #![forbid(unsafe_code)]
+use crate::{diag, emit, number, short};
+use crate::{print_progress, search_advice, search_exhausted, Engine, Pass};
+use crate::{print_summary, Legend, Outcome, Promotion, SearchStats};
 use crate::{settings::*, symbols::Registry};
-use libc::{c_int, c_long};
-use ries_verify::{diag, number, short};
-use ries_verify::{print_progress, search_advice, search_exhausted, Engine, Pass};
-use ries_verify::{print_summary, Legend, Outcome, Promotion, SearchStats};
-use ries_verify::{Checks, Evaluation, Machine, Matching, Raw, Stack};
-use ries_verify::{Counters, ExprIndex, Stop, Symbols, Verifier};
+use crate::{Checks, Evaluation, Machine, Matching, Raw, Stack};
+use crate::{Counters, ExprIndex, Stop, Symbols, Verifier};
+use crate::{Match, SearchError, StopReason};
+use libc::c_long;
 use std::ffi::CStr;
+
+pub enum Destination<'a> {
+    Console(&'a CStr),
+    Collect,
+}
+
+pub struct Run {
+    pub matches: Vec<Match>,
+    pub stats: SearchStats,
+    pub stop_reason: StopReason,
+}
 
 #[derive(Clone, Copy, Default)]
 struct Side {
@@ -70,8 +82,6 @@ fn finish_pass(
     }
 }
 
-pub(crate) use ries_verify::emit;
-
 impl Settings {
     fn complexity(&self, expr: &CStr) -> i16 {
         expr.to_bytes().iter().fold(0i16, |cost, &op| {
@@ -104,7 +114,7 @@ impl Settings {
         }
     }
 
-    pub(super) fn evaluate(&self) {
+    pub fn evaluate(&self) {
         let symbols = self.display();
         let outcome = Outcome::empty();
         let mut eval = self.evaluation(true, &outcome, &symbols);
@@ -126,13 +136,11 @@ impl Settings {
         diag("\n");
     }
 
-    // Option errors occur before a search has been constructed.
-    pub(super) fn print_end(&self, code: c_int) -> ! {
-        self.summary(&Outcome::empty(), Search::default());
-        std::process::exit(code)
+    pub fn empty_summary(&self) {
+        self.summary(&Outcome::empty(), Search::default(), true);
     }
 
-    fn summary(&self, outcome: &Outcome, state: Search) {
+    fn summary(&self, outcome: &Outcome, state: Search, console: bool) -> SearchStats {
         let Search {
             lhs: l,
             rhs: r,
@@ -154,60 +162,74 @@ impl Settings {
                 trig_units: outcome.units.get(),
             }
         });
-        let stats =
-            (self.enable_output && (l.inserted != 0 || r.inserted != 0)).then(|| SearchStats {
-                complexity: [l.high.into(), r.high.into()],
-                pruned: [l.pruned, r.pruned],
-                generated: [l.generated, r.generated, total],
-                seconds: self.start.elapsed().as_secs_f64(),
-                retained: [l.inserted, r.inserted],
-                memory_kib: outcome.reserved.get().div_ceil(1024) as i64,
-                memory_bytes: outcome.reserved.get() as u64,
-                verifications: outcome.verifications.get(),
-                comparisons: outcome.comparisons.get(),
-            });
-        print_summary(
-            outcome.exact.get() && self.restrict_subexpr < 6,
-            self.debug[b's' as usize] != 0,
-            legend.as_ref(),
-            stats.as_ref(),
-            emit,
-        );
+        let stats = SearchStats {
+            complexity: [l.high.into(), r.high.into()],
+            pruned: [l.pruned, r.pruned],
+            generated: [l.generated, r.generated, total],
+            seconds: self.start.elapsed().as_secs_f64(),
+            retained: [l.inserted, r.inserted],
+            memory_kib: outcome.reserved.get().div_ceil(1024) as i64,
+            memory_bytes: outcome.reserved.get() as u64,
+            verifications: outcome.verifications.get(),
+            comparisons: outcome.comparisons.get(),
+        };
+        if console {
+            print_summary(
+                outcome.exact.get() && self.restrict_subexpr < 6,
+                self.debug[b's' as usize] != 0,
+                legend.as_ref(),
+                (self.enable_output && (l.inserted != 0 || r.inserted != 0)).then_some(&stats),
+                emit,
+            );
+        }
+        stats
     }
 
-    pub(super) fn search(&mut self, registry: &Registry) -> c_int {
-        let Some((narrow, verifier)) = self.prepare() else {
-            return 1;
+    pub fn run(&mut self, registry: &Registry, dest: Destination) -> Result<Run, SearchError> {
+        let program = match dest {
+            Destination::Console(name) => Some(name),
+            Destination::Collect => {
+                self.enable_output = false;
+                None
+            }
         };
+        let (narrow, verifier) = self.prepare(program)?;
+        let mut matches = Vec::new();
         let outcome = Outcome::empty();
         let mut state = Search::default();
-        let memory_limit = if self.max_memory.is_nan() {
-            usize::MAX
-        } else {
-            self.max_memory as usize
-        };
+        let memory_limit = self.max_memory;
+        let console = program.is_some();
         let result = self.passes(
             registry,
             verifier,
             narrow,
-            memory_limit,
             &outcome,
             &mut state,
+            (!console).then_some(&mut matches),
         );
-        match result {
-            Ok(()) | Err(Stop::Match) => (),
+        let reason = match result {
+            Ok(reason) | Err(Stop::Match(reason)) => Ok(reason),
             Err(Stop::Memory) => {
-                let reserved = outcome.reserved.get();
-                let message = format!(
-                    "(Stopping now because the next search allocation would exceed the {memory_limit}-byte limit, with {reserved} bytes reserved.)\n"
-                );
-                emit(message.as_bytes());
+                if console {
+                    let reserved = outcome.reserved.get();
+                    diag(format!("(Stopping now because the next search allocation would exceed the {memory_limit}-byte limit, with {reserved} bytes reserved.)\n"));
+                }
+                Ok(StopReason::MemoryLimit)
             }
-            Err(Stop::Slow) => emit(b"Exiting now because memory has gotten very slow.\n"),
-            Err(Stop::Allocation) => eprintln!("{}: Out of memory", self.program.to_string_lossy()),
-        }
-        self.summary(&outcome, state);
-        i32::from(matches!(result, Err(Stop::Allocation)))
+            Err(Stop::Slow) => {
+                if console {
+                    diag("Exiting now because memory has gotten very slow.\n");
+                }
+                Ok(StopReason::SlowMemory)
+            }
+            Err(Stop::Allocation) => Err(SearchError::Allocation),
+        };
+        let stats = self.summary(&outcome, state, console);
+        Ok(Run {
+            matches,
+            stats,
+            stop_reason: reason?,
+        })
     }
 
     fn passes(
@@ -215,14 +237,15 @@ impl Settings {
         registry: &Registry,
         verifier: Verifier,
         narrow: bool,
-        memory_limit: usize,
         outcome: &Outcome,
         state: &mut Search,
-    ) -> Result<(), Stop> {
+        collect: Option<&mut Vec<Match>>,
+    ) -> Result<StopReason, Stop> {
+        let console = collect.is_none();
         // Each additional search level quadruples the expression budget.
-        let level = 2.0 + self.level;
-        let budget = if level >= -2.0 {
-            2000.0 * 4.0_f64.powf(level)
+        let memory_limit = self.max_memory;
+        let budget = if self.level >= -4.0 {
+            self.budget()
         } else {
             2000.0
         };
@@ -242,6 +265,7 @@ impl Settings {
         };
         let mut reports = Promotion {
             state: outcome,
+            collect,
             memory_limit,
             monitor: monitor.then_some(&mut observe),
             symbols,
@@ -259,7 +283,7 @@ impl Settings {
             digits: self.usable_digits as usize,
             width: if self.relative_x {
                 44
-            } else if cfg!(feature = "double") {
+            } else if self.machine.mantissa_bits() == 53 {
                 40
             } else {
                 37
@@ -307,7 +331,7 @@ impl Settings {
             eval.max_length,
             (debug[b'm' as usize] != 0).then_some(machine),
         );
-        if !cfg!(feature = "double") && reports.memory_limit == usize::MAX {
+        if self.machine.mantissa_bits() != 53 && reports.memory_limit == usize::MAX {
             stack.cache_powers();
         }
         let index = ExprIndex::new(
@@ -331,6 +355,10 @@ impl Settings {
                 !self.no_cv_simplify,
             ),
         };
+        #[cfg(feature = "bench-index")]
+        {
+            engine.index.timings.enabled = console;
+        }
         state.lhs.high = 1;
         state.rhs.high = 1;
         let exhausted = loop {
@@ -353,7 +381,7 @@ impl Settings {
                 self.one_sided,
                 budget,
             );
-            if status == 2 && outcome.count.get() == 0 {
+            if console && status == 2 && outcome.count.get() == 0 {
                 search_exhausted(
                     state.lhs.high.into(),
                     state.rhs.high.into(),
@@ -385,7 +413,7 @@ impl Settings {
                     state.lhs.inserted + state.rhs.inserted
                 ));
             }
-            if outcome.count.get() == 0 {
+            if console && outcome.count.get() == 0 {
                 let seconds = self.start.elapsed().as_secs_f64();
                 if trace || (seconds > 2.0 && self.allow_slow_message) {
                     print_progress(state.total, seconds, emit);
@@ -397,62 +425,27 @@ impl Settings {
                 break status == 2;
             }
         };
-        search_advice(
-            self.level,
-            trace.into(),
-            (self.enable_output && !exhausted).into(),
-            (outcome.count.get() != 0).into(),
-            self.exact_exit.into(),
-            narrow.into(),
-            emit,
-        );
-        Ok(())
+        if console {
+            search_advice(
+                self.level,
+                trace.into(),
+                (self.enable_output && !exhausted).into(),
+                (outcome.count.get() != 0).into(),
+                self.exact_exit.into(),
+                narrow.into(),
+                emit,
+            );
+        }
+        Ok(if exhausted {
+            StopReason::Exhausted
+        } else {
+            StopReason::WorkLimit
+        })
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn parsed(args: &[&str]) -> Settings {
-        let words: Vec<_> = args
-            .iter()
-            .map(|arg| std::ffi::CString::new(*arg).unwrap())
-            .collect();
-        crate::parse(words.into_iter())
-    }
-
-    #[test]
-    fn consecutive_searches_own_their_options_and_results() {
-        let restricted = parsed(&[
-            "ries",
-            "-p",
-            "3.688",
-            "-l-3",
-            "-Sx2r",
-            "--symbol-names",
-            ":x:t",
-        ]);
-        let regular = parsed(&["ries", "-p", "3.688", "-l-3"]);
-        for (mut settings, name, matches) in [(restricted, b"t", 0), (regular, b"x", 5)] {
-            let registry = settings.finish();
-            assert_eq!(settings.display().infix[b'x' as usize], name);
-            settings.enable_output = false;
-            let (narrow, verifier) = settings.prepare().unwrap();
-            let outcome = Outcome::empty();
-            let mut state = Search::default();
-            settings
-                .passes(
-                    &registry,
-                    verifier,
-                    narrow,
-                    usize::MAX,
-                    &outcome,
-                    &mut state,
-                )
-                .unwrap();
-            assert_eq!(outcome.count.get(), matches);
-        }
-    }
-
     #[test]
     fn an_empty_side_finishes_and_the_other_keeps_searching() {
         let mut s = Search::default();

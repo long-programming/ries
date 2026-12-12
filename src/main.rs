@@ -6,20 +6,20 @@
 mod cli;
 mod options;
 mod profile;
-mod search;
-mod settings;
-mod symbols;
-mod target;
-mod timing;
+
 use cli::Cli;
 use libc::c_int;
-use settings::Settings;
+use options::Options;
+use ries_verify::{SearchError, Settings};
 use std::ffi::CString;
 use std::process::ExitCode;
 
-fn parse(mut args: impl Iterator<Item = CString> + 'static) -> Settings {
+fn parse(mut args: impl Iterator<Item = CString> + 'static) -> Options {
     let program = args.next().unwrap_or_else(|| c"ries".to_owned());
-    let mut settings = Settings::new(&program);
+    let mut settings = Options {
+        program,
+        settings: Settings::new(cfg!(feature = "double")),
+    };
     let mut args = args.peekable();
     if args.peek().is_none() {
         settings.missing_target();
@@ -33,10 +33,11 @@ fn parse(mut args: impl Iterator<Item = CString> + 'static) -> Settings {
 }
 
 fn run(args: impl Iterator<Item = CString> + 'static) -> c_int {
-    let mut settings = parse(args);
-    let registry = settings.finish();
+    let mut options = parse(args);
+    let registry = options.finish();
+    let settings = &mut options.settings;
     if settings.show_symbols {
-        settings.show();
+        settings.show(&options.program);
         return 0;
     }
     if settings.eval_expr && !settings.expressions.is_empty() {
@@ -44,9 +45,28 @@ fn run(args: impl Iterator<Item = CString> + 'static) -> c_int {
         return 0;
     }
     if settings.target.is_none() {
-        settings.missing_target();
+        options.missing_target();
     }
-    settings.search(&registry)
+    match settings.run(
+        &registry,
+        ries_verify::Destination::Console(&options.program),
+    ) {
+        Ok(_) => 0,
+        Err(SearchError::TargetOutOfRange) => options.print_end(-1),
+        Err(SearchError::Allocation) => {
+            eprintln!("{}: Out of memory", options.program.to_string_lossy());
+            1
+        }
+        Err(_) => {
+            use std::io::Write;
+            let mut err = std::io::stderr().lock();
+            let _ = err.write_all(options.program.to_bytes());
+            let _ = err.write_all(b": invalid decimal target for verification: ");
+            let _ = err.write_all(settings.target.as_ref().unwrap().as_bytes());
+            let _ = err.write_all(b"\n");
+            1
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -72,5 +92,40 @@ fn main() -> ExitCode {
             .map(|&arg| CStr::from_ptr(arg).to_owned())
             .collect::<Vec<_>>();
         ExitCode::from(run(words.into_iter()) as u8)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn parsed(args: &[&str]) -> Options {
+        let words: Vec<_> = args
+            .iter()
+            .map(|arg| std::ffi::CString::new(*arg).unwrap())
+            .collect();
+        crate::parse(words.into_iter())
+    }
+
+    #[test]
+    fn consecutive_searches_own_their_options_and_results() {
+        let restricted = parsed(&[
+            "ries",
+            "-p",
+            "3.688",
+            "-l-3",
+            "-Sx2r",
+            "--symbol-names",
+            ":x:t",
+        ]);
+        let regular = parsed(&["ries", "-p", "3.688", "-l-3"]);
+        for (mut opts, name, count) in [(restricted, b"t", 0), (regular, b"x", 5)] {
+            let registry = opts.finish();
+            assert_eq!(opts.settings.display().infix[b'x' as usize], name);
+            let run = opts
+                .settings
+                .run(&registry, ries_verify::Destination::Collect)
+                .unwrap();
+            assert_eq!(run.matches.len(), count);
+        }
     }
 }

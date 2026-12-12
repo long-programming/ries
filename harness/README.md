@@ -362,6 +362,21 @@ The original matrix and both fuzz seeds above produced identical output in each 
 
 Both search modes use binary64 derivatives. The default expression length limit is 21 symbols. To change it, run `RIES_MAX_EXPRESSION_LENGTH=29 make`. The build also accepts `-DRIES_MAX_EXPRESSION_LENGTH=29` in `CPPFLAGS`.
 
+### Rust library checks
+
+`make test` runs the public integration tests with each precision default. One test launches both modes concurrently and checks their different stopping conditions on the same Gaussian input. The library also checks the signed MPFR offset against the decimal supplied by the caller. The original matrix and both seeds above passed `--strict` against the previous CLI (`739703c`, 8,704 comparisons across both precisions).
+
+[Paired CLI runs](baselines/2026-12-12-library.csv) compare `739703c` with the shared engine. The second series includes the change that disables optional profiling for library calls (`3732293`). Both series used normal release builds with profiling off. Each pair ran the same case in alternating build order, with the extended and double series running concurrently on CPUs 9 and 13 respectively. Each invocation used `-p -F0`. The table gives median wall times in milliseconds, including process startup. Expression, pruning, comparison and verification counts matched within each case and precision.
+
+| Case | Pairs per mode | Extended before | Extended after | Double before | Double after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Default | 12 | 211.65 | 209.45 | 133.92 | 132.82 |
+| Gaussian | 20 | 70.25 | 70.11 | 1.833 | 1.823 |
+| Deep | 8 | 4,905 | 4,913 | 3,481 | 3,574 |
+| Neighbors | 20 | 2.547 | 2.497 | 1.945 | 1.940 |
+
+Double deep took 2.2% longer by the median paired ratio and was slower in five of eight pairs. The small sample leaves this change uncertain. These timings measure the CLI only.
+
 ### Production source measurements
 
 | Revision | Physical lines | Bytes | Lines excluding comments and blanks |
@@ -371,5 +386,6 @@ Both search modes use binary64 derivatives. The default expression length limit 
 | Rust with per-search state (`e677af6`) | 8,168 | 272,445 | 7,613 |
 | Rust with tighter form bounds and residual retries (`2437ac5`) | 8,188 | 273,477 | 7,627 |
 | Rust with borrowed records and owned commands (`7819e96`) | 8,037 | 268,200 | 7,488 |
+| Rust with the shared engine and public API (`3732293`) | 8,466 | 283,309 | 7,822 |
 
-The C count includes the historical header. Rust counts include the build script, verifier and both extended arithmetic backends. All counts exclude tests, the benchmark harness and third-party code.
+The C count includes the historical header. Rust counts include the build scripts, verifier and both extended arithmetic backends. All counts exclude tests, the benchmark harness and third-party code.

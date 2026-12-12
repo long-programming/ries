@@ -1,9 +1,8 @@
 //! Configuration and numeric state owned by a single invocation.
 #![forbid(unsafe_code)]
-use crate::cli::{Command, OptionId::*};
 use crate::symbols::{Symbol, EMPTY};
+use crate::{Inputs, Machine};
 use libc::c_int;
-use ries_verify::{Inputs, Machine};
 use std::ffi::{CStr, CString};
 
 pub const BLOCK_BYTES: usize = 65_536;
@@ -21,7 +20,6 @@ pub struct Settings {
     pub start: std::time::Instant,
     pub machine: Machine,
     pub inputs: Inputs,
-    pub program: CString,
     pub target: Option<CString>,
     pub trig_scale: Option<CString>,
     pub expressions: Vec<CString>,
@@ -62,7 +60,7 @@ pub struct Settings {
     pub max_matches: f64,
     pub max_match_distance: f64,
     pub min_memory: f64,
-    pub max_memory: f64,
+    pub max_memory: usize,
     pub significance_loss: f64,
     pub derivative_margin: f64,
     pub min_match_distance: f64,
@@ -82,9 +80,9 @@ fn limits(bits: c_int) -> (c_int, c_int, f64, f64) {
 }
 
 impl Settings {
-    pub fn new(program: &CStr) -> Self {
+    pub fn new(double: bool) -> Self {
         let start = std::time::Instant::now();
-        let machine = Machine::new(cfg!(feature = "double"));
+        let machine = Machine::new(double);
         let mut inputs = Inputs::EMPTY;
         inputs.initialize(&machine);
         let (nominal_digits, usable_digits, precision_ulp, max_integer) =
@@ -93,7 +91,6 @@ impl Settings {
             start,
             machine,
             inputs,
-            program: program.to_owned(),
             target: None,
             trig_scale: None,
             expressions: Vec::new(),
@@ -134,7 +131,7 @@ impl Settings {
             max_matches: 100.0,
             max_match_distance: -0.01,
             min_memory: 0.0,
-            max_memory: 1.0e20,
+            max_memory: usize::MAX,
             significance_loss: 0.01,
             derivative_margin: 0.0,
             min_match_distance: 0.0,
@@ -143,36 +140,48 @@ impl Settings {
         settings.symbols[b'W' as usize].allowed = 0;
         settings
     }
-    pub fn apply(&mut self, command: &Command) -> bool {
-        match command.option {
-            AnyExponents => self.restrict_exponents = 0,
-            AnySubexpressions => self.restrict_subexpr = 0,
-            AnyTrigArgs => self.restrict_trig_args = 0,
-            CanonSimplify => self.no_cv_simplify = false,
-            ExplicitMultiply => self.explicit_multiply = true,
-            MatchAllDigits => {
-                self.match_all_digits = true;
-                self.max_match_distance = -0.01;
-            }
-            MaxMatches => self.max_matches = command.number,
-            NoCanonSimplify => self.no_cv_simplify = true,
-            NoRefinement => self.refinement = false,
-            NoSlowMessages => self.allow_slow_message = false,
-            NoSolveForX => self.solve_for_x = false,
-            OneSided => self.one_sided = true,
-            RationalExponents => self.restrict_exponents = 5,
-            RationalTrigArgs => self.restrict_trig_args = 5,
-            TrySolveForX => self.solve_for_x = true,
-            WideOutput => {
-                self.wide_output = true;
-                self.relative_x = true;
-            }
-            Level => self.level = command.number,
-            Format if command.modifier >= 0 => self.out_expr_format = command.modifier,
-            CanonReduction if command.value.is_some() => self.canon_ops = command.modifier,
-            _ => return false,
+
+    pub fn budget(&self) -> f64 {
+        2000.0 * 4.0_f64.powf(self.level + 2.0)
+    }
+
+    pub fn read_target(&mut self, spelling: &CStr) -> Result<(), crate::SearchError> {
+        use crate::{Decimal, SearchError};
+        let decimal = spelling
+            .to_str()
+            .ok()
+            .and_then(Decimal::parse)
+            .ok_or(SearchError::InvalidTarget)?;
+        self.mag_ulp = self
+            .inputs
+            .read_target(&self.machine, decimal)
+            .ok_or(SearchError::TargetOutOfRange)?;
+        self.target = Some(spelling.to_owned());
+        Ok(())
+    }
+
+    pub fn configure_machine(&mut self) {
+        self.machine.configure(
+            &mut self.inputs,
+            [
+                self.restrict_subexpr,
+                self.restrict_exponents,
+                self.restrict_trig_args,
+            ],
+            self.target.is_some(),
+            self.significance_loss,
+            self.debug[b'r' as usize] != 0,
+        );
+        self.target_tag = self.machine.x_tag;
+    }
+
+    pub fn registry(&mut self) -> Result<crate::Registry, crate::SearchError> {
+        let (pi_units, radians, zero) = self.inputs.startup(&self.machine);
+        let registry = self.register(pi_units, radians)?;
+        if zero {
+            return Err(crate::SearchError::ZeroTarget);
         }
-        true
+        Ok(registry)
     }
 }
 #[cfg(test)]
