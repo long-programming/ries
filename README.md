@@ -41,6 +41,38 @@ To search using just `x`, `2` and Lambert W, run the first command below. It fin
 
 For more search options, see the [upstream manual](https://www.mrob.com/pub/ries/index.html).
 
+## Use RIES from Rust
+
+Add the repository as a local dependency in your project's `Cargo.toml`. Adjust the path to your checkout.
+
+```toml
+[dependencies]
+ries = { path = "../ries" }
+```
+
+Use `ries::search("3.688")` for the defaults, or configure a search like the example above. Pass the decimal as text so it reaches the verifier without rounding to `f64`.
+
+```rust
+use ries::{SearchError, SearchOptions};
+
+fn main() -> Result<(), SearchError> {
+    let options = SearchOptions {
+        level: 1,
+        solve_for_x: true,
+        ..Default::default()
+    };
+    let result = options.search("1.25331413731550025")?;
+    if let Some(best) = result.best() {
+        println!("{}  (offset {:+.6e})", best.equation, best.offset);
+    }
+    Ok(())
+}
+```
+
+Each call runs independently, without reading profiles or printing output. Set `precision` to `ries::Precision::Double` or `ries::Precision::Extended` per call. The result includes the stop reason, search statistics and an ordered list of matches. Each match includes both sides in postfix notation, a readable equation, its complexity, and the MPFR root and signed offset. A search can finish with no matches or return partial results at a memory limit.
+
+Run `cargo doc -p ries --no-deps --open` in this checkout for the API reference.
+
 ## Precision
 
 The default build uses extended precision. On x86-64 Linux with glibc it uses x87 arithmetic. Other platforms use MPFR for extended arithmetic, which can be slower. Extended and double precision use the same high-precision match check. Run `./ries --version` to see the active precision.

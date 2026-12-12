@@ -1,32 +1,27 @@
 //! Apply options that emit diagnostics or need the native search precision.
 #![forbid(unsafe_code)]
 use crate::cli::{enable_debug, Command, OptionId::*};
-use crate::search::emit;
-use crate::settings::*;
-use crate::symbols::MAX_NAME;
 use ries_verify::{diag, short};
-use ries_verify::{Bound, Decimal, InputError};
-use std::ffi::CStr;
+use ries_verify::{
+    emit, Registry, Restriction, SearchError, Settings, Symbol, BLOCK_BYTES, MAX_ELEN,
+    MAX_FIND_EXPR, MAX_NAME, MAX_WEIGHT,
+};
+use ries_verify::{Bound, InputError};
+use std::ffi::CString;
 use std::io::{self, Write};
 
-impl Settings {
-    pub fn finish(&mut self) -> crate::symbols::Registry {
-        self.machine.configure(
-            &mut self.inputs,
-            [
-                self.restrict_subexpr,
-                self.restrict_exponents,
-                self.restrict_trig_args,
-            ],
-            self.target.is_some(),
-            self.significance_loss,
-            self.debug[b'r' as usize] != 0,
-        );
-        self.target_tag = self.machine.x_tag;
-        if self.debug[b'z' as usize] != 0 {
+pub struct Options {
+    pub program: CString,
+    pub settings: Settings,
+}
+
+impl Options {
+    pub fn finish(&mut self) -> Registry {
+        self.settings.configure_machine();
+        if self.settings.debug[b'z' as usize] != 0 {
             let (block, stack) = (BLOCK_BYTES, size_of::<ries_verify::Stack>());
             let max = MAX_ELEN as usize;
-            let sym = size_of::<crate::symbols::Symbol>();
+            let sym = size_of::<Symbol>();
             let engine = size_of::<ries_verify::Engine>();
             let sizes = format!(
                 "Struct sizes:
@@ -43,24 +38,33 @@ impl Settings {
             emit(sizes.as_bytes());
             diag(format!(
                 "init_num: nominal {} digits, usable {}\ninit_num: ulps are {}, {} ; kmbm={}\n",
-                self.nominal_digits,
-                self.usable_digits,
-                short(self.precision_ulp),
-                short(self.precision_ulp * 0.5),
-                short(self.min_best_match)
+                self.settings.nominal_digits,
+                self.settings.usable_digits,
+                short(self.settings.precision_ulp),
+                short(self.settings.precision_ulp * 0.5),
+                short(self.settings.min_best_match)
             ));
-            self.machine
-                .print_constants(self.nominal_digits as usize, emit);
+            self.settings
+                .machine
+                .print_constants(self.settings.nominal_digits as usize, emit);
         }
-        let (pi_units, radians, zero) = self.inputs.startup(&self.machine);
-        let registry = self.register(pi_units, radians);
-        if zero {
-            let mut err = io::stderr().lock();
-            let _ = err.write_all(self.program.to_bytes());
-            let _ = err.write_all(b": Target number cannot be zero.\n");
-            std::process::exit(-1);
+        match self.settings.registry() {
+            Ok(registry) => registry,
+            Err(SearchError::ZeroTarget) => {
+                let mut err = io::stderr().lock();
+                let _ = err.write_all(self.program.to_bytes());
+                let _ = err.write_all(b": Target number cannot be zero.\n");
+                std::process::exit(-1);
+            }
+            Err(e) => {
+                diag(self.program.as_bytes());
+                diag(format!(": {e}\n"));
+                if e == SearchError::MissingConstant && self.settings.only_symbols {
+                    diag("  (Note that the -S option disables all other symbols)\n");
+                }
+                self.usage(1);
+            }
         }
-        registry
     }
 
     pub fn missing_target(&self) -> ! {
@@ -69,15 +73,100 @@ impl Settings {
         self.usage(1);
     }
 
-    fn read_target(&mut self, spelling: &CStr) -> bool {
-        let Some(decimal) = spelling.to_str().ok().and_then(Decimal::parse) else {
-            return false;
-        };
-        let Some(ulp) = self.inputs.read_target(&self.machine, decimal) else {
-            return false;
-        };
-        self.mag_ulp = ulp;
+    pub fn apply(&mut self, command: &Command) -> bool {
+        match command.option {
+            AnyExponents => self.settings.restrict_exponents = 0,
+            AnySubexpressions => self.settings.restrict_subexpr = 0,
+            AnyTrigArgs => self.settings.restrict_trig_args = 0,
+            CanonSimplify => self.settings.no_cv_simplify = false,
+            ExplicitMultiply => self.settings.explicit_multiply = true,
+            MatchAllDigits => {
+                self.settings.match_all_digits = true;
+                self.settings.max_match_distance = -0.01;
+            }
+            MaxMatches => self.settings.max_matches = command.number,
+            NoCanonSimplify => self.settings.no_cv_simplify = true,
+            NoRefinement => self.settings.refinement = false,
+            NoSlowMessages => self.settings.allow_slow_message = false,
+            NoSolveForX => self.settings.solve_for_x = false,
+            OneSided => self.settings.one_sided = true,
+            RationalExponents => self.settings.restrict_exponents = 5,
+            RationalTrigArgs => self.settings.restrict_trig_args = 5,
+            TrySolveForX => self.settings.solve_for_x = true,
+            WideOutput => {
+                self.settings.wide_output = true;
+                self.settings.relative_x = true;
+            }
+            Level => self.settings.level = command.number,
+            Format if command.modifier >= 0 => self.settings.out_expr_format = command.modifier,
+            CanonReduction if command.value.is_some() => self.settings.canon_ops = command.modifier,
+            _ => return false,
+        }
         true
+    }
+    pub fn apply_symbol(&mut self, command: &Command) -> bool {
+        let full = MAX_ELEN;
+        let bytes = || command.value.as_deref().unwrap().to_bytes();
+        match command.option {
+            RenameSymbol if bytes().len() <= MAX_NAME => {
+                let mut name = bytes().to_vec();
+                for byte in &mut name {
+                    if *byte == command.separator {
+                        *byte = b' ';
+                    }
+                }
+                self.settings.symbols[command.modifier as usize].alias =
+                    Some(CString::new(name).unwrap());
+            }
+            ReweightSymbol if command.number > 0.0 => {
+                let weight = command.number.min(f64::from(MAX_WEIGHT));
+                self.settings.symbols[command.modifier as usize].override_weight =
+                    (weight + 0.5).floor() as i16;
+            }
+            NumericAnagram if command.value.is_some() => {
+                self.settings.anagram = true;
+                const DIGITS: &[u8] = b"123456789efprs";
+                self.settings.allow(DIGITS, 0);
+                for &symbol in bytes() {
+                    if DIGITS.contains(&symbol) {
+                        let count = &mut self.settings.symbols[symbol as usize].allowed;
+                        *count = count.saturating_add(1);
+                    }
+                }
+            }
+            OnlySymbols if bytes().is_empty() => self.settings.show_symbols = true,
+            OnlySymbols => self.settings.only(bytes()),
+            EnableSymbols | DisableSymbols | OnceSymbols => {
+                self.settings.restricted_symbols = true;
+                let limit = match command.option {
+                    DisableSymbols => 0,
+                    OnceSymbols => 1,
+                    _ => full,
+                };
+                self.settings.allow(bytes(), limit);
+            }
+            IntegerSubexpressions
+            | RationalSubexpressions
+            | ConstructibleSubexpressions
+            | AlgebraicSubexpressions
+            | LiouvillianSubexpressions => {
+                self.settings.exact_exit |= command.modifier != 0;
+                self.settings.restrict(match command.option {
+                    IntegerSubexpressions => Restriction::Integer,
+                    RationalSubexpressions => Restriction::Rational,
+                    ConstructibleSubexpressions => Restriction::Constructible,
+                    AlgebraicSubexpressions => Restriction::Algebraic,
+                    _ => Restriction::Liouvillian,
+                });
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn print_end(&self, code: i32) -> ! {
+        self.settings.empty_summary();
+        std::process::exit(code)
     }
 
     pub fn usage(&self, status: i32) -> ! {
@@ -100,31 +189,30 @@ impl Settings {
         }
         match cmd.option {
             Target => {
-                if !self.read_target(&cmd.spelling) {
+                if self.settings.read_target(&cmd.spelling).is_err() {
                     invalid!("Invalid decimal target or unknown option '", spelling, "'\n\n");
                 }
-                self.target = Some(cmd.spelling.clone());
             }
             Version => {
                 let precision = if cfg!(feature = "double") { "double" } else { "long double" };
-                ries_verify::print_version(precision, self.nominal_digits, self.usable_digits,
+                ries_verify::print_version(precision, self.settings.nominal_digits, self.settings.usable_digits,
                     i32::from(MAX_ELEN), value, emit);
                 std::process::exit(0);
             }
-            ShowWork => self.debug[b's' as usize] = 1,
+            ShowWork => self.settings.debug[b's' as usize] = 1,
             Debug => {
-                enable_debug(&mut self.debug, value.unwrap().to_bytes());
+                enable_debug(&mut self.settings.debug, value.unwrap().to_bytes());
             }
             FindExpression | EvalExpression => {
                 if cmd.words.is_empty() {
                     invalid!(spelling, " should be followed by compact postfix expression(s).\n\n");
                 }
-                if cmd.words.len() > MAX_FIND_EXPR - self.expressions.len() {
+                if cmd.words.len() > MAX_FIND_EXPR - self.settings.expressions.len() {
                     invalid!(spelling, format!(" takes at most {MAX_FIND_EXPR} arguments.\n"));
                 }
-                self.expressions.extend_from_slice(&cmd.words);
-                self.enable_output = false;
-                self.eval_expr |= matches!(cmd.option, EvalExpression);
+                self.settings.expressions.extend_from_slice(&cmd.words);
+                self.settings.enable_output = false;
+                self.settings.eval_expr |= matches!(cmd.option, EvalExpression);
             }
             MaxEquateValue | MinEquateValue | MaxTrigCycles | TrigArgumentScale => {
                 let (bound, success, error) = match cmd.option {
@@ -144,12 +232,12 @@ impl Settings {
                 let Some(value) = value else {
                     invalid!(spelling, " should be followed by a numeric argument.\n\n");
                 };
-                match self.inputs.set(&self.machine, bound, value, self.usable_digits) {
+                match self.settings.inputs.set(&self.settings.machine, bound, value, self.settings.usable_digits) {
                     Err(InputError::Number) => invalid!(spelling, " should be followed by a numeric argument.\n\n"),
                     Err(InputError::Range) => invalid!(error),
                     Ok(text) => {
                         if matches!(cmd.option, TrigArgumentScale) {
-                            self.trig_scale = Some(value.to_owned());
+                            self.settings.trig_scale = Some(value.to_owned());
                         }
                         diag(success.replace("%s", &text));
                     }
@@ -161,12 +249,12 @@ impl Settings {
                 } else if n > 1e-4 {
                     invalid!("--derivative-margin value should be at most 1.0e-4.\n\n");
                 }
-                self.derivative_margin = n;
+                self.settings.derivative_margin = n;
                 diag(format!("Allowing d/dx to be as small as value times {}.\n",short(n)));
             }
             MaxMatchDistance => {
-                self.max_match_distance = n;
-                self.match_all_digits = false;
+                self.settings.max_match_distance = n;
+                self.settings.match_all_digits = false;
                 if n < 0.0 {
                     diag(format!("First match must be closer than {} times your target value.\n",short(-n)));
                 } else if n == 0.0 {
@@ -176,10 +264,10 @@ impl Settings {
                 }
             }
             MinMatchDistance => {
-                self.min_match_distance = n;
+                self.settings.min_match_distance = n;
                 if n == 0.0 {
                     diag("Will exit if an 'exact' match is found.\n");
-                    self.exact_exit = true;
+                    self.settings.exact_exit = true;
                 } else if n < -0.1 {
                     invalid!("--min-match-distance argument can be negative but not less than -0.1\n\n");
                 } else if n < 0.0 {
@@ -189,28 +277,28 @@ impl Settings {
                 }
             }
             MaxMemory => {
-                self.max_memory = n.abs();
-                diag(format!("Will not use more than {} bytes of memory.\n",short(self.max_memory)));
+                self.settings.max_memory = if n.is_nan() { usize::MAX } else { n.abs() as usize };
+                diag(format!("Will not use more than {} bytes of memory.\n",short(n.abs())));
             }
             MinMemory => {
-                self.min_memory = n.abs();
-                diag(format!("Memory-hogging safeguard disabled for the first {} bytes.\n",short(self.min_memory)));
+                self.settings.min_memory = n.abs();
+                diag(format!("Memory-hogging safeguard disabled for the first {} bytes.\n",short(self.settings.min_memory)));
             }
             MemoryAbortThreshold if n > 1.0 => {
-                self.slowdown_ratio = n;
+                self.settings.slowdown_ratio = n;
                 diag(format!("Memory slowness abort ratio: {}.\n",short(n)));
             }
             SignificanceLossMargin if (0.0..100.0).contains(&n) => {
-                self.significance_loss = 10f64.powf(-n);
-                diag(format!("Using significance loss margin: {}\n",short(self.significance_loss)));
+                self.settings.significance_loss = 10f64.powf(-n);
+                diag(format!("Using significance loss margin: {}\n",short(self.settings.significance_loss)));
             }
-            RelativeRoots if self.match_all_digits => {
+            RelativeRoots if self.settings.match_all_digits => {
                 diag("Note: Ignoring '"); diag(spelling); diag("' because '--match-all-digits' is set.\n");
             }
-            AbsoluteRoots if self.wide_output => {
+            AbsoluteRoots if self.settings.wide_output => {
                 diag("Note: '"); diag(spelling); diag("' option with '--wide' is redundant.\n");
             }
-            RelativeRoots | AbsoluteRoots => self.relative_x = matches!(cmd.option, RelativeRoots),
+            RelativeRoots | AbsoluteRoots => self.settings.relative_x = matches!(cmd.option, RelativeRoots),
             ProfileOpen | ProfileRead => {
                 let path = value.unwrap().to_bytes();
                 let mut stderr = io::stderr().lock();

@@ -387,10 +387,12 @@ impl ExprIndex {
             self.depth = 1;
         }
         #[cfg(feature = "bench-index")]
-        let start = std::time::Instant::now();
+        let start = self.timings.enabled.then(std::time::Instant::now);
         let found = self.locate(hint, compare);
         #[cfg(feature = "bench-index")]
-        self.timings.record(start.elapsed(), found.is_ok());
+        if let Some(start) = start {
+            self.timings.record(start.elapsed(), found.is_ok());
+        }
         let (mut id, mut pos) = match found {
             Ok(expr) => {
                 out.near[0] = expr;
@@ -545,7 +547,7 @@ impl ExprIndex {
             )
         };
         #[cfg(feature = "bench-index")]
-        if status >= 0 {
+        if self.timings.enabled && status >= 0 {
             self.timings.queries.push(top.value);
         }
         let near = result

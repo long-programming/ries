@@ -203,10 +203,22 @@ pub fn search_advice(
     emit(&out);
 }
 
-pub(super) fn stop(p: &crate::Promotion, exact: bool, close: bool) -> bool {
+pub(super) fn stop(p: &crate::Promotion, exact: bool, close: bool) -> Option<crate::StopReason> {
     let restricted = exact && p.exact_exit;
     let matches = p.state.count.get();
     let limit = matches as f64 >= p.max_matches;
+    let stop = if restricted || (exact && p.zero_distance) {
+        crate::StopReason::ExactMatch
+    } else if close {
+        crate::StopReason::DistanceLimit
+    } else if limit {
+        crate::StopReason::MatchLimit
+    } else {
+        return None;
+    };
+    if p.collect.is_some() {
+        return Some(stop);
+    }
     let reason = match p.restriction {
         6 if restricted => "-ie option was given.".into(),
         5 if restricted => "-re option was given.".into(),
@@ -218,10 +230,9 @@ pub(super) fn stop(p: &crate::Promotion, exact: bool, close: bool) -> bool {
             number(p.best, 3)
         ),
         _ if limit && matches == 1 => "1 match was found.".into(),
-        _ if limit => format!("{matches} matches were found."),
-        _ => return false,
+        _ => format!("{matches} matches were found."),
     };
     let text = format!("  (Stopping now because {reason})\n");
     (p.emit)(text.as_bytes());
-    true
+    Some(stop)
 }

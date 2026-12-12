@@ -203,7 +203,7 @@ impl Command {
         if matches!(arity, Operands::Words) && matches!(option, FindExpression | EvalExpression) {
             while let Some(arg) = frame.next_if(word) {
                 cmd.words.push(arg);
-                if cmd.words.len() > crate::settings::MAX_FIND_EXPR {
+                if cmd.words.len() > ries_verify::MAX_FIND_EXPR {
                     break;
                 }
             }

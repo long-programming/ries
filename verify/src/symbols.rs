@@ -1,9 +1,8 @@
 //! Command-ordered symbol restrictions and the postfix search alphabet.
 #![forbid(unsafe_code)]
-use crate::cli::{Command, OptionId::*};
+use crate::diag;
 use crate::settings::*;
-use ries_verify::diag;
-use ries_verify::{Alphabet, Symbols};
+use crate::{Alphabet, Symbols};
 use std::ffi::{CStr, CString};
 
 type Text = &'static CStr;
@@ -70,7 +69,7 @@ const REMAINING: &[Builtin] = &[
     (b'=', 0, 10, c"=", c"", c"", c"", c""),
 ];
 
-pub(crate) struct Symbol {
+pub struct Symbol {
     effect: u8,
     pub(crate) weight: i16,
     pub allowed: i16,
@@ -78,8 +77,8 @@ pub(crate) struct Symbol {
     description: Text,
     infix: Text,
     forth: Option<Text>,
-    alias: Option<CString>,
-    override_weight: i16,
+    pub alias: Option<CString>,
+    pub override_weight: i16,
 }
 
 pub(crate) const EMPTY: Symbol = Symbol {
@@ -94,6 +93,18 @@ pub(crate) const EMPTY: Symbol = Symbol {
     override_weight: -1,
 };
 
+/// Allowed classes of subexpression, matching the corresponding CLI modes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Restriction {
+    #[default]
+    Unrestricted,
+    Liouvillian,
+    Algebraic,
+    Constructible,
+    Rational,
+    Integer,
+}
+
 pub struct Registry {
     groups: [Vec<(u8, i16)>; 3],
     masks: [u32; 256],
@@ -105,7 +116,7 @@ const ALGEBRAIC: i16 = 3;
 const CONSTRUCTIBLE: i16 = 4;
 pub const RATIONAL: i16 = 5;
 const INTEGER: i16 = 6;
-const MAX_WEIGHT: i16 = 100;
+pub const MAX_WEIGHT: i16 = 100;
 pub const MAX_NAME: usize = 24;
 
 impl Symbol {
@@ -125,7 +136,7 @@ impl Settings {
                 .map(|s| s.alias.as_deref().or(s.forth).map(CStr::to_bytes)),
         }
     }
-    fn allow(&mut self, symbols: &[u8], count: i16) {
+    pub fn allow(&mut self, symbols: &[u8], count: i16) {
         for &symbol in symbols {
             self.symbols[symbol as usize].allowed = count;
         }
@@ -158,94 +169,63 @@ impl Settings {
         self.allow(b"x", 1);
     }
 
-    pub fn apply_symbol(&mut self, command: &Command) -> bool {
+    pub fn restrict(&mut self, restriction: Restriction) {
+        use Restriction::*;
         let full = MAX_ELEN;
-        let bytes = || command.value.as_deref().unwrap().to_bytes();
-        match command.option {
-            RenameSymbol if bytes().len() <= MAX_NAME => {
-                let mut name = bytes().to_vec();
-                for byte in &mut name {
-                    if *byte == command.separator {
-                        *byte = b' ';
-                    }
-                }
-                self.symbols[command.modifier as usize].alias = Some(CString::new(name).unwrap());
+        match restriction {
+            Unrestricted => (),
+            Integer => {
+                self.restrict_subexpr = INTEGER;
+                self.allow(b"pefqASCTlvLEW", 0);
             }
-            ReweightSymbol if command.number > 0.0 => {
-                let weight = command.number.min(f64::from(MAX_WEIGHT));
-                self.symbols[command.modifier as usize].override_weight =
-                    (weight + 0.5).floor() as i16;
+            Rational => self.set_restrict_rat(),
+            Constructible => {
+                self.restrict_subexpr = CONSTRUCTIBLE;
+                self.allow(b"peASCTl^vLEW", 0);
+                self.allow(b"+-*/nrsqf", full);
+                self.allow(b"x", 1);
             }
-            NumericAnagram if command.value.is_some() => {
-                self.anagram = true;
-                const DIGITS: &[u8] = b"123456789efprs";
-                self.allow(DIGITS, 0);
-                for &symbol in bytes() {
-                    if DIGITS.contains(&symbol) {
-                        let count = &mut self.symbols[symbol as usize].allowed;
-                        *count = count.saturating_add(1);
-                    }
-                }
-            }
-            OnlySymbols if bytes().is_empty() => self.show_symbols = true,
-            OnlySymbols | EnableSymbols | DisableSymbols | OnceSymbols => {
-                self.restricted_symbols = true;
-                let limit = match command.option {
-                    OnlySymbols => {
-                        self.only_symbols = true;
-                        let x = self.symbols[b'x' as usize].allowed;
-                        self.allow_all(0);
-                        self.allow(b"x", x);
-                        full
-                    }
-                    DisableSymbols => 0,
-                    OnceSymbols => 1,
-                    _ => full,
-                };
-                self.allow(bytes(), limit);
-            }
-            IntegerSubexpressions
-            | RationalSubexpressions
-            | ConstructibleSubexpressions
-            | AlgebraicSubexpressions
-            | LiouvillianSubexpressions => {
-                self.exact_exit |= command.modifier != 0;
-                match command.option {
-                    IntegerSubexpressions => {
-                        self.restrict_subexpr = INTEGER;
-                        self.allow(b"pefqASCTlvLEW", 0);
-                    }
-                    RationalSubexpressions => self.set_restrict_rat(),
-                    ConstructibleSubexpressions => {
-                        self.restrict_subexpr = CONSTRUCTIBLE;
-                        self.allow(b"peASCTl^vLEW", 0);
-                        self.allow(b"+-*/nrsqf", full);
-                        self.allow(b"x", 1);
-                    }
-                    _ => {
-                        self.allow(b"pelLEWA", 0);
-                        self.allow(b"+-*/nrsqfx^vSCT", full);
-                        if matches!(command.option, AlgebraicSubexpressions) {
-                            self.restrict_subexpr = ALGEBRAIC;
-                            self.restrict_exponents = RATIONAL;
-                            self.restrict_trig_args = RATIONAL;
-                            self.inputs.pi_units();
-                            self.trig_scale = None;
-                        } else {
-                            self.allow(b"eplEL", full);
-                            self.restrict_subexpr = TRANSCENDENTAL;
-                            self.restrict_exponents = ELEMENTARY;
-                            self.restrict_trig_args = ELEMENTARY;
-                        }
-                    }
+            _ => {
+                self.allow(b"pelLEWA", 0);
+                self.allow(b"+-*/nrsqfx^vSCT", full);
+                if matches!(restriction, Algebraic) {
+                    self.restrict_subexpr = ALGEBRAIC;
+                    self.restrict_exponents = RATIONAL;
+                    self.restrict_trig_args = RATIONAL;
+                    self.inputs.pi_units();
+                    self.trig_scale = None;
+                } else {
+                    self.allow(b"eplEL", full);
+                    self.restrict_subexpr = TRANSCENDENTAL;
+                    self.restrict_exponents = ELEMENTARY;
+                    self.restrict_trig_args = ELEMENTARY;
                 }
             }
-            _ => return false,
         }
-        true
     }
 
-    pub fn register(&mut self, pi_units: bool, radians: bool) -> Registry {
+    pub fn valid_symbol(code: u8) -> bool {
+        VALUES_AND_UNARY
+            .iter()
+            .chain(PI_TRIG)
+            .chain(REMAINING)
+            .any(|&(s, e, ..)| s == code && matches!(e, b'a'..=b'c') && s >= 10)
+    }
+
+    pub fn only(&mut self, symbols: &[u8]) {
+        self.restricted_symbols = true;
+        self.only_symbols = true;
+        let x = self.symbols[b'x' as usize].allowed;
+        self.allow_all(0);
+        self.allow(b"x", x);
+        self.allow(symbols, MAX_ELEN);
+    }
+
+    pub(crate) fn register(
+        &mut self,
+        pi_units: bool,
+        radians: bool,
+    ) -> Result<Registry, crate::SearchError> {
         if self.symbols[b'x' as usize].allowed != 1 {
             self.allow(b"x", MAX_ELEN);
         }
@@ -281,25 +261,18 @@ impl Settings {
         self.symbols[b'.' as usize].infix = c" ";
         self.symbols[b'.' as usize].alias = None;
         if groups[0].len() < 2 {
-            diag(self.program.as_bytes());
-            diag(": You must allow at least one constant symbol.\n");
-            if self.only_symbols {
-                diag("  (Note that the -S option disables all other symbols)\n");
-            }
-            self.usage(1);
+            return Err(crate::SearchError::MissingConstant);
         }
         if groups[1].is_empty() && groups[2].is_empty() {
-            diag(self.program.as_bytes());
-            diag(": You must allow at least one operator symbol.\n");
-            self.usage(1);
+            return Err(crate::SearchError::MissingOperator);
         }
         let limits = std::array::from_fn(|i| self.symbols[i].allowed);
         let debug = self.debug[b'x' as usize] != 0;
-        let masks = ries_verify::pruning_rules(&limits, MAX_ELEN, radians, debug);
-        Registry { groups, masks }
+        let masks = crate::pruning_rules(&limits, MAX_ELEN, radians, debug);
+        Ok(Registry { groups, masks })
     }
 
-    pub fn show(&self) {
+    pub fn show(&self, program: &CStr) {
         for (effect, title) in [
             (b'a', "Explicit values"),
             (b'b', "Functions of one argument"),
@@ -324,7 +297,7 @@ impl Settings {
             }
             diag("\n");
         }
-        diag(self.program.as_bytes());
+        diag(program.to_bytes());
         diag(": Exiting now (to do an equation search, omit '-S' or include\n  symbol names, for example: 'ries 3.14159 -S123456789+/')\n");
     }
 

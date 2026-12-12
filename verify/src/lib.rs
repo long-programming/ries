@@ -24,13 +24,19 @@ mod operations;
 mod profile;
 mod promote;
 mod report;
+mod results;
 mod roots;
 mod rules;
 mod scalar;
+mod search;
 mod select;
+mod settings;
 mod solve;
 mod stack;
 mod structure;
+mod symbols;
+mod target;
+mod timing;
 mod walk;
 pub use decimal::Decimal;
 pub use display::Symbols;
@@ -46,11 +52,15 @@ pub use report::{
     diag, emit, number, print_help, print_progress, print_summary, print_version, short, Legend,
     SearchStats,
 };
-use rug::Float;
+pub use results::{Match, MatchKind, SearchError, StopReason};
+pub use rug::Float;
 pub use rules::pruning_rules;
 pub use scalar::Machine;
+pub use search::{Destination, Run};
 pub use select::Alphabet;
+pub use settings::{Settings, BLOCK_BYTES, MAX_ELEN, MAX_FIND_EXPR};
 pub use stack::{Raw, Stack};
+pub use symbols::{Registry, Restriction, Symbol, MAX_NAME, MAX_WEIGHT};
 pub use walk::{Checks, Counters, Engine, Pass};
 
 impl Inputs {
@@ -189,18 +199,18 @@ impl Verifier {
         rhs: &str,
         seed: f64,
         limits: &Limits,
-    ) -> Option<(Decision, f64)> {
+    ) -> Option<(Decision, Float)> {
         let delta = self.offset(lhs, rhs, seed)?;
         let native = delta.to_f64();
         if !native.is_finite() || (native == 0.0 && !delta.is_zero()) {
             return None;
         }
-        let score = delta.abs();
+        let score = &*delta.as_abs();
         let outside_window = match &self.match_radius {
-            Some(radius) => score > *radius,
-            None => score > limits.maximum,
+            Some(radius) => score > radius,
+            None => *score > limits.maximum,
         };
-        if outside_window || score < limits.minimum {
+        if outside_window || *score < limits.minimum {
             return None;
         }
         let mut decision = Decision::Record;
@@ -209,18 +219,18 @@ impl Verifier {
                 // Account for rounding the roots before subtracting their common
                 // target. A genuine numerical zero takes precedence over a near hit.
                 let gap = (score.clone() - best).abs();
-                let scale = self.target.clone().abs().max(best).max(&score);
+                let scale = self.target.clone().abs().max(best).max(score);
                 let tie =
                     score.is_zero() == best.is_zero() && gap <= (scale >> (self.target.prec() - 8));
                 if tie && limits.complexity < *cost {
                     decision = Decision::Simpler;
-                } else if tie || score >= *best {
+                } else if tie || score >= best {
                     return None;
                 }
             }
-            self.best = Some((score, limits.complexity));
+            self.best = Some((score.clone(), limits.complexity));
         }
-        Some((decision, native))
+        Some((decision, delta))
     }
 }
 
@@ -256,14 +266,14 @@ mod tests {
         // 1+2^-60 and 1 have offsets that both round to 0.5 as doubles.
         let (decision, first) = v.consider("x", "1269*6+^r+", 0.5, &limits(20)).unwrap();
         assert_eq!(decision, Decision::Record);
-        assert_eq!(first, 0.5);
+        assert_eq!(first.to_f64(), 0.5);
         assert_eq!(
             v.consider("x", "1", 0.5, &limits(25)),
-            Some((Decision::Record, 0.5))
+            Some((Decision::Record, Float::with_val(256, 0.5)))
         );
         assert_eq!(
             v.consider("x", "1", 0.5, &limits(19)),
-            Some((Decision::Simpler, 0.5))
+            Some((Decision::Simpler, Float::with_val(256, 0.5)))
         );
         assert_eq!(v.consider("x", "1", 0.5, &limits(19)), None);
     }
@@ -284,7 +294,7 @@ mod tests {
         }
         assert_eq!(
             v.consider("x2*", "2", 0., &limits(10)),
-            Some((Decision::Record, 0.))
+            Some((Decision::Record, Float::with_val(256, 0)))
         );
     }
 

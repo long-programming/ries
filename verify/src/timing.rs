@@ -1,8 +1,8 @@
 //! Elapsed search time and the optional -DM memory slowdown diagnostic.
 #![forbid(unsafe_code)]
+use crate::Counters;
+use crate::{diag, short};
 use libc::c_long;
-use ries_verify::Counters;
-use ries_verify::{diag, short};
 use std::time::Instant;
 
 #[derive(Default)]

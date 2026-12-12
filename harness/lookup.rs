@@ -9,6 +9,7 @@ use std::{
 
 #[derive(Default)]
 pub(crate) struct Timings {
+    pub(crate) enabled: bool,
     pub(crate) queries: Vec<Raw>,
     totals: [(Duration, usize); 2],
 }
