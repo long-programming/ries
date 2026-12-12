@@ -48,7 +48,9 @@ pub(super) fn print_match(
     if row.wide {
         line.extend(b"x = ");
         line.extend(root);
-        spaces(&mut line, 2 + 20_usize.saturating_sub(root.len()));
+        // Reserve the digits plus a possible sign and decimal point.
+        let root_width = (row.digits + 2).max(20);
+        spaces(&mut line, 2 + root_width.saturating_sub(root.len()));
     }
     let start = line.len();
     if delta == 0.0 {
