@@ -1,6 +1,4 @@
-//! A paged ordered index for native RIES values. Leaves own no expressions:
-//! payloads live in the C arena until the search ends. Keys with the same
-//! binary64 projection are compared by C at the build's actual precision.
+//! Paged ordered index and address-stable storage for native-precision expressions.
 use std::{
     cmp::Ordering,
     ffi::c_void,
@@ -100,7 +98,52 @@ impl<T> IndexMut<Id> for Pool<T> {
     }
 }
 
+// A block starts with a link to its predecessor, followed by aligned native
+// records. Only unique values consume a slot, and records never move.
+struct Arena {
+    block: *mut u8,
+    offset: usize,
+    stride: usize,
+    header: usize,
+    bytes: usize,
+    reserved: usize,
+}
+
+impl Arena {
+    unsafe fn store(&mut self, src: Expr, used: usize, budget: &mut Option<usize>) -> Option<Expr> {
+        if self.offset > self.bytes - self.stride {
+            *budget = budget.as_ref()?.checked_sub(self.bytes);
+            (*budget)?;
+            let block = libc::malloc(self.bytes).cast::<u8>();
+            if block.is_null() {
+                return None;
+            }
+            block.cast::<*mut u8>().write(self.block);
+            self.block = block;
+            self.offset = self.header;
+            self.reserved += self.bytes;
+        }
+        let dst = self.block.add(self.offset);
+        ptr::copy_nonoverlapping(src.cast::<u8>(), dst, used);
+        self.offset += self.stride;
+        Some(dst.cast())
+    }
+}
+
+impl Drop for Arena {
+    fn drop(&mut self) {
+        while !self.block.is_null() {
+            unsafe {
+                let prev = self.block.cast::<*mut u8>().read();
+                libc::free(self.block.cast());
+                self.block = prev;
+            }
+        }
+    }
+}
+
 pub struct ExprIndex {
+    arena: Arena,
     pages: Pool<Page>,
     children: Pool<[Id; WIDTH + 1]>,
     root: Id,
@@ -112,6 +155,7 @@ pub struct ExprIndex {
 #[repr(C)]
 pub struct Neighbors {
     near: [Expr; NEAR * 2],
+    stored: Expr,
     reserved: usize,
 }
 
@@ -167,7 +211,7 @@ impl ExprIndex {
         } else if a.hint > b.hint {
             Ordering::Greater
         } else {
-            // SAFETY: These are native arena pointers kept alive by the caller.
+            // SAFETY: Both the retained record and the current candidate are live.
             unsafe { (self.compare)(a.expr, b.expr) }.cmp(&0)
         }
     }
@@ -201,7 +245,7 @@ impl ExprIndex {
         }
     }
 
-    fn insert(&mut self, value: Slot, out: &mut [Expr; NEAR * 2]) -> Option<i32> {
+    unsafe fn insert(&mut self, mut value: Slot, used: usize, out: &mut Neighbors) -> Option<i32> {
         if self.root == NONE {
             self.root = self.page(false)?;
             self.depth = 1;
@@ -217,13 +261,15 @@ impl ExprIndex {
             let p = &self.pages[id];
             let pos = match p.slots[..p.len].binary_search_by(|&s| self.cmp(s, value)) {
                 Ok(i) => {
-                    out[0] = p.slots[i].expr;
+                    out.near[0] = p.slots[i].expr;
                     return Some(0);
                 }
                 Err(i) => i,
             };
             if p.children == NONE {
-                self.adjacent(id, pos, out);
+                value.expr = self.arena.store(value.expr, used, &mut self.remaining)?;
+                out.stored = value.expr;
+                self.adjacent(id, pos, &mut out.near);
                 let p = &mut self.pages[id];
                 p.slots.copy_within(pos..p.len, pos + 1);
                 p.slots[pos] = value;
@@ -238,7 +284,7 @@ impl ExprIndex {
                         id = self.children[self.pages[id].children][pos + 1];
                     }
                     Ordering::Equal => {
-                        out[0] = self.pages[id].slots[pos].expr;
+                        out.near[0] = self.pages[id].slots[pos].expr;
                         return Some(0);
                     }
                     Ordering::Less => id = child,
@@ -251,10 +297,14 @@ impl ExprIndex {
 }
 
 /// # Safety
-/// bytes is writable. The comparator must order native expression values.
+/// bytes is writable. stride and alignment describe a nonempty native record
+/// supported by malloc. The comparator orders live native records.
 #[no_mangle]
 pub unsafe extern "C" fn ries_index_new(
     compare: Compare,
+    stride: usize,
+    alignment: usize,
+    block_bytes: usize,
     limit: usize,
     bytes: *mut usize,
 ) -> *mut ExprIndex {
@@ -262,7 +312,17 @@ pub unsafe extern "C" fn ries_index_new(
     if limit < size_of::<ExprIndex>() {
         return ptr::null_mut();
     }
+    let header = size_of::<Expr>().next_multiple_of(alignment);
+    let block_bytes = block_bytes.max(header + stride);
     Box::into_raw(Box::new(ExprIndex {
+        arena: Arena {
+            block: ptr::null_mut(),
+            offset: block_bytes,
+            stride,
+            header,
+            bytes: block_bytes,
+            reserved: 0,
+        },
         pages: Pool::new(),
         children: Pool::new(),
         root: NONE,
@@ -273,26 +333,32 @@ pub unsafe extern "C" fn ries_index_new(
 }
 
 /// # Safety
-/// The index is exclusively borrowed. All inserted expressions must outlive it.
+/// The index is exclusively borrowed. expr has at least used bytes (at most
+/// the configured stride), containing the key and the complete expression.
 /// out points to writable storage. The native comparator imposes numeric order.
 #[no_mangle]
 pub unsafe extern "C" fn ries_index_insert(
     index: *mut ExprIndex,
     hint: f64,
     expr: Expr,
+    used: usize,
     available: usize,
     out: *mut Neighbors,
 ) -> i32 {
     let index = &mut *index;
-    let mut near = [ptr::null_mut(); NEAR * 2];
+    let mut result = Neighbors {
+        near: [ptr::null_mut(); NEAR * 2],
+        stored: ptr::null_mut(),
+        reserved: 0,
+    };
     index.remaining = Some(available);
-    let status = index.insert(Slot { hint, expr }, &mut near);
-    let status = status.unwrap_or(if index.remaining.is_none() { -2 } else { -1 });
-    out.write(Neighbors {
-        near,
-        reserved: size_of::<ExprIndex>() + index.pages.reserved + index.children.reserved,
-    });
-    status
+    let status = index.insert(Slot { hint, expr }, used, &mut result);
+    result.reserved = size_of::<ExprIndex>()
+        + index.pages.reserved
+        + index.children.reserved
+        + index.arena.reserved;
+    out.write(result);
+    status.unwrap_or(if index.remaining.is_none() { -2 } else { -1 })
 }
 
 /// # Safety
@@ -343,21 +409,32 @@ mod tests {
         // internal separators. Compare every answer with a fully ordered map.
         let values: Vec<i32> = (-4096..4096).collect();
         let mut map = BTreeMap::new();
-        let mut index = unsafe { Box::from_raw(ries_index_new(compare, usize::MAX, &mut 0)) };
+        let mut index = unsafe {
+            Box::from_raw(ries_index_new(
+                compare,
+                size_of::<i32>(),
+                align_of::<i32>(),
+                128,
+                usize::MAX,
+                &mut 0,
+            ))
+        };
         for i in 0..values.len() * 2 {
             let value = &values[(i * 4051) % 8192];
             let key = *value;
             let expr = ptr::from_ref(value).cast_mut().cast();
-            let mut near = [ptr::null_mut(); NEAR * 2];
-            let inserted = index
-                .insert(
-                    Slot {
-                        hint: (key / 64) as f64,
-                        expr,
-                    },
-                    &mut near,
+            let mut result = std::mem::MaybeUninit::uninit();
+            let inserted = unsafe {
+                ries_index_insert(
+                    &mut *index,
+                    (key / 64) as f64,
+                    expr,
+                    size_of::<i32>(),
+                    usize::MAX,
+                    result.as_mut_ptr(),
                 )
-                .unwrap();
+            };
+            let Neighbors { near, stored, .. } = unsafe { result.assume_init() };
             if map.contains_key(&key) {
                 assert_eq!(inserted, 0);
                 assert_eq!(near[0], map[&key]);
@@ -371,7 +448,8 @@ mod tests {
                 }
                 assert_eq!(inserted, 1);
                 assert_eq!(near, expected);
-                map.insert(key, expr);
+                assert_eq!(unsafe { *stored.cast::<i32>() }, key);
+                map.insert(key, stored);
             }
         }
         assert!(index.depth >= 3);
