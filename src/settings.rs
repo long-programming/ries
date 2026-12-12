@@ -31,6 +31,7 @@ settings!(c_int;
     g_got_target = 0,
 );
 settings!(i16;
+    g_targ_tags = 0,
     g_restrict_subexpr = 0,
     g_restrict_exponents = 0,
     g_restrict_trig_args = 0,
@@ -39,6 +40,10 @@ settings!(i16;
     g_num_find_expr = 0,
 );
 settings!(f64;
+    g_mag_ulp = 0.0,
+    k_vanished_dx = 0.0,
+    g_init_match_dist = 0.0,
+    p_ovr = 0.0,
     rv_maxint = 0.0,
     k_precision_ulp = 0.0,
     k_min_best_match = 0.0,

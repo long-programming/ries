@@ -134,14 +134,29 @@ const TRANSCENDENTAL: i16 = 1;
 const ELEMENTARY: i16 = 2;
 const ALGEBRAIC: i16 = 3;
 const CONSTRUCTIBLE: i16 = 4;
-const RATIONAL: i16 = 5;
+pub const RATIONAL: i16 = 5;
 const INTEGER: i16 = 6;
 const MAX_WEIGHT: i16 = 100;
 pub const MAX_NAME: usize = 24;
 
-// Also called when integer mode falls back to rational after reading the target.
-#[no_mangle]
-unsafe extern "C" fn set_restrict_rat() {
+pub unsafe fn check_integer_mode(too_large: bool) {
+    if g_restrict_subexpr == INTEGER && (g_targ_tags != INTEGER || too_large) {
+        if g_enable_output != 0 {
+            let why = if g_targ_tags != INTEGER {
+                c"isn't an integer"
+            } else {
+                c"is too large"
+            };
+            libc::printf(
+                c"ries: Replacing -i with -r because target %s.\n".as_ptr(),
+                why.as_ptr(),
+            );
+        }
+        set_restrict_rat();
+    }
+}
+
+unsafe fn set_restrict_rat() {
     g_restrict_subexpr = RATIONAL;
     allow(b"pefqASCTlvLEWs^", 0);
     allow(b"+-*/nr", ries_max_elen);

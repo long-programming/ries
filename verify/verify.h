@@ -4,14 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-
-/* The verifier owns the parsed decimal and trigonometric scale.
-   A null scale selects sinpi/cospi/tanpi. The offset is relative to the
-   search center, including the signed half-unit shift for --match-all-digits. */
 struct ries_verifier;
-struct ries_verifier *ries_verifier_new(const char *target, int match_digits,
-                                        const char *trig_scale);
-void ries_verifier_free(struct ries_verifier *verifier);
 int ries_seen_equation(const struct ries_verifier *, const unsigned char *lhs,
                        const unsigned char *rhs);
 struct ries_display_symbols;
