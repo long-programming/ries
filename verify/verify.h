@@ -2,17 +2,9 @@
 #define RIES_VERIFY_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 int ries_parse_decimal(const char *input, int (*native)(char *, size_t));
-
-/* Rewrite the two postfix buffers in place. Return the original LHS stack depth,
-   or -1 on underflow. The native callbacks evaluate the square-root branch and
-   print optional debug output while both strings are terminated. */
-ptrdiff_t ries_solve_for_x(unsigned char *lhs, size_t len, const unsigned char *effects,
-                          size_t *left_lengths, unsigned char *rhs, size_t capacity,
-                          int (*negative_root)(unsigned char *, unsigned char *, int announce),
-                          void (*trace)(unsigned char *, unsigned char *, size_t,
-                                        const char *, const char *));
 
 /* The verifier owns the parsed decimal and trigonometric scale.
    A null scale selects sinpi/cospi/tanpi. The offset is relative to the
@@ -21,19 +13,28 @@ struct ries_verifier;
 struct ries_verifier *ries_verifier_new(const char *target, int match_digits,
                                         const char *trig_scale);
 void ries_verifier_free(struct ries_verifier *verifier);
-struct ries_match_limits {
-  double minimum, maximum;
-  int complexity, refine;
-};
 int ries_seen_equation(const struct ries_verifier *, const unsigned char *lhs,
                        const unsigned char *rhs);
-int ries_seen_delta(const struct ries_verifier *, double delta);
-size_t ries_remember_match(struct ries_verifier *, double delta,
-                           const unsigned char *const sides[3][2], size_t remaining);
-enum { RIES_REJECT = 0, RIES_RECORD = 1, RIES_SIMPLER = 2 };
-int ries_verify_candidate(struct ries_verifier *verifier,
-                          const unsigned char *lhs, const unsigned char *rhs,
-                          const struct ries_match_limits *limits, double *offset);
+struct ries_display_symbols;
+struct ries_promotion {
+  double minimum, maximum, delta;
+  size_t max_len, forth_width, remaining;
+  int format, multiply, refine, exact, output, newton;
+  const struct ries_display_symbols *symbols;
+  const uint8_t *debug;
+  int16_t (*complexity)(uint8_t *);
+  void (*mark)(uint8_t *);
+  int (*negative_root)(uint8_t *, uint8_t *, int);
+  void (*trace)(uint8_t *, uint8_t *, size_t, const char *, const char *);
+  void (*preprocess)(const uint8_t *, size_t);
+  void (*explain)(uint8_t *, uint8_t *, double, int);
+  /* Results. Display strings are borrowed until the next promotion. */
+  const char *lhs, *rhs;
+  size_t growth;
+  int cost, atan_flags;
+};
+/* 1 = new record, 0 = no new record, -1 = insufficient history budget. */
+int ries_promote(struct ries_verifier *, const uint8_t *, const uint8_t *, struct ries_promotion *);
 
 short ries_eval(const char *expr, const unsigned char effects[256], size_t max_length,
                 void *context, short (*step)(void *, unsigned char, size_t, int));

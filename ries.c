@@ -2715,41 +2715,6 @@ variants. */
 # define SQRT(x) (sqrt((x)))
 #endif
 
-/*                      ---------gettimeofday---------
-   RIES uses gettimeofday() to measure how much time was used in the
-   search. To port RIES to another OS, add another #ifdef case to
-   provide another gettimeofday() function. */
-#ifdef _WIN32
-/* Windows version. Note that _WIN32 is defined even if building for a
-   64-bit target (which in addition defines _WIN64) */
-
-/* <sys/timeb.h> and <sys/types.h> are needed for _ftime()
-   http://msdn.microsoft.com/en-us/library/z54t9z5f(v=vs.71).aspx  */
-# include <sys/timeb.h>
-# include <sys/types.h>
-
-/* <winsock.h> defines the UNIX-compatible "timeval" structure that we take
-   as a parameter, allowing us to emulate the UNIX routine that RIES
-   was designed to use. It's in winsock because network protocols use a lot
-   of data structures that were originally defined by UNIX systems. */
-# include <winsock.h>
-
-  /* from www.linuxjournal.com/article/5574 */
-  void gettimeofday(struct timeval* t,void* timezone)
-  {
-    struct _timeb timebuffer;
-    _ftime( &timebuffer );
-    t->tv_sec=timebuffer.time;
-    t->tv_usec=1000*timebuffer.millitm;
-  }
-
-#else
-/* On UNIX, Linux, MacOS X, and CygWin systems the gettimeofday function
-   is in the standard libraries and is defined by these #includes. */
-# include  <sys/stat.h>
-# include  <sys/time.h>
-#endif
-
 /* -------------- defines ------------------------------------------------- */
 
 #define RIES_VERSION "2026 May 06"
@@ -2794,11 +2759,6 @@ variants. */
 
 /* The size of the memory blocks we use */
 #define ALLOC_SIZE 65536L  /* %%% should be at least 8x the VM page size */
-
-/* This can be increased to improve speed, but it also decreases the
-   efficiency of memory usage by having the balance of LHS's and RHS's be
-   further from a 1:1 ratio. */
-#define PASS_GRAN 1
 
 /* -------------- typedefs --------------------------------------------------
 /
@@ -2905,13 +2865,6 @@ typedef unsigned char symbol;
    the equation by moving the other 5 to the RHS. The ability to
    show "163" expressed in terms of "two 2's, two 5's and a 1" is one of
    the reasons RIES was created. */
-
-/* phantom symbols */
-#define PS_REVSUB 1   /* argument-reversed subtract */
-#define PS_REVDIV 2   /* argument-reversed divide */
-#define PS_cross 3    /* implied multiply (not used) */
-#define PS_REVPOW 4   /* argument-reversed exponentiation */
-#define IS_PHANTOM(x) (x < 10)
 
 /* A "ries_val" is a numeric value attained by performing calculations
    according to an postfix expression. ries_val's are created mainly
@@ -3150,7 +3103,6 @@ static uint32_t rule_masks[SYMBOL_RANGE];
 typedef struct sym_attr_block {
   symbol seft;       /* the symbol's stack effect */
   s16    sa_wgt;     /* for scoring */
-  s16    preempt_weight;
   s16    sa_alwd;    /* Number of symbols allowed in each expression */
 
   const char * defn; /* symbol definition for legend */
@@ -3158,13 +3110,13 @@ typedef struct sym_attr_block {
   s16    def_needed;
   const char * sa_name; /* The "normal" (infix ASCII) symbol name */
   const char * name_forth;/* The symbol's postfix (FORTH) name */
-  s16    sa_known;
+  s16    preempt_weight;
 } sym_attr_block;
 
 #define MIN_SYMBOL_WEIGHT 0.0
 #define MAX_SYM_NAME_LEN 24
 
-s16 g_addsym_seq;
+const s16 ries_max_elen = MAX_ELEN;
 
 /* -------------- variables ----------------------------------------------- */
 
@@ -3176,10 +3128,9 @@ static unsigned long long pair_comparisons;
 static struct ries_index *value_index;
 static size_t index_reserved, search_reserved, search_limit = SIZE_MAX;
 
-static struct ries_search search;
+struct ries_search search;
 
-extern double tlevel;     /* The maximum level (depth) of the search. The search
-                      ends when LHS + RHS > tlevel */
+
 
 static const char *g_target_text;
 static const char *g_trig_scale_text;
@@ -3203,20 +3154,11 @@ b001 got_exact;
 stats_count g_num_matches;
 extern stats_count g_max_matches;
 
-sym_attr_block sym_attrs[SYMBOL_RANGE];
-static unsigned char eval_effects[SYMBOL_RANGE];
-s16    weight_base;              /* weight per symbol for expression
-                                    complexity score */
-extern b001 x_lhs_only;              /* true if symbol 'x' should only be on
-                                    LHS (this is not necessarily the same as
-                                    "-Ox" because there can be multiple x's
-                                    in an LHS) */
-char * g_anagram = 0;            /* A string of digits used for solving
-                                    "four 4's" and similar problems. */
+extern sym_attr_block sym_attrs[SYMBOL_RANGE];
+extern int g_anagram;
 extern b001 g_no_cv_simplify;
 extern b001 g_one_sided;
 extern b001 g_solve_for_x;
-#define LINELEFT_INIT (79-2)
 
 int used_atan1;
 int used_atan2;
@@ -3224,7 +3166,6 @@ int used_atan2;
 extern b001 S_option;
 extern b001 NOS_options;
 extern b001 g_show_ss;
-extern b001 g_reported_exhaustion;
 
 extern ries_tgs g_restrict_subexpr; /* Set e.g. to TYPE_RAT by -r option */
 extern ries_tgs g_restrict_exponents; /* Set e.g. to TYPE_RAT by -a option */
@@ -3235,30 +3176,16 @@ extern b001 g_wide_output; /* true if wide output mode is selected (perhaps
                           a bitmask in the future, but not yet) */
 extern b001 g_explicit_multiply; /* Always show '*' symbol for multiplication */
 
-#define MAX_SEFT_POP 20
-_Static_assert(MAX_SEFT_POP <= 32, "symbol selection uses a 32-bit mask");
-symbol g_asym[MAX_SEFT_POP];   /* the valid seft 'a' symbols */
-s16 n_asym;
-s16 g_a_minw;        /* minimum weight of seft 'a' symbols */
-s16 g_a_maxw;        /* maximum weight of seft 'a' symbols */
-
-symbol g_bsym[MAX_SEFT_POP];   /* the valid seft 'b' symbols */
-s16 n_bsym;
-s16 g_b_minw;        /* minimum weight of seft 'b' symbols */
-s16 g_b_maxw;        /* maximum weight of seft 'b' symbols */
-
-symbol g_csym[MAX_SEFT_POP];   /* the valid seft 'c' symbols */
-s16 n_csym;
-s16 g_c_minw;        /* minimum weight of seft 'c' symbols */
-s16 g_c_maxw;        /* maximum weight of seft 'c' symbols */
-
+struct symbol_group {
+  symbol ops[32];
+  s16 count, min, max;
+};
+static struct symbol_group groups[3];
 static struct ries_symbol_filter alphabet[3];
-
-s16 s_minw;        /* minimum weight of any symbol */
-
-s16 g_exhaust_cpx;  /* Maximum weight of an entire expression */
-
-s16 max_flen; /* max length of forms generated thus far */
+static s16 s_minw;
+s16 g_exhaust_cpx;
+void ries_register_symbols(struct symbol_group groups[3], int pi_units,
+                           s16 *minimum, s16 *maximum);
 
 /* Irrational constants have lots-o-digits just in case this program ever
    gets ported to a C compiler that offers quad-precision floating point. */
@@ -3409,7 +3336,7 @@ extern int out_expr_format;
 #define OF_FORTH 3
 
 
-/* Counters used by thrash_check to estimate how long it should have taken
+/* Counters used by the memory monitor to estimate how long it should have taken
    us to use a given chunk of memory */
 long g_exec_calls;
 long g_cv_calls;
@@ -3493,10 +3420,8 @@ void msal_test_spfg(void);
 
 
 
-time_flt gettime(void);
-void inittime(void);
-int bitcount(unsigned long x);
-void thrash_check(long alloced);
+double ries_elapsed(void);
+int ries_memory_sample(size_t, long, long *, long *, double, double);
 
 void ms_init(metastack *ms);
 ries_val ms_peek(metastack *ms, ries_dif *diff, ries_tgs * tag, s16 *sptr);
@@ -3509,7 +3434,6 @@ symbol * symstrsym(symbol * exp1, symbol sym);
 unsigned int symstrlen(symbol * s);
 int symstrcmp(symbol * a, symbol * b);
 int symstrncpy0(symbol *to, symbol *from, int len);
-void str_remap(char *s, char from, char to);
 
 s16 complexity(symbol * expr);
 
@@ -3518,8 +3442,6 @@ void eqn_print_infix(symbol * lhs, symbol * rhs);
 
 s16 eval(symbol * expr, ries_val * val, ries_dif * dx, ries_tgs * tags,
          s16 * sptr, s16 show_work);
-void try_solve(symbol * l, symbol * r,
-  symbol * l_out, int l_len, symbol * r_out, int r_len);
 s16 cv_simplify(symbol * lhs, symbol * rhs, ries_val *root, ries_dif *diff_dx,
   ries_tgs *tags, int do_newton);
 void defsym_used(symbol * expr);
@@ -3536,32 +3458,17 @@ s16 canonval(pe * bpe, metastack * ms, ries_val *p_x, ries_dif *p_dx,
 
 
 
-void add_symbol(symbol sym, const char *name_forth, const char *name_infix,
-  symbol type, s16 weight,
-  const char * def_terse, const char * def_normal, const char * description);
-/* The macro ADDSYM_NAMES is used to pass the three variants of a symbol's
-   name, using the macro helps make the calls to add.symbol() a bit more
-   readable. */
-#define ADDSYM_NAMES(ascii1,FORTH,infix)  (ascii1), (FORTH), (infix)
-
-void setup_abc_mmw(void);
-
 void show_symset(void);
 void init_numerics(void);
-void init_symbol_names(void);
-void allsyms_set(s16 n, int include_x);
-void somesyms_set(symbol * s, s16 n);
-void set_anagram(char * anagram);
 void init2(void);
 void set_restrict_rat(void);
-void set_restrict_alg(int restrict_trig);
 void validate_types(void);
 ries_tgs guess_valtype(ries_val v);
 
 /* -------------- functions ----------------------------------------------- */
 
 
-static void write_output(const uint8_t *text, size_t size)
+void write_output(const uint8_t *text, size_t size)
 {
   fwrite(text, 1, size, stdout);
 }
@@ -3918,220 +3825,9 @@ void msal_test_spfg(void)
   Time measurement, memory allocation, and "thrashing" detection
 -----------------------------------------------------------------------------*/
 
-time_flt tod_start; /* gettime() value at program start */
-
-/* gettime is the only really OS-specific routine in this whole program.
-   It returns how long the program has been running, measured in tenths
-   of a second. For example, it returns 14 if the program has run for
-   1.4 seconds. This is actual elapsed "clock-on-the-wall" time, not
-   necessarily a measure of how much time the CPU has spent working on
-   RIES. For example, if you close your laptop while RIES is running it
-   will include the time the system was "asleep" in its final printout
-   of time used. */
-time_flt gettime(void)
-{
-  struct timeval tod_record;
-  time_flt t_now;
-
-  /* There is a block of code inside an #ifdef above (search for
-     "---gettimeofday---") that sets up the appropriate include files
-     and/or defines a gettimeofday() function based on compile-time flags
-     like _WIN32. See the block-comment there for more details. */
-
-  gettimeofday(&tod_record, 0);
-
-  t_now = ((time_flt) (tod_record.tv_sec))
-        + ((time_flt) (tod_record.tv_usec)) / 1.0e6;
-
-  return(t_now - tod_start);
-}
-
 extern time_flt g_min_memory;
 extern time_flt g_max_memory;
-time_flt g_avg_alloc_rate, g_good_alloc_rate;
-time_flt memstat_when;
-long memstat_where, rate_where;
-time_flt my_alloc_when, g_ttl_elapsed;
-long tc_alloced;
-long g_rate_increase_run, g_max_rir;
-time_flt g_decay_slug;
-unsigned long g_last_thrash;
-
-void inittime(void)
-{
-  time_flt now;
-
-  /* Init the global so gettime() has a valid value to subtract from
-     its new measurement */
-  tod_start = 0;
-
-  /* With tod_start set to 0 gettime will return the absolute current time */
-  now = gettime();
-
-  /* Set the global to this value. */
-  tod_start = now;
-
-  /* From now on, calls to gettime() will measure time from the moment we
-     made the preceding gettime() call. */
-
-  g_avg_alloc_rate = g_good_alloc_rate = 0.0;
-  my_alloc_when = memstat_when = gettime();
-  tc_alloced = 0; memstat_where = rate_where = 0;
-  g_cv_calls = 0; g_exec_calls = 0;
-  g_ttl_elapsed = 0; g_rate_increase_run = g_max_rir = 0;
-  g_last_thrash = 0;
-}
-
-int bitcount(unsigned long x)
-{
-  x = ((x & 0xAAAAAAAAL) >> 1) + (x & 0x55555555L);
-  x = ((x & 0xCCCCCCCCL) >> 2) + (x & 0x33333333L);
-  x = ((x & 0xF0F0F0F0L) >> 4) + (x & 0x0F0F0F0FL);
-  x = ((x & 0xFF00FF00L) >> 8) + (x & 0x00FF00FFL);
-  x = (x >> 16) + (x & 0x0000FFFFL);
-  return((int) x);
-}
-
 time_flt g_mem_bad_ratio = 2.0;
-
-/* Try to detect if the system is "thrashing" (swapping memory pages in
-and out from the hard drive) by measuring the elapsed time and comparing to
-an estimate of how much time our computation should have taken. */
-void thrash_check(long alloced)
-{
-  time_flt now, alloc_elapsed, predicted_rate;
-  time_flt this_alloc_rate;
-  time_flt decay_numer, decay_denom;
-  time_flt sluggish_ratio;
-
-  tc_alloced += alloced;
-  if (tc_alloced < (1024L*1024L)) {
-    /* It's not time to benchmark memory yet... */
-    return;
-  }
-
-  /* Look at how much time has passed since the last time we were here */
-  now = gettime();
-  alloc_elapsed = now - my_alloc_when;
-  /* Reset the timer for use next time */
-  my_alloc_when = now;
-
-  /* Convert to units of seconds per megabyte */
-  this_alloc_rate = alloc_elapsed * 1.0e6 / ((time_flt) tc_alloced);
-  g_ttl_elapsed += this_alloc_rate;
-
-  /* Determine the timebase we should use for our decaying averages: Short
-     halflife at first, then longer. */
-  if (mem_used_KiB < 20480) {
-    decay_numer = 0.9;
-  } else {
-    decay_numer = 0.993;
-  }
-  decay_denom = 1.0 - decay_numer;
-
-
-  /* Decaying average with half-life of roughly 100 samples:
-     0.5 ^ 0.01 = 0.993092... */
-  if (g_avg_alloc_rate == 0) {
-    g_avg_alloc_rate = this_alloc_rate;
-  } else {
-    g_avg_alloc_rate = (decay_numer * g_avg_alloc_rate)
-                     + (decay_denom * this_alloc_rate);
-  }
-  if (this_alloc_rate < g_avg_alloc_rate) {
-    /* This sample brought down the average, so it should be counted
-       towards the "good performance level" statistic. */
-    if (g_good_alloc_rate == 0) {
-      g_good_alloc_rate = this_alloc_rate;
-    } else {
-      g_good_alloc_rate = (decay_numer * g_good_alloc_rate)
-                        + (decay_denom * this_alloc_rate);
-    }
-  }
-
-  rate_where = mem_used_KiB;
-
-  /* Find out how many times exec() was called, which is a good measure of
-     how much computation we've done and therefore how much time "should
-     have" elapsed */
-  predicted_rate = (((time_flt) g_exec_calls) + 1.0) / 4.0e6
-                 + (((time_flt) g_cv_calls) + 1.0)   / 2.5e6;
-
-  /* From the prediction and the actual elapsed time, make a measure of
-     sluggishness. */
-  sluggish_ratio = g_ttl_elapsed / predicted_rate;
-
-  if (debug_M) {
-    printf(
-      "%4ld MiB, ex%8ld, cv%7ld: %6.3g/%6.3g = %6.3g",
-      ((mem_used_KiB >> 9) + 1) >> 1,
-      g_exec_calls, g_cv_calls,
-      g_ttl_elapsed, predicted_rate, sluggish_ratio);
-  }
-
-  /* Reset the raw counters for the next sample */
-  g_cv_calls = 0;
-  g_exec_calls = 0;
-  g_ttl_elapsed = 0;
-
-  /* Count how many times in a row the new sample is bigger than the
-     decaying average */
-  if (sluggish_ratio > g_decay_slug * g_mem_bad_ratio) {
-    if (debug_M) { printf(" >%6.3g", g_decay_slug); }
-    g_rate_increase_run++;
-  } else {
-    if (debug_M) { printf("  %6s", ""); }
-    g_rate_increase_run = 0;
-  }
-  /* g_max_rir keeps track of the longest "run" since the last time
-     g_max_rir was reset */
-  if (g_rate_increase_run > g_max_rir) {
-    g_max_rir = g_rate_increase_run;
-  }
-  /* Keep a bitmap of the history of recent extreme incidents */
-  if (sluggish_ratio > g_decay_slug * g_mem_bad_ratio) {
-    g_last_thrash |= 1;
-  }
-  g_last_thrash <<= 1;
-  g_last_thrash &= ((1 << 10) - 1);
-
-  /* Decay-average the slug ratio */
-  if (g_decay_slug == 0) {
-    g_decay_slug = sluggish_ratio;
-  } else {
-    g_decay_slug = (decay_numer * g_decay_slug)
-                 + (decay_denom * sluggish_ratio);
-  }
-
-  if (mem_used_KiB >= memstat_where + 10240) {
-    /* It's time to look at the stats and make a guess */
-
-    if (debug_M) {
-      /* To evaluate these measurements, run RIES in different memory
-      /  environments using a command like:
-      /      ries 2.50631415926535897932 -l8 -DM                       */
-      printf(" avg %6.3g", g_decay_slug);
-      printf(", run %ld", g_max_rir); g_max_rir = 0;
-      printf(" (%6.3g ; %6.3g sec/MB)", g_avg_alloc_rate, g_good_alloc_rate);
-
-      if (((time_flt)mem_used_KiB) * 1024.0 > g_min_memory) {
-        /* Here we would check for a "getting really slow" trend and quit
-           if it is exceeded */
-        if (bitcount(g_last_thrash) >= 3) {
-          /* Okay, pull the plug. */
-          printf("\nExiting now because memory has gotten very slow.\n");
-          print_end(EXIT_SUCCESS);
-        }
-      }
-    }
-    fflush(stdout);
-    memstat_when = now;
-    memstat_where = mem_used_KiB;
-  }
-  if (debug_M) { printf("\n"); }
-
-  tc_alloced = 0;
-} /* End of thrash.check */
 
 static void memory_limit_reached(void)
 {
@@ -4144,7 +3840,11 @@ static void record_reservation(size_t bytes)
 {
   search_reserved += bytes;
   mem_used_KiB = (long)(search_reserved / 1024 + (search_reserved % 1024 != 0));
-  if (debug_M) { thrash_check((long)bytes); }
+  if (debug_M && ries_memory_sample(bytes, mem_used_KiB, &g_exec_calls, &g_cv_calls,
+                                     g_mem_bad_ratio, g_min_memory)) {
+    printf("Exiting now because memory has gotten very slow.\n");
+    print_end(EXIT_SUCCESS);
+  }
 }
 
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -4520,11 +4220,10 @@ static void init_machine(void)
 
 static struct ries_display_symbols display_symbols;
 
-static void format_expression(symbol *expr, int format, char *out, size_t capacity,
-                              char *compact, size_t compact_capacity)
+static void format_infix(symbol *expr, char *out, size_t capacity)
 {
-  uint8_t flags = ries_format_expression(expr, &display_symbols, format,
-      g_explicit_multiply, out, capacity, compact, compact_capacity,
+  uint8_t flags = ries_print_infix(expr, &display_symbols,
+      g_explicit_multiply, out, capacity,
       debug_p ? write_output : NULL, MAX_ELEN);
   used_atan1 |= flags & 1;
   used_atan2 |= flags >> 1;
@@ -4597,16 +4296,6 @@ int symstrncpy0(symbol *to, symbol *from, int len)
   return(l);
 }
 
-void str_remap(char *s, char from, char to)
-{
-  while(s && (*s)) {
-    if (*s == from) {
-      *s = to;
-    }
-    s++;
-  }
-}
-
 /* complexity simply adds up the complexity scores (weights) in an
    expression. */
 s16 complexity(symbol * expr)
@@ -4629,7 +4318,7 @@ parameter. */
 void expr_print_infix(symbol * expr, int justify)
 {
   char output[DISPLAY_CAP(TS_ALLOC_R)]; /* solver diagnostics also print the expanded RHS */
-  format_expression(expr, OF_NORMAL, output, sizeof(output), NULL, 0);
+  format_infix(expr, output, sizeof(output));
   printf("%*s", justify > 0 ? justify : 0, output);
 }
 
@@ -4669,7 +4358,7 @@ static short eval_step(void *opaque, unsigned char op, size_t i, int contains_x)
     ctx->prefix[i] = op;
     ctx->prefix[i+1] = 0;
     if (!ctx->ms.history[ctx->ms.state.action_len].depth) { return 0; }
-    format_expression(ctx->prefix, OF_NORMAL, gscratch, sizeof(gscratch), NULL, 0);
+    format_infix(ctx->prefix, gscratch, sizeof(gscratch));
     v = ms_peek(&ctx->ms, &dv, &tg, 0);
     char value[100] = {0};
     ries_spfg(value, sizeof(value), 0, k_nominal_digits, v);
@@ -4687,7 +4376,7 @@ s16 eval(symbol *expr, ries_val *val, ries_dif *dx, ries_tgs *tags, s16 *sptr, s
   if (tags) { *tags = 0; }
   ms_init(&ctx.ms);
   ctx.trace = show_work || debug_N;
-  err = ries_eval((const char *)expr, eval_effects, MAX_ELEN, &ctx, eval_step);
+  err = ries_eval((const char *)expr, display_symbols.effects, MAX_ELEN, &ctx, eval_step);
   if (!err) {
     ries_val result = ms_peek(&ctx.ms, dx, tags, sptr);
     if (val) { *val = result; }
@@ -4721,28 +4410,6 @@ static int negative_sqrt_branch(symbol *lhs, symbol *rhs, int announce)
     return 1;
   }
   return 0;
-}
-
-void try_solve(symbol *l, symbol *r, symbol *l_out, int l_len, symbol *r_out, int r_len)
-{
-  symbol lhs[TS_ALLOC_L], effects[TS_ALLOC_L], rhs[TS_ALLOC_R] = {0};
-  size_t left_lengths[TS_ALLOC_L] = {0};
-  size_t len = symstrncpy0(lhs, l, TS_ALLOC_L) - 1;
-  symstrncpy0(rhs, r, TS_ALLOC_R);
-  for (size_t i = 0; i < len; i++) effects[i] = sym_attrs[lhs[i]].seft;
-
-  ptrdiff_t depth = ries_solve_for_x(lhs, len, effects, left_lengths, rhs, sizeof rhs,
-                                    negative_sqrt_branch, debug_S ? trace_rewrite : NULL);
-  if (depth <= 0) {
-    printf("endstack %s\nendstack err %d\n", len ? "underflow" : "null",
-           len ? ERR_EVAL_STACK_UNDERFLOW : ERR_ES_NULL_EXPRESSION);
-  } else if (depth > 1) {
-    printf("expr_break incomplete (sp=%td)\n", depth);
-  }
-  if (l_out && r_out) {
-    symstrncpy0(l_out, lhs, l_len);
-    symstrncpy0(r_out, rhs, r_len);
-  }
 }
 
 /* Keep the native evaluator's x scoped to one call, including on errors. */
@@ -4785,7 +4452,7 @@ void print_end(int exit_code)
 {
   struct ries_search_stats stats = {
     {search.lhs.high, search.rhs.high}, {search.lhs.pruned, search.rhs.pruned},
-    {search.lhs.generated, search.rhs.generated, search.total}, gettime(),
+    {search.lhs.generated, search.rhs.generated, search.total}, ries_elapsed(),
     {search.lhs.inserted, search.rhs.inserted}, mem_used_KiB, search_reserved, g_verifications, pair_comparisons
   };
   struct ries_legend legend = { .atan1 = used_atan1, .atan2 = used_atan2,
@@ -5004,186 +4671,54 @@ static void print_match_row(const char *lhs, const char *rhs, ries_val root,
   ries_print_match(&row, write_output);
 }
 
-int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton)
+/* Trace the original equation at the search center, before the root correction. */
+static void explain_match(symbol *lhs, symbol *rhs, ries_dif delta, int did_newton)
 {
-  symbol * le;
-  symbol * re;
-  symbol l_solved[TS_ALLOC_L];       symbol r_solved[TS_ALLOC_R];
-  char l_compact[INFIX_CAP(TS_ALLOC_L)], r_compact[INFIX_CAP(TS_ALLOC_R)];
-  char l_fmt[DISPLAY_CAP(TS_ALLOC_L)], r_fmt[DISPLAY_CAP(TS_ALLOC_R)];
-  ries_val l_val, r_val; /* NOTE: None of these is used, not even in */
-  ries_dif l_dx, r_dx;   /* debug messages, so we could just pass 0's */
-  ries_tgs l_tg, r_tg;   /* to eval() */
-
-  int cost, decision;
-  struct ries_match_limits limits;
-  ries_val root;
-  ries_dif score;
-  static char best_l_fmt[sizeof(l_fmt)];
-  static char best_r_fmt[sizeof(r_fmt)];
-
-  /* Verify the equation the user will actually see, including its branch
-     after -s. Reject it before updating duplicate lists, limits or output. */
-  le = lhs;
-  re = rhs;
-  if (g_solve_for_x) {
-    try_solve(lhs, rhs, l_solved, TS_ALLOC_L, r_solved, TS_ALLOC_R);
-    le = l_solved;
-    re = r_solved;
+  if (g_solve_for_x && (debug_S || debug_s)) printf("\n");
+  if (debug_s) printf("based on:\n");
+  if (debug_s || debug_N || debug_m || debug_r) {
+    eval(lhs, NULL, NULL, NULL, NULL, debug_s);
+    eval(rhs, NULL, NULL, NULL, NULL, debug_s);
   }
-  cost = complexity(le) + complexity(re);
-  limits.minimum = g_min_matchsize;
-  limits.maximum = g_init_match_dist;
-  limits.complexity = cost;
-  limits.refine = g_refinement;
-  g_verifications++;
-  decision = ries_verify_candidate(g_verifier, le, re, &limits, &delta);
-  if (decision == RIES_REJECT) {
-    return 0;
-  }
-  score = fabs(delta);
-  if (!g_refinement && score == 0 && got_exact) {
-    return 0;
-  }
-  root = g_target + (ries_val) delta;
-
-  if (!g_refinement && ries_seen_delta(g_verifier, delta)) {
-    if (debug_o) {
-      printf("reject4 [%s]=[%s], duplicte delta value\n", (char *)lhs, (char *)rhs);
-    }
-    return 0;
-  }
-
-  /* If we are not doing refinement, then we should prune duplicate eqns */
-  if(!(g_refinement)) {
-    if (ries_seen_equation(g_verifier, lhs, rhs)) {
-      if (debug_o) {
-        printf("reject1 [%s]=[%s], already reported\n",
-                                                   (char *)lhs, (char *)rhs);
-      }
-      return 0;
-    }
-  }
-
-  if (g_solve_for_x) {
-    if (debug_S || debug_s) {
-      /* With either of these options we should print an extra blank line
-         for readability */
-      printf("\n");
-    }
-  }
-
-  /* Evaluate both sides, and show work if that option was given */
-  if (debug_s) {
-    printf("based on:\n");
-  }
-  /* These calls to eval() use the target value, thus displaying the
-     discrepancy that existed before newton solving. */
-  eval(lhs, &l_val, &l_dx, &l_tg, 0, debug_s); /* In report.match() */
-  eval(rhs, &r_val, &r_dx, &r_tg, 0, debug_s);
- /* %%% is re_has_x used? */
-
   if (debug_s) {
     printf("then equating ");
     expr_print_infix(lhs, 0);
     printf(" to ");
     expr_print_infix(rhs, 0);
-    printf(",\n");
-    printf("  ");
-    if (did_newton) {
-      printf("and solving for x by the Newton-Raphson method, ");
-    }
-    printf("I got\n");
-    printf("  x = ");
-    spfg(k_usable_digits, root); /* printf(fmt_g_usable, root); */
-    printf(" = T ");
-    if (delta < k_0) {
-      printf("- %.6g\n", -delta);
-    } else {
-      printf("+ %.6g\n", delta);
-    }
+    printf(",\n  ");
+    if (did_newton) printf("and solving for x by the Newton-Raphson method, ");
+    printf("I got\n  x = ");
+    spfg(k_usable_digits, g_target + (ries_val)delta);
+    printf(" = T %c %.6g\n", delta < 0 ? '-' : '+', delta < 0 ? -delta : delta);
   }
+}
 
-  if (g_solve_for_x) {
-    /* If not doing refinement, do the duplicate pruning again. This catches
-       duplicates that were not duplicates in their pre-solved state. */
-    if(!(g_refinement)) {
-      if (ries_seen_equation(g_verifier, le, re)) {
-        if (debug_o) {
-          printf("reject2 [%s]=[%s], already reported\n",
-                                                   (char *)lhs, (char *)rhs);
-        } else if (debug_s) {
-          printf("result rejected by unique_eqn() test.\n");
-        }
-        return 0;
-      }
-    }
-  }
-
-  /* Forth output has historically been clipped to these column limits. */
-  format_expression(le, out_expr_format, l_fmt,
-      out_expr_format == OF_FORTH ? MAX_ELEN * MAX_SYM_NAME_LEN : sizeof(l_fmt),
-      l_compact, sizeof(l_compact));
-  format_expression(re, out_expr_format, r_fmt,
-      out_expr_format == OF_FORTH ? MAX_ELEN * MAX_SYM_NAME_LEN * 2 : sizeof(r_fmt),
-      r_compact, sizeof(r_compact));
-  if (!g_refinement && (out_expr_format == OF_CONDENSED || out_expr_format == OF_NORMAL)
-      && ries_seen_equation(g_verifier, (symbol *)l_compact, (symbol *)r_compact)) {
-    if (debug_o) {
-      printf("reject3 [%s]=[%s], already reported\n", l_compact, r_compact);
-    } else if (debug_s) {
-      printf("result rejected by unique_eqn() test.\n");
-    }
-    return 0;
-  }
-
-  /* Keep the least expensive representation of a tie without counting it
-     as another refinement or consuming a requested match. Different
-     postfix expressions can print identically in infix notation. */
-  if (g_refinement) {
-    if (decision == RIES_SIMPLER && g_enable_output &&
-        (strcmp(l_fmt, best_l_fmt) || strcmp(r_fmt, best_r_fmt))) {
-      printf("     Simpler match at the same distance: %s = %s (complexity %d)\n",
-             l_fmt, r_fmt, cost);
-    }
-    snprintf(best_l_fmt, sizeof(best_l_fmt), "%s", l_fmt);
-    snprintf(best_r_fmt, sizeof(best_r_fmt), "%s", r_fmt);
-    if (decision == RIES_SIMPLER) {
-      defsym_used(le);
-      defsym_used(re);
-      return 0;
-    }
-  }
-
-  if (debug_s) {
-    printf("therefore:\n");
-  }
-
-  if (!g_refinement) {
-    int infix = out_expr_format == OF_CONDENSED || out_expr_format == OF_NORMAL;
-    const symbol *sides[3][2] = {
-      {lhs, rhs}, {le, re},
-      {infix ? (symbol *)l_compact : NULL, infix ? (symbol *)r_compact : NULL}
-    };
-    size_t growth = ries_remember_match(g_verifier, delta, sides, search_limit - search_reserved);
-    if (growth == SIZE_MAX) memory_limit_reached();
-    if (growth) record_reservation(growth);
-  }
-
-  if (g_enable_output) print_match_row(l_fmt, r_fmt, root, delta, cost);
+int report_match(symbol *lhs, symbol *rhs, ries_dif delta, int did_newton)
+{
+  struct ries_promotion match = {
+    g_min_matchsize, g_init_match_dist, delta, MAX_ELEN, MAX_ELEN * MAX_SYM_NAME_LEN,
+    search_limit - search_reserved,
+    out_expr_format, g_explicit_multiply, g_refinement, got_exact, g_enable_output, did_newton,
+    &display_symbols, debug_flags, complexity, defsym_used,
+    g_solve_for_x ? negative_sqrt_branch : NULL, debug_S ? trace_rewrite : NULL,
+    debug_p ? write_output : NULL, explain_match
+  };
+  g_verifications++;
+  int accepted = ries_promote(g_verifier, lhs, rhs, &match);
+  used_atan1 |= match.atan_flags & 1;
+  used_atan2 |= match.atan_flags >> 1;
+  if (accepted < 0) memory_limit_reached();
+  if (!accepted) return 0;
+  if (match.growth) record_reservation(match.growth);
+  delta = match.delta;
+  if (g_enable_output)
+    print_match_row(match.lhs, match.rhs, g_target + (ries_val)delta, delta, match.cost);
   if (delta == 0) got_exact = B_TRUE;
-
   g_num_matches++;
-
-  defsym_used(le);
-  defsym_used(re);
-
-  if (g_refinement) {
-    best_match = score;
-  }
-  check_exit(score == 0);
+  if (g_refinement) best_match = fabs(delta);
+  check_exit(delta == 0);
   return 1;
-} /* End of report.match() */
+}
 
 /* matchscore = diff / dx */
 /* diff = matchscore * dx */
@@ -5324,7 +4859,7 @@ static void print_index_value(expr *it, size_t ordinal)
   printf("\n");
 }
 
-static void bt_stats(void)
+void bt_stats(void)
 {
   unsigned int depth = ries_index_visit(value_index, debug_0 ? print_index_value : NULL);
   printf("Current tree stats:\n");
@@ -5881,8 +5416,8 @@ static stats_count gen_forms(s16 low, s16 high, s16 using_x)
 {
   const struct form_search cfg = {
     low, high, using_x, s_minw, MAX_ELEN,
-    {{g_a_minw, g_a_maxw}, {g_b_minw, g_b_maxw}, {g_c_minw, g_c_maxw}},
-    n_bsym != 0, n_csym != 0, debug_w != 0
+    {{groups[0].min, groups[0].max}, {groups[1].min, groups[1].max}, {groups[2].min, groups[2].max}},
+    groups[1].count != 0, groups[2].count != 0, debug_w != 0
   };
   return ries_forms(&cfg, expand_form);
 }
@@ -5892,135 +5427,11 @@ static stats_count gen_forms(s16 low, s16 high, s16 using_x)
   search.
 */
 
-void add_symbol(symbol sym, const char * name_forth, const char * name_infix,
-  symbol seft, s16 weight,
-  const char * def_terse, const char * def_normal, const char * description)
-{
-  if (out_expr_format == OF_NORMAL) {
-    sym_attrs[sym].defn = def_normal;
-  } else {
-    sym_attrs[sym].defn = def_terse;
-  }
-  if (sym_attrs[sym].defn) {
-    if(strlen(sym_attrs[sym].defn) > LINELEFT_INIT) {
-      printf("Symbol definition for '%c' too long:\n%s\n", sym,
-              sym_attrs[sym].defn);
-    }
-  }
-  sym_attrs[sym].desc = description;
-
-  /* Only set the names if the user didn't assign a non-null name */
-  if ((sym_attrs[sym].sa_name==0) || (strlen(sym_attrs[sym].sa_name) == 0)) {
-    if (name_infix) {
-      sym_attrs[sym].sa_name = name_infix;
-    }
-    if (name_forth) {
-      sym_attrs[sym].name_forth = name_forth;
-    }
-  }
-
-  sym_attrs[sym].seft = seft;
-  eval_effects[sym] = seft;
-
-  if (IS_PHANTOM(sym)) {
-    return;
-  }
-
-  /* All symbols have a base complexity of 10 points, plus the individual
-     per-symbol weight */
-  if (sym_attrs[sym].preempt_weight >= 0) {
-    weight = sym_attrs[sym].preempt_weight;
-  } else {
-    weight = (s16)(weight + weight_base);
-  }
-
-  sym_attrs[sym].sa_wgt = weight;
-
-  if (sym_attrs[sym].sa_alwd == 0) {
-    return;
-  }
-
-  /* Set the sa_known flag to keep track of which symbols made it this far;
-     this is for use by setup_abc_mmw(). */
-  g_addsym_seq++;
-  sym_attrs[sym].sa_known = g_addsym_seq;
-  /* printf("add_symbol: '%c'\n", (char) sym); */
-
-  if (seft == 'a') {
-    if (n_asym >= MAX_SEFT_POP) {
-      printf("add_symbol: Too many seft 'a' symbols.\n");
-      print_end(-1);
-    }
-    g_asym[n_asym++] = sym;
-  } else if (seft == 'b') {
-    if (n_bsym >= MAX_SEFT_POP) {
-      printf("add_symbol: Too many seft 'b' symbols.\n");
-      print_end(-1);
-    }
-    g_bsym[n_bsym++] = sym;
-  } else if (seft == 'c') {
-    if (n_csym >= MAX_SEFT_POP) {
-      printf("add_symbol: Too many seft 'c' symbols.\n");
-      print_end(-1);
-    }
-    g_csym[n_csym++] = sym;
-  }
-} /* End of add.symbol */
-
-/* Calculate, or re-calculate, the global g_{a|b|c}_{min|max}w
-variables and s_minw. This is needed for proper solve-for-x with restricted
-symbol sets. */
-void setup_abc_mmw(void)
-{
-  int i;
-  symbol seft;
-  s16 weight;
-
-  /* %%% For proper solve-for-x with restricted symbol sets, we'll probably
-     need to recalculate the number of symbols in n_{a|b|c}sym and rebuild the
-     g_{a|b|c}sym arrays. If needed, I can preserve the order of the arrays
-     (which affects the order symbols are tried in ge_2) by using the
-     g_addsym_seq values in sa_known. */
-  g_a_minw = g_b_minw = g_c_minw = (int) MAX_SYMBOL_WEIGHT;
-  g_a_maxw = g_b_maxw = g_c_maxw = (int) MIN_SYMBOL_WEIGHT;
-
-  for (i=0; i<SYMBOL_RANGE; i++) {
-    if (sym_attrs[i].sa_known) {
-      /* This symbol was enabled at init.2() time */
-      if (sym_attrs[i].sa_alwd) {
-        /* We want this symbol for this petit cycle. %%% For proper solve-for-x
-           with restricted symbol sets, this part of the test will
-           depend on whether we're about to generate LHS or RHS */
-
-        seft = sym_attrs[i].seft;
-        weight = sym_attrs[i].sa_wgt;
-
-        if (seft == 'a') {
-          if (weight < g_a_minw) { g_a_minw = weight; }
-          if (weight > g_a_maxw) { g_a_maxw = weight; }
-        } else if (seft == 'b') {
-          if (weight < g_b_minw) { g_b_minw = weight; }
-          if (weight > g_b_maxw) { g_b_maxw = weight; }
-        } else if (seft == 'c') {
-          if (weight < g_c_minw) { g_c_minw = weight; }
-          if (weight > g_c_maxw) { g_c_maxw = weight; }
-        }
-  } } }
-
-  s_minw = g_a_minw;
-  if (g_b_minw < s_minw) {
-    s_minw = g_b_minw;
-  }
-  if (g_c_minw < s_minw) {
-    s_minw = g_c_minw;
-  }
-} /* End of setup.abc_mmw */
-
 void show_symset(void)
 {
   struct ries_symbol_info symbols[SYMBOL_RANGE] = {0};
   for (int i = 0; i < SYMBOL_RANGE; i++) {
-    if (!IS_PHANTOM(i) && sym_attrs[i].sa_alwd) {
+    if (i >= 10 && sym_attrs[i].sa_alwd) {
       const sym_attr_block *s = &sym_attrs[i];
       symbols[i] = (struct ries_symbol_info) {
         s->seft, s->sa_wgt, s->sa_name, s->defn ? s->defn : s->desc
@@ -6153,75 +5564,6 @@ void init_numerics(void)
   }
 } /* End of init.numerics */
 
-/* init_symbol_names does nothing now, but will be needed when
-/  user-defined functions and constants are implemented. The symbol names
-/  table is updated as we parse through the arguments, and once defined,
-/  a symbol name can be used by another function definition. This routine
-/  will set up this database in a suitable initial state. */
-void init_symbol_names(void)
-{
-  int i;
-
-  for(i=0; i<SYMBOL_RANGE; i++) {
-    sym_attrs[i].sa_name = "";
-    sym_attrs[i].name_forth = 0;
-  }
-}
-
-void allsyms_set(s16 n, int include_x)
-{
-  int i;
-
-  for(i=0; i<SYMBOL_RANGE; i++) {
-    if (include_x || ((char) i != 'x')) {
-      sym_attrs[i].sa_alwd = n;
-    }
-  }
-}
-
-void somesyms_set(symbol * s, s16 n)
-{
-  while (s && *s) {
-    sym_attrs[*s].sa_alwd = n;
-    /* if (*s == 'W') { printf("Set W to %d\n", n); } */
-    s++;
-  }
-}
-
-void set_anagram(char * anagram)
-{
-  int i;
-
-  if (anagram) {
-    const char * ana_syms = "123456789efprs";
-    symbol s;
-    /* --numeric.anagram option specifies a set of digits which can be used
-       (in any order) in the RHS. They can give zeros or other symbols
-       if they want, but we only pay attention to the digits 1-9, constants
-       efp, and 'r' and 's' which represent a '1' or '2' respectively. */
-    for(i=0; ana_syms[i]; i++) {
-      s = (symbol)(ana_syms[i]);
-      sym_attrs[s].sa_alwd = 0;
-    }
-    for(i=0; anagram[i]; i++) {
-      s = (symbol)(anagram[i]);
-      if (strchr(ana_syms, ((char) s))) {
-        sym_attrs[s].sa_alwd++;
-      }
-    }
-  }
-} /* End of set.anagram */
-
-/* Initialize native symbol overrides before Rust applies command options. */
-static void init_options(void)
-{
-  for (int i = 0; i < SYMBOL_RANGE; ++i) { sym_attrs[i].preempt_weight = -1; }
-  allsyms_set(MAX_ELEN, 1);
-  somesyms_set((symbol *)"W", 0);
-  init_symbol_names();
-  g_target = 1.0;
-}
-
 /* Post-arguments initialization: All the command-line arguments have been
    detected; now we proceed to initialize globals that depend on arguments */
 void init2(void);
@@ -6244,14 +5586,6 @@ void init2(void)
 
   init_numerics();
 
-  max_flen = 0;
-  /* Prohibit -Nx (act as if -Sx was given unless they specified -Ox) */
-  if (sym_attrs['x'].sa_alwd == 1) {
-    x_lhs_only = B_TRUE;
-  } else {
-    sym_attrs['x'].sa_alwd = MAX_ELEN;
-  }
-
 #ifdef DUMMY_LAMBERT
   if (sym_attrs['W'].sa_alwd) {
     printf("%s: The Lambert W function 'W' requires the stand-alone maths library.\n",
@@ -6261,146 +5595,11 @@ void init2(void)
   }
 #endif
 
-  for(i=0; i<SYMBOL_RANGE; i++) {
-    sym_attrs[i].seft = 0;
-    sym_attrs[i].defn = 0;
-    sym_attrs[i].desc = 0;
-    sym_attrs[i].def_needed = 0;
-    sym_attrs[i].sa_known = 0;
-  }
-  used_atan1 = used_atan2 = 0;
-  n_asym = n_bsym = n_csym = 0;
-  weight_base = 10;
-  g_addsym_seq = 0;
-
-  /* Now we fill in the table with all the specific values for the symbols
-     we actually know about. %%% This will include custom constants from the
-     queue built up during argument scanning. */
-
-  add_symbol(ADDSYM_NAMES(' ', 0,       "NOP"),
-    '0', 0,   0, 0, "no operation");
-
-  /* seft 'a' symbols are constants.
-     For most of these, the weight is close to 10.0*ln(x)/ln(10) */
-  add_symbol(ADDSYM_NAMES('1', 0,       "1"),
-    'a', 0,     0, 0, "integer");
-  add_symbol(ADDSYM_NAMES('f', "phi",   "phi"),
-    'a', 8,  "f = phi, the golden ratio, (1+sqrt(5))/2",
-                                           "phi = the golden ratio, (1+sqrt(5))/2", "");
-  add_symbol(ADDSYM_NAMES('2', 0,       "2"),
-    'a', 3,     0, 0, "integer");
-  add_symbol(ADDSYM_NAMES('e', "e",     "e"),
-    'a', 6,    "e = base of natural logarithms, 2.71828...",
-                                           "e = base of natural logarithms, 2.71828...", "");
-  add_symbol(ADDSYM_NAMES('3', 0,       "3"),
-    'a', 5,     0, 0, "integer");
-  add_symbol(ADDSYM_NAMES('p', "pi",    "pi"),
-    'a', 4,   "p = pi, 3.14159...", "pi = 3.14159...", "");
-  add_symbol(ADDSYM_NAMES('4', 0,       "4"),
-    'a', 6,     0, 0, "integer");
-  add_symbol(ADDSYM_NAMES('5', 0,       "5"),
-    'a', 7,     0, 0, "integer");
-  add_symbol(ADDSYM_NAMES('6', 0,       "6"),
-    'a', 8,     0, 0, "integer");
-  add_symbol(ADDSYM_NAMES('7', 0,       "7"),
-    'a', 8,     0, 0, "integer");
-  add_symbol(ADDSYM_NAMES('8', 0,       "8"),
-    'a', 9,     0, 0, "integer");
-  add_symbol(ADDSYM_NAMES('9', 0,       "9"),
-    'a', 9,     0, 0, "integer");
-  add_symbol(ADDSYM_NAMES('x', 0,       "x"),
-    'a', 5,     0, 0, "the variable of the equation");
-
-  /* seft 'b' symbols */
-  add_symbol(ADDSYM_NAMES('n', "neg",  "-"),
-    'b', -3,    "n = negative", 0, "negate");
-  add_symbol(ADDSYM_NAMES('r', "recip","1/"),
-    'b', -3,    0, 0, "reciprocal");
-  add_symbol(ADDSYM_NAMES('s', "dup*", "^2"),
-    'b', -1,    0, 0, "square");
-  add_symbol(ADDSYM_NAMES('q', "sqrt", "sqrt"),
-    'b', -1, "q = square root", "sqrt(x) = square root", "");
-  add_symbol(ADDSYM_NAMES('l', "ln",   "ln"),
-    'b',  3,   "l = ln, natural logarithm or log base e",
-                                           "ln(x) = natural logarithm or log base e", "");
-  add_symbol(ADDSYM_NAMES('E', "exp",  "e^"),
-    'b',  3,    0, 0, "natural exponent function");
-
-  if (k_sincos_arg_scale == k_pi) {
-    /* With a scale factor of pi we'll call the functions "sinpi", etc. */
-    add_symbol(ADDSYM_NAMES('S', "sinpi", "sinpi"),
-      'b',  3, "S(x) = sinpi(x) = sin(pi * x)",
-                                           "sinpi(X) = sin(pi * x)", "sinpi");
-    add_symbol(ADDSYM_NAMES('C', "cospi", "cospi"),
-      'b',  3, "C(x) = cospi(x) = cos(pi * x)",
-                                           "cospi(X) = cos(pi * x)", "cospi");
-    add_symbol(ADDSYM_NAMES('T', "tanpi", "tanpi"),
-      'b',  6, "T(x) = tanpi(x) = tan(pi * x)",
-                                           "tanpi(X) = tan(pi * x)", "tanpi");
-  } else {
-    /* With any other scale factor we just call it "sin", etc. and let
-       the user fend for himself (there are too many possibilities to
-       test for: degrees, grads, and of course natural units, plus all
-       the nonstandard units). Presumably if the user gave a scale factor,
-       she knows what the definition is. */
-    add_symbol(ADDSYM_NAMES('S', "sin",  "sin"),
-      'b',  3,  "S(x) = sine", 0, "sine");
-    add_symbol(ADDSYM_NAMES('C', "cos",  "cos"),
-      'b',  3,  "C(x) = cosine", 0, "cosine");
-    add_symbol(ADDSYM_NAMES('T', "tan",  "tan"),
-      'b',  6,  "T(x) = tangent", 0, "tangent");
-  }
-
-  add_symbol(ADDSYM_NAMES('W', "W", "W"),
-      'b', 5, "W(x) = LambertW(x) = inverse(x=w*e^w)",
-                               "W(x) = LambertW(x) = inverse(x=w*e^w)", "W");
-
-
-  /* seft 'c' symbols */
-  add_symbol(ADDSYM_NAMES('+', "+",    "+"),
-    'c', -6,    0, 0, "add");
-  add_symbol(ADDSYM_NAMES('-', "-",    "-"),
-    'c', -5,    0, 0, "subtract");
-  add_symbol(ADDSYM_NAMES('*', "*",    "*"),
-    'c', -6,    0, 0, "multiply");
-  add_symbol(ADDSYM_NAMES('/', "/",    "/"),
-    'c', -5,    0, 0, "divide");
-  add_symbol(ADDSYM_NAMES('^', "**",   "^"),
-    'c', -4,    0, 0, "A ^ B = A to the power of B");
-  add_symbol(ADDSYM_NAMES('v', "root", "\"/"),
-    'c', -3,  "A v B = Ath root of B", "A\"/B = Ath root of B", ""); /* Power[B, Rational[1, A]] */
-  add_symbol(ADDSYM_NAMES('L', "logN", "log_"),
-    'c', -1, "A L B = logarithm to base A of B = ln(B) / ln(A)",
-                                           "log_A(B) = logarithm to base A of B = ln(B) / ln(A)", ""); /* Log_x(y) */
-  add_symbol(ADDSYM_NAMES('A', "atan2", "atan2"),
-    'c', -1,  /* Weight normally -1, use 11 to disable arctan2 */
-           "s A c = arctan2(s,c)",
-           "atan2(s,c) = Angle of ray from origin through point (c,s)", "");
-
-  /* phantom symbols -- used only for postfix to infix translation */
-  add_symbol(ADDSYM_NAMES(PS_REVDIV, 0, "!/"),
-    'c', 0,   0, 0, 0);
-  add_symbol(ADDSYM_NAMES(PS_REVSUB, 0, "!-"),
-     'c', 0,   0, 0, 0);
-  add_symbol(ADDSYM_NAMES(PS_cross, 0, "><"),
-     'c', 0,   0, 0, 0);
-  add_symbol(ADDSYM_NAMES(PS_REVPOW, 0, "!^"),
-    'c', 0,   0, 0, 0);
-
-  /* These are used for infix formatting */
-  /* sym_attrs['('].sa_name = "("; sym_attrs[')'].sa_name = ")"; */
-  add_symbol(ADDSYM_NAMES('(', 0, "("), 0, 0, 0, 0, 0);
-  add_symbol(ADDSYM_NAMES(',', 0, ","), 0, 0, 0, 0, 0); /* Arg sep for atan2 */
-  add_symbol(ADDSYM_NAMES(')', 0, ")"), 0, 0, 0, 0, 0);
-  add_symbol(ADDSYM_NAMES('=', 0, "="), 0, 0, 0, 0, 0);
-
-  /* This symbol is a temporary placeholder for infix multiplication.
-     %%% Figure out if I need this at all, or use PS_cross instead */
-  sym_attrs['.'].sa_name = " ";
+  ries_register_symbols(groups, k_sincos_arg_scale == k_pi, &s_minw, &g_exhaust_cpx);
 
   /* Report error and abort if there is only one type A symbol
      (namely X, which is always included) */
-  if (n_asym < 2) {
+  if (groups[0].count < 2) {
     printf("%s: You must allow at least one constant symbol.\n",
       g_argv0);
     if (S_option) {
@@ -6410,13 +5609,10 @@ void init2(void)
     print_end(1);
   }
 
-  if (n_bsym == 0) {
-    if (n_csym == 0) {
-      printf("%s: You must allow at least one operator symbol.\n",
-        g_argv0);
-      brief_help();
-      print_end(1);
-    }
+  if (!groups[1].count && !groups[2].count) {
+    printf("%s: You must allow at least one operator symbol.\n", g_argv0);
+    brief_help();
+    print_end(1);
   }
 
   for (i = 0; i < SYMBOL_RANGE; i++) {
@@ -6425,39 +5621,9 @@ void init2(void)
     display_symbols.forth[i] = sym_attrs[i].name_forth;
   }
 
-  /* Setup the g_{a|b|c}_{min|max}w variables */
-  setup_abc_mmw();
-
-  /* If there are no type C symbols, gf_1 will notice n_csym and
-     will skip generating forms with 'c's */
-
   s16 allowed[SYMBOL_RANGE];
   for (i = 0; i < SYMBOL_RANGE; i++) allowed[i] = sym_attrs[i].sa_alwd;
   ries_pruning_rules(allowed, MAX_ELEN, k_sincos_arg_scale == 1.0, debug_x, rule_masks);
-
-  /* Compute the weight of the most complex expression that could possibly
-     fit in the available MAX_ELEN symbols */
-  {
-    s16 el_tmp = MAX_ELEN >> 1; /* Half, rounded down */
-    if (MAX_ELEN & 1) {
-      /* Odd max length: most cplx is of the form [aaacc] */
-      g_exhaust_cpx = ((s16) ((el_tmp+1)*g_a_maxw + el_tmp*g_c_maxw));
-    } else {
-      /* Even max length: most cplx is of the form [aaabcc] */
-      g_exhaust_cpx
-             = ((s16) (el_tmp*g_a_maxw + g_b_maxw + (el_tmp-1)*g_c_maxw));
-    }
-    /* Compute the alternative using all b's i.e. [abbbbb] */
-    el_tmp = ((s16) (g_a_maxw + (MAX_ELEN-1)*g_b_maxw));
-    /* See if the [abbbbb] complexity is bigger */
-    if (el_tmp > g_exhaust_cpx) {
-      g_exhaust_cpx = el_tmp;
-    }
-  }
-
-  /* This init is for ge_2. */
-  for(i=0; i<SYMBOL_RANGE; i++) {
-  }
 
   /* calculate "overflow" (really roundoff error) limits */
   p_ovr = fabs((ries_dif)g_target) / k_prune_deriv;
@@ -6487,69 +5653,11 @@ static int read_native_target(char *text, size_t last)
   return 1;
 }
 
-/* Summary of how each of the restricted class options is implemented
-
-  Option                            -i   -r   -c   -a   -l
-  g_restrict_subexpr                INT  RAT CONS  ALG  TRAN
-  g_restrict_exponents                             RAT  ELEM
-  g_restrict_trig_args                             RAT  ELEM
-  set_restrict_rat                        *
-  set_restrict_alg                                  1    0
-  somesyms_set:
-    digits                           *    *    *    *    *
-    +-* /nr                          *    *    *    *    *
-    sqf                                        *    *    *
-    x                                1    1    1    *    *
-    ^vASCT                                          *    *
-    eplEL                                                *
- */
-
-/* Restrict to rational subexpressions. This is invoked by the -r
-option and when we switch to -r after getting -i with a non-integer
-target. */
-void set_restrict_rat(void)
+void ries_use_pi_units(void)
 {
-  g_restrict_subexpr = TYPE_RAT;
-  somesyms_set((symbol *) "pefqASCTlvLEW", 0);
-  somesyms_set((symbol *) "+-*/nr", MAX_ELEN);
-  somesyms_set((symbol *) "x", 1);
-  somesyms_set((symbol *) "s^", 0); /* %%% Once I improve LHS vs RHS
-                         symbolset handling, I can enable [s] on RHS and on
-                         non-x-containing subexpressions in LHS, and I can
-                         allow q to be appended to LHS if and only if the
-                         stack is 1. I can do the same thing for ^ and v
-                         if I also implement an "integer arguments" option. */
+  k_sincos_arg_scale = k_pi;
+  g_trig_scale_default = B_TRUE;
 }
-
-/* Restrict to algebraic roots. This is invoked by the -a and -l options. */
-void set_restrict_alg(int restrict_trig)
-{
-  g_restrict_subexpr = TYPE_ALG;
-  /* This option is mostly achieved by turning off transcendental
-     functions. */
-  somesyms_set((symbol *) "pelLEWA", 0);
-  /* Unlike with the smaller classes (constructible, rational) we allow
-     more than one x in the solution */
-  somesyms_set((symbol *) "+-*/nrsqfx", MAX_ELEN);
-  /* Exponents are okay as long as we use only rational exponents.
-     The implementation of g_restrict_exponents also disallows x
-     in an exponent. */
-  /* %%% It might be nice to have a restriction permitting integer exponents
-     of x if the exponent is 5 or less, which would let us offer an
-     "algebraic closed-form" class. For now, -Ox is the only way to get
-     a guarantee of closed-form roots. */
-  somesyms_set((symbol *) "^v", MAX_ELEN);
-  g_restrict_exponents = TYPE_RAT;
-  /* Trig functions are okay as long as we restrict their arguments
-     to rational multiples of pi (and g_restrict_trig_args also
-     disallows x inside a trig function). */
-  somesyms_set((symbol *) "SCT", MAX_ELEN);
-  if (restrict_trig) {
-    g_restrict_trig_args = TYPE_RAT;
-    k_sincos_arg_scale = k_pi;
-    g_trig_scale_default = B_TRUE;
-  }
-} /* End of set.restrict_alg */
 
 /* Preserve the precision and scanf grammar of the current native build. */
 static ries_val native_option_value(const struct ries_command *command)
@@ -6727,20 +5835,9 @@ void ries_apply_option(const struct ries_command *command)
           g_min_memory);
       return;
     }
-    case NumericAnagram: {
-      if (value) {
-        /* Remember the selected anagram string, we test this later */
-        g_anagram = (char *) value;
-        /* Set the sym_allowed values */
-        set_anagram(g_anagram);
-      } else {
-        printf(
-            "%s: --numeric-anagram should be followed by a string of digits.\n"
-            "\n", g_argv0);
-        goto usage;
-      }
-      return;
-    }
+    case NumericAnagram:
+      printf("%s: --numeric-anagram should be followed by a string of digits.\n\n", g_argv0);
+      goto usage;
     case RelativeRoots: {
       /* Show "x = T + epsilon" rather than absolute values  */
       if (g_match_all_digits) {
@@ -6770,27 +5867,15 @@ void ries_apply_option(const struct ries_command *command)
       }
       return;
     }
-    case RenameSymbol: {
-      symbol sym = (symbol)modifier;
-      if (strlen(value) > MAX_SYM_NAME_LEN) {
-        printf("%s: Symbol name can be at most %d characters\n"
-               "(I got '%s')\n", g_argv0, MAX_SYM_NAME_LEN, value);
-        print_end(-1);
-      }
-      str_remap(value, (char)command->separator, ' ');
-      sym_attrs[sym].sa_name = sym_attrs[sym].name_forth = value;
+    case RenameSymbol:
+      printf("%s: Symbol name can be at most %d characters\n"
+             "(I got '%s')\n", g_argv0, MAX_SYM_NAME_LEN, value);
+      print_end(-1);
       return;
-    }
-    case ReweightSymbol: {
-      double weight = command->number;
-      if (weight <= MIN_SYMBOL_WEIGHT) {
-        printf("%s: Symbol weight may not be %f or less.\n", g_argv0, MIN_SYMBOL_WEIGHT);
-        print_end(-1);
-      }
-      if (weight > MAX_SYMBOL_WEIGHT) { weight = MAX_SYMBOL_WEIGHT; }
-      sym_attrs[(symbol)modifier].preempt_weight = (s16)floor(weight + 0.5);
+    case ReweightSymbol:
+      printf("%s: Symbol weight may not be %f or less.\n", g_argv0, MIN_SYMBOL_WEIGHT);
+      print_end(-1);
       return;
-    }
     case InvalidSymbolName:
       printf("%s: --symbol-names argument syntax is :<sym>:name, for example\n"
              "  :-:deme   to set name of '-' to 'deme'\n"
@@ -6837,121 +5922,14 @@ void ries_apply_option(const struct ries_command *command)
       exit(0);
       return;
     }
-    case AlgebraicSubexpressions: {
-      /* Subexpressions must be algebraic numbers */
-      set_restrict_alg(1);
-      if (modifier) {
-        /* They gave "-ae"
-           %%% This should instead set an epsilon as with
-           --min-match-distance with a negative argument proportional
-           to the ULP as measured by init.formats */
-        g_exact_exit = B_TRUE;
-      }
-      return;
-    }
-    case ConstructibleSubexpressions: {
-      /* Subexpressions must be constructible numbers */
-      g_restrict_subexpr = TYPE_CONS;
-      if (modifier) {
-        /* They gave "-ce": exit on exact match.
-           NOTE: We already set k_min_best_match proportionally
-           to the target size */
-        g_exact_exit = B_TRUE;
-      }
-      /* This option is just shorthand for turning off a bunch of
-         functions. */
-      somesyms_set((symbol *) "peASCTl^vLEW", 0);
-      somesyms_set((symbol *) "+-*/nrsqf", MAX_ELEN);
-      somesyms_set((symbol *) "x", 1);
-      /* %%% Once I add an integer arguments option for ^, I can enable it
-        on RHS and in non-x-containing subexpressions in LHS. */
-      return;
-    }
     case Debug: {
       /* Debugging options */
       ries_enable_debug(debug_flags, value);
       return;
     }
-    case EnableSymbols: {
-      /* Enable these symbols: Like -S but doesn't clear everything else
-         out */
-      NOS_options = B_TRUE;
-      somesyms_set((symbol *) (value), MAX_ELEN); /* +2 skips "-E" */
-      return;
-    }
     case Format:
       printf("%s: -F requires an output format from 0 to 3.\n\n", g_argv0);
       goto usage;
-    case IntegerSubexpressions: {
-      /* Integer subexpressions */
-      g_restrict_subexpr = TYPE_INT;
-      somesyms_set((symbol *) "pefqASCTlvLEW", 0);
-      if (modifier) {
-        /* They gave "-ie" */
-        g_exact_exit = B_TRUE;
-      }
-      return;
-    }
-    case LiouvillianSubexpressions: {
-      /* We have "-el", a bare "-l", or "--liou..." without the "--"; in
-         either case this means we want to restrict to Liouvillian roots */
-      set_restrict_alg(0);
-      /* Enable exponential and logarithmic functions (but not Gamma or
-         LambertW) */
-      somesyms_set((symbol *) "eplEL", MAX_ELEN);
-      /* To disallow x within an exponent, but still allow anything
-         else in an exponent, we set g_restrict.subexpr to TYPE_TRAN
-         which causes g_target to be tagged as transcendental. Then
-         we restrict exponents and trigonometric arguments to elementary,
-         allowing even something like e^(2^(1/phi)). This allows
-         sqrt(2)^sqrt(2) to be found, but prevents finding the root of
-         x^x=7. */
-      g_restrict_subexpr = TYPE_TRAN;
-      g_restrict_exponents = TYPE_TCEL;
-      g_restrict_trig_args = TYPE_TCEL;
-      if (modifier) {
-        /* They gave "-le"
-           %%% This should instead set an epsilon as with
-           --min-match-distance with a negative argument proportional
-           to the ULP as measured by init.formats */
-        g_exact_exit = B_TRUE;
-      }
-      return;
-    }
-    case DisableSymbols: {
-      /* Not these symbols */
-      NOS_options = B_TRUE;
-      somesyms_set((symbol *) (value), 0); /* +2 skips "-N" */
-      return;
-    }
-    case OnceSymbols: {
-      /* Once-only symbols */
-      NOS_options = B_TRUE;
-      somesyms_set((symbol *) (value), 1); /* +2 skips "-O" */
-      return;
-    }
-    case RationalSubexpressions: {
-      /* Rational subexpressions */
-      set_restrict_rat();
-      if (modifier) {
-        /* They gave "-re" */
-        g_exact_exit = B_TRUE;
-      }
-      return;
-    }
-    case OnlySymbols: {
-      /* Only these symbols */
-      if (*value == 0) {
-        /* Without args, show the symbols in use and their definitions */
-        g_show_ss = B_TRUE;
-      } else {
-        S_option = B_TRUE;
-        NOS_options = B_TRUE;
-        allsyms_set(0, 0);
-        somesyms_set((symbol *) value, MAX_ELEN);
-      }
-      return;
-    }
     case AbsoluteRoots: {
       /* Show values of x rather than "x = T + epsilon" */
       if (g_wide_output) {
@@ -7114,8 +6092,7 @@ void ries_engine_begin(char *program)
   ieee_paranoia();
   init_formats();
   g_argv0 = program;
-  inittime();
-  init_options();
+  g_target = 1.0;
 }
 
 void ries_missing_target(void)
@@ -7186,9 +6163,12 @@ void ries_evaluate_argument(symbol *expr)
   ries_eval_result(expr, value, dx, tag, err, sp, cost, k_usable_digits, write_output);
 }
 
-int ries_engine_search(void)
+struct search_options {
+  int max_len, anagram, default_margin, narrow, trace, dump;
+};
+
+int ries_prepare_search(struct search_options *options, double budget)
 {
-  stats_count genf, lim_gentotal;
   ries_val tgt_to_print;
 
   /* -i option is of no use when X isn't an integer, because X is a
@@ -7343,7 +6323,7 @@ int ries_engine_search(void)
   }
   exec_x = g_target;
 
-  if (g_anagram != 0) {
+  if (g_anagram) {
     g_one_sided = B_TRUE;
   }
 
@@ -7361,33 +6341,13 @@ int ries_engine_search(void)
   if (debug_z) {
     printf("Symbol weight ranges:\n");
     printf(" seft  num  minw  maxw\n");
-    printf("   %c   %3d   %3d   %3d\n", 'a', n_asym, g_a_minw, g_a_maxw);
-    printf("   %c   %3d   %3d   %3d\n", 'b', n_bsym, g_b_minw, g_b_maxw);
-    printf("   %c   %3d   %3d   %3d\n", 'c', n_csym, g_c_minw, g_c_maxw);
+    for (int i = 0; i < 3; i++)
+      printf("   %c   %3d   %3d   %3d\n", 'a' + i, groups[i].count, groups[i].min, groups[i].max);
   }
 
-  /* calculate search cutoff. This number is the total number of
-   * expressions generated. Note that the total number of possible
-   * combinations between LHS and RHS is much more: If N expressions
-   * are generated and equally divided between LHS and RHS, the total
-   * number of combinations is N^2/4. Thus, we get 4 times as many
-   * combinations each time we double this number.
-   *   The user interface says that each level will produce a 10-times
-   * greater search. This means checking 10 times as many combinations.
-   * however, as the number of combinations rises they also get more
-   * spread out, because more very large and very small numbers are
-   * getting generated. Because of this spreading out, LHS and RHS
-   * expressions become slightly less likely to be near each other as
-   * the number of combinations goes up. Therefore, in order to get 10
-   * times more "relevant" combinations, we multiply by factors of 4,
-   * since 4^2 is 16, somewhat more than 10. */
-  lim_gentotal = 2000.0;
-  if (tlevel >= -2.0) {
-    lim_gentotal *= pow(4.0, tlevel);
-  }
   if (debug_y) {
     printf("Will stop after generating searchmax=%g expressions\n",
-      lim_gentotal);
+      budget);
   }
 
 #ifdef RIES_USE_SA_M64
@@ -7405,75 +6365,34 @@ int ries_engine_search(void)
 
   /* generate and print solutions */
   init_machine();
-  const symbol *lists[] = {g_asym, g_bsym, g_csym};
-  const int sizes[] = {n_asym, n_bsym, n_csym};
   for (int kind = 0; kind < 3; kind++) {
-    for (int i = 0; i < sizes[kind]; i++) {
-      symbol op = lists[kind][i];
+    for (int i = 0; i < groups[kind].count; i++) {
+      symbol op = groups[kind].ops[i];
       ries_filter_add(&alphabet[kind], UINT32_C(1) << i, op, sym_attrs[op].sa_wgt,
                       sym_attrs[op].sa_alwd, rule_masks[op]);
     }
   }
   init_search_storage();
-  search.lhs.high = search.rhs.high = PASS_GRAN;
-  got_exact = B_FALSE;
-  g_num_matches = 0;
-  for (;;) {
-    int lhs = ries_next_pass(&search, PASS_GRAN);
-    s16 high = lhs ? search.lhs.high : search.rhs.high;
-    s16 low = (s16)(high - PASS_GRAN + 1);
-    g_ne = 0; insert_count = 0; prune_count = 0;
-    g_dbg_side = lhs ? DBG_LHS : DBG_RHS;
-    genf = gen_forms(low, high, (s16)lhs);
-    if (debug_y) {
-      printf("finished %s from {%d} to {%d}: %g forms expanded, %g expressions.\n",
-             lhs ? "LHS" : "RHS", low, high, genf, g_ne);
-      if (lhs) putchar('\n');
-    }
-    int status = ries_finish_pass(&search, lhs, insert_count, g_ne, prune_count,
-                                  g_exhaust_cpx, g_one_sided, lim_gentotal);
-    if (status == 2) {
-      /* If no actual results have been given, report some reasons why this
-         might happen. Otherwise, we'll assume they know what they're doing.
-         For example, "ries 17 '-S+*-/' --numeric-anagram 4444 -Ox" prints
-         a single result and then triggers this code before the default
-         searchlevel is complete. */
-      if (g_num_matches == 0) {
-        ries_search_exhausted(search.lhs.high, search.rhs.high, MAX_ELEN, NOS_options,
-                              g_anagram != NULL, k_derivative_margin == 0, write_output);
-      }
-      g_reported_exhaustion = B_TRUE;
-    }
-
-    if (debug_y || debug_0) {
-      printf("gen_total %g (lhs %ld rhs %ld) searchmax %g gnm %ld\n",
-        search.total, search.lhs.inserted, search.rhs.inserted, lim_gentotal, (long) g_num_matches);
-      bt_stats();
-    }
-
-    /* If we have spent more than a couple seconds and still not reported
-       a match, it's probably because they made really stringent demands,
-       such as a very small k_max.match_dist value. Let them know that this
-       might take a while... */
-    if (g_num_matches == 0) {
-      time_flt tsec = gettime();
-      if (debug_y
-      || ((tsec > 2.0) && g_allow_slow_message)) {
-        ries_print_progress(search.total, tsec, write_output);
-        fflush(stdout);
-      }
-    }
-
-    if (status) break;
-  }
-
-  ries_search_advice(g_levadj, (int) floor(g_levadj + 1.0), debug_y,
-      g_enable_output && !g_reported_exhaustion, g_num_matches != 0, g_exact_exit,
-      g_init_match_dist < 0.001 * g_target, write_output);
-
-  print_end(0);
-
+  *options = (struct search_options) {
+    MAX_ELEN, g_anagram, k_derivative_margin == 0,
+    g_init_match_dist < 0.001 * g_target, debug_y, debug_0
+  };
   return 0;
+}
+
+struct pass_counts {
+  double forms, generated, pruned;
+  long inserted;
+};
+
+struct pass_counts ries_generate_pass(s16 high, s16 lhs)
+{
+  g_ne = 0;
+  insert_count = 0;
+  prune_count = 0;
+  g_dbg_side = lhs ? DBG_LHS : DBG_RHS;
+  double forms = gen_forms(high, high, lhs);
+  return (struct pass_counts) { forms, g_ne, prune_count, insert_count };
 }
 
 /*
