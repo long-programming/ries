@@ -3148,16 +3148,9 @@ char * g_argv0;    /* Set to argv[0] by main for use by sudden death errors */
 
 extern double g_levadj;   /* -l adjustment to the default search level */
 
-struct expr_block {
-  struct expr_block *previous;
-  expr items[];
-};
-static struct expr_block *expr_blocks;
-static size_t block_used;
 static unsigned long long pair_comparisons;
 static struct ries_index *value_index;
 static size_t index_reserved, search_reserved, search_limit = SIZE_MAX;
-static expr *pending_expr;
 
 static struct ries_search search;
 
@@ -3947,31 +3940,6 @@ static void record_reservation(size_t bytes)
     printf("Exiting now because memory has gotten very slow.\n");
     print_end(EXIT_SUCCESS);
   }
-}
-
-static void *search_alloc(size_t bytes)
-{
-  void *p;
-  if (bytes > search_limit - search_reserved) { memory_limit_reached(); }
-  p = malloc(bytes);
-  if (p) { record_reservation(bytes); }
-  return p;
-}
-
-/* Fixed-size blocks keep expression addresses stable across index splits.
-   The flexible array gives each native value its required alignment. */
-static expr *allocate_expr(void)
-{
-  const size_t header = offsetof(struct expr_block, items);
-  const size_t bytes = ALLOC_SIZE > header + sizeof(expr) ? ALLOC_SIZE : header + sizeof(expr);
-  if (!expr_blocks || block_used == (bytes - header) / sizeof(expr)) {
-    struct expr_block *block = search_alloc(bytes);
-    if (!block) { return NULL; }
-    block->previous = expr_blocks;
-    expr_blocks = block;
-    block_used = 0;
-  }
-  return &expr_blocks->items[block_used++];
 }
 
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -6171,22 +6139,16 @@ static int compare_values(expr *a, expr *b)
 static void free_index(void)
 {
   ries_index_free(value_index);
-  while (expr_blocks) {
-    struct expr_block *prev = expr_blocks->previous;
-    free(expr_blocks);
-    expr_blocks = prev;
-  }
 }
 
 static void init_search_storage(void)
 {
   if (g_max_memory < (time_flt)SIZE_MAX) { search_limit = (size_t)g_max_memory; }
-  value_index = ries_index_new(compare_values, search_limit, &index_reserved);
+  value_index = ries_index_new(compare_values, sizeof(expr), _Alignof(expr), ALLOC_SIZE,
+                               search_limit, &index_reserved);
   if (!value_index) { memory_limit_reached(); }
   record_reservation(index_reserved);
   atexit(free_index);
-
-
 }
 
 static void print_index_value(expr *it, size_t ordinal)
@@ -6267,26 +6229,21 @@ void check_exact_match(expr * it, ries_dif new_dx, pe *ex)
   report_match(lhs, rhs, (ries_dif) k_0, 0);
 }
 
-/* A duplicate leaves the candidate in the reusable pending arena slot. */
 s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 *res1)
 {
   struct ries_neighbors result;
   int i, inserted;
-  expr *it;
+  expr candidate;
   double hint;
 
   *res1 = 0;
   if (isnan(x)) { return 0; }
-  if (!pending_expr) {
-    pending_expr = allocate_expr();
-    if (!pending_expr) { return 1; }
-  }
-  it = pending_expr;
-  it->val = x;
-  it->der = dx;
-  memcpy(it->sym, ex->sym, ex->elen + 1);
+  candidate.val = x;
+  candidate.der = dx;
+  memcpy(candidate.sym, ex->sym, ex->elen + 1);
   hint = x > DBL_MAX ? HUGE_VAL : (x < -DBL_MAX ? -HUGE_VAL : (double)x);
-  inserted = ries_index_insert(value_index, hint, it, search_limit - search_reserved, &result);
+  inserted = ries_index_insert(value_index, hint, &candidate, offsetof(expr, sym) + ex->elen + 1,
+                               search_limit - search_reserved, &result);
   if (result.reserved != index_reserved) {
     record_reservation(result.reserved - index_reserved);
     index_reserved = result.reserved;
@@ -6301,7 +6258,7 @@ s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 *res1)
     return 0;
   }
 
-  pending_expr = NULL;
+  expr *it = result.stored;
   *res1 = 1;
   insert_count++;
   for (i = 0; i < 2 * RIES_INDEX_NEAR; i++) {
