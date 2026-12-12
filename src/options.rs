@@ -16,11 +16,11 @@ extern "C" {
 
 #[no_mangle]
 pub(crate) static mut ries_inputs: Inputs = Inputs::EMPTY;
-#[no_mangle]
-static mut g_trig_scale_text: *const c_char = std::ptr::null();
+#[allow(non_upper_case_globals)]
+pub(crate) static mut g_trig_scale_text: *const c_char = std::ptr::null();
 
 // Borrow the native state only for one option in the single-threaded parser.
-unsafe fn with_inputs<T>(apply: impl FnOnce(&mut Inputs, &Machine) -> T) -> T {
+pub(crate) unsafe fn with_inputs<T>(apply: impl FnOnce(&mut Inputs, &Machine) -> T) -> T {
     let inputs = &raw mut ries_inputs;
     let native = &raw const machine;
     apply(&mut *inputs, &*native)

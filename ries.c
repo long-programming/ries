@@ -3008,7 +3008,6 @@ struct ries_search search;
 
 
 
-extern const char *g_trig_scale_text;
 
 /* The command-line inputs are initialized by Rust before parsing. */
 extern struct { union ries_raw target, minimum, maximum, scale, cycles; } ries_inputs;
@@ -3020,7 +3019,6 @@ extern struct { union ries_raw target, minimum, maximum, scale, cycles; } ries_i
 extern ries_tgs g_targ_tags;
 
 extern sym_attr_block sym_attrs[SYMBOL_RANGE];
-extern int g_anagram;
 extern b001 g_no_cv_simplify;
 uint8_t used_atan;
 extern b001 S_option;
@@ -3032,7 +3030,6 @@ extern ries_tgs g_restrict_trig_args;
 extern b001 g_explicit_multiply; /* Always show '*' symbol for multiplication */
 
 int ries_register_symbols(int pi_units, int radians);
-void ries_print_weights(void);
 
 #define k_pi (machine.constants[2].v)
 
@@ -3044,7 +3041,7 @@ extern ries_dif k_precision_ulp, k_min_best_match;
 extern ries_dif k_max_match_dist; /* Default is to scale by 0.01 of the target
                                     value */
 extern ries_dif g_init_match_dist, k_vanished_dx, p_ovr;
-extern ries_dif k_sig_loss, k_derivative_margin;
+extern ries_dif k_sig_loss;
 
 /* Rust derives search and display limits from the configured ABI. */
 #ifdef RIES_VAL_LDBL
@@ -3053,7 +3050,6 @@ const int ries_mantissa_bits = LDBL_MANT_DIG;
 const int ries_mantissa_bits = DBL_MANT_DIG;
 #endif
 extern int k_nominal_digits, k_usable_digits;
-extern double rv_maxint;
 
 /* Variables used by the search algorithm */
 
@@ -3912,44 +3908,8 @@ void ries_evaluate_argument(symbol *expr)
   ries_eval_result(expr, value, dx, tag, err, sp, cost, k_usable_digits, write_output);
 }
 
-struct search_options {
-  int max_len, anagram, default_margin, narrow, trace, dump;
-};
-
-/* Keep the half-unit addition and boundary comparisons at native precision.
-   Only the derivative and match-distance calculations use double. */
-struct target_info {
-  double value;
-  int magnitude, too_large;
-  const char *scale;
-};
-struct target_info ries_shift_target(double half_unit, char *digits)
+void ries_prepare_search(void *reports)
 {
-  int large = FABS(g_target) > rv_maxint;
-  if (g_enable_output) ries_spfg(digits, 100, 0, k_usable_digits, g_target);
-  g_target += g_target < 0 ? -half_unit : half_unit;
-  return (struct target_info) {
-    (double)g_target, (FABS(g_target) > 1) - (FABS(g_target) < 0.25), large,
-    k_sincos_arg_scale == k_pi ? NULL : g_trig_scale_text
-  };
-}
-
-int ries_margin_status(double margin)
-{
-  if (margin >= 1.0/FABS(g_target)) return -1;
-  return FABS((double)g_target) / margin >= 1.0e15 && sym_attrs['x'].sa_alwd > 1;
-}
-
-void ries_prepare_search(struct search_options *options, double budget, const char *target, void *reports)
-{
-  if (g_enable_output) ries_target_banner(target, k_usable_digits, write_output);
-
-  if (debug_z) ries_print_weights();
-  if (debug_y) {
-    printf("Will stop after generating searchmax=%g expressions\n",
-      budget);
-  }
-
 #ifdef RIES_USE_SA_M64
   /* Test of new Lambert W function in msal_math64.c */
   if (debug_z) {
@@ -3964,10 +3924,6 @@ void ries_prepare_search(struct search_options *options, double budget, const ch
 #endif
 
   init_search_storage(reports);
-  *options = (struct search_options) {
-    MAX_ELEN, g_anagram, k_derivative_margin == 0,
-    g_init_match_dist < 0.001 * g_target, debug_y, debug_0
-  };
 }
 
 /*

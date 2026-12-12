@@ -17,5 +17,4 @@ void ries_print_eval_step(const char *expression, const char *value, double dx, 
 void ries_eval_heading(const uint8_t *expression, const char *target, int digits, ries_output);
 void ries_eval_result(const uint8_t *expression, const char *value, double dx, int tag,
                       int16_t error, int stack, int complexity, int digits, ries_output);
-void ries_target_banner(const char *target, int digits, ries_output);
 #endif
