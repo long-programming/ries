@@ -5,6 +5,7 @@ mod profile;
 mod search;
 mod settings;
 mod symbols;
+mod target;
 mod timing;
 use cli::Cli;
 use libc::{c_char, c_int};
@@ -59,7 +60,7 @@ unsafe fn run(args: &[*mut c_char]) -> c_int {
         ries_missing_target();
         return 1;
     }
-    search::run()
+    search::run(args[0])
 }
 
 #[cfg(unix)]
