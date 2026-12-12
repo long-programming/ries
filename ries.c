@@ -2759,67 +2759,8 @@ variants. */
 /* The size of the memory blocks we use */
 #define ALLOC_SIZE 65536L  /* %%% should be at least 8x the VM page size */
 
-/* -------------- typedefs --------------------------------------------------
-/
-/  Our function validate_types() checks the sized integer types at runtime
-/  and may instruct the user to recompile with -DSHORT_IS_S16, etc. so if
-/  one of these is defined, we use it to explicitly define s16.             */
-#ifdef SHORT_IS_S16
-  typedef short s16;
-# define HAVE_S16
-#elif INT_IS_S16
-  typedef int s16;
-# define HAVE_S16
-#endif
-
-#ifdef INT_IS_S32
-  typedef int s32;
-# define HAVE_S32
-#elif LONG_IS_S32
-  typedef long s32;
-# define HAVE_S32
-#endif
-
-/* Without user override, we just guess. short has been 16-bit on virtually
-/  all C compilers since about 1995, so it's a pretty safe guess.
-/  {2012.0522: If we really wanted to glean the definition from the
-/  environment, the cases I know of so far are:
-/
-/    Per the "stdint.h" in http://code.google.com/p/msinttypes/
-/    Visual Studio 6 and Embedded VC++ 4 have a broken __int16
-/    Use "#if (_MSC_VER < 1300)" and declare typedef signed short int16_t;
-/
-/    Per Markus Milleder, stdint.h is not available prior to 2010.
-/    Use "#if (_MSC_VER < 1600)" to see if stdint is not yet provided
-/    and declare typedef signed __int16 int16_t;
-/
-/    In 2010 (mirabile dictu) MSFT finally added stdint.h
-/
-/    In many other environments, but not all, stdint.h is available.
-/    Various GCC flags might allow figuring out which is which.           */
-#ifndef HAVE_S16
-  typedef signed short s16;
-#endif
-
-#ifndef HAVE_S32
-  typedef signed int s32;
-#endif
-
-/* Similarly, these might be replaced by stdbool.h in the future. We would
-/  need to use #ifdefs and #define overrides.
-/  There are two possible issues:
-/  * As with stdint.h, we need to provide for MSVC (see
-/    stackoverflow.com/questions/8548521/ )
-/  * Defining "true" to a specific numeric value (like "1"), or comparing a
-/    booolean to a specific numeric value, causes failures:
-/      b001 flag1, flag2;
-/      flag1 = true;        // Default option
-/      flag2 = (argc > 2);  // More than two arguments
-/      ...
-/      if (flag1 == flag2)   // FAIL if comparing 1 to __INT_MIN__
-/    Given that our definitions, the stdbool.h version, and old compilers'
-/    implementations may differ, we check for boolean sanity in
-/    validate_types().                                                      */
+/* Native fields shared with the Rust ABI use exact-width integers. */
+typedef int16_t s16;
 typedef int b001;
 #define B_FALSE (1==0)
 #define B_TRUE (1==1)
@@ -3141,7 +3082,7 @@ static void free_verifier(void)
   ries_verifier_free(g_verifier);
 }
 
-ries_val g_target; /* The value for which we are searching */
+ries_val g_target = 1.0; /* The value for which we are searching */
 ries_tgs g_targ_tags; /* The tags for the target value */
 ries_dif g_mag_ulp;/* Magnitude of one base-10 unit in the last place (ulp),
                       used for --mad option */
@@ -3215,12 +3156,8 @@ ries_val k_sincos_max_arg = 1.0;
 ries_val k_sin_clip = (ries_val)0.99999L;
 ries_val k_2pi = (ries_val)6.28318530717958647692528676655900576839433L;
 ries_dif k_eXlim = 690.0;
-ries_dif k_d_nan;
-ries_dif k_d_inf;
-ries_dif k_d_ninf;
 
-ries_dif k_precision_ulp = 0.0;
-ries_dif k_min_best_match = 1.0e-15;
+extern ries_dif k_precision_ulp, k_min_best_match;
 extern ries_dif k_max_match_dist; /* Default is to scale by 0.01 of the target
                                     value */
 ries_dif g_init_match_dist;
@@ -3245,80 +3182,14 @@ ries_dif n_ovr;
 ries_val g_min_equ_val = -9.9e99;
 ries_val g_max_equ_val = 9.9e99;
 
-/* Format strings and precision constants.
-
-The binary formats, and associated precision/significance values, of the
-floating-point types that one is likely to encounter are:
-
-                                          significand
-                                          bin.  decimal
-  IEEE binary64            double          53    15.95
-  8087 80-bit extended     long double     64    19.27
-  double-double                           107    31.21
-  IEEE binary128           quad           113    34.01
-
-The following variables (k_xxx_digits and fmt_g_xxx) are variables
-initialized at runtime because at some point in the future, RIES might
-support one of the higher precisions, selectable at runtime -- and also,
-there might be a new option to select the number of digits that are
-considered "nominal" and "usable", and how many get printed.
-
-*/
-
-/*
-significant digits constants, pre-initialized for IEEE binary64.
-
-The number of "nominal" digits is the significand (decimal) value above,
-rounded to an integer.
-
-The number of "usable" digits is based on the this and our choice of
-k_sig_loss to limit loss of significance. k_sig_loss is 0.01 by default,
-which is 10^-2 so we lose 2 digits of significance.
-
-NOTE: If RIES_VAL_LDBL (or some other precision) is defined, these will get
-set to different values at runtime in init.formats()
- */
-
-int k_nominal_digits = 17;
-int k_usable_digits = 15;
-ries_dif k_ulp = 0.0625;
-float k_mantissa_bits;
-
-ries_val rv_maxint;  /* Largest integer that we can rely on measuring */
-
-/* Formatting strings, pre-initialized for IEEE binary64. 'nominal'
-and 'usable' are as defined above. Note that some binary formats
-(anything that is not compiler-native, like double-double) will not
-use these format strings, but instead only use the k_xxx_digits values
-above, because the library xxprintf() functions only work with
-compiler-native formats.
-
-The 'fixed' strings are designed for fitting any value in a fixed
-number of characters, so output lines up in neat columns. This has to
-be 6 characters wider than the number of significant figures: 1 for
-the sign, 1 for the decimal point, and 4 for an exponent like "e+27"
-or "e-05". These strings from the output of "ries 2.5063 -DG" serve
-as examples:
-
- |123456789.123456789.1| <- 21 characters wide
- +---------------------+ left-justified printf format: "%-21.15g"
- |748.729680171193     | common case: 1+15 = 16 characters
- |0.470252846911253    | leading zero: 1+1+15 = 17 characters
- |-0.000131760338472132| sign and 4 leading zeros: 1+1+1+3+15 = 21 characters
- |-5.80064296934474e-05| sign, decmial, 'e', sign and exponent: 1+1+15+1+1+2
- +---------------------+
-
-*/
-#define FMT_STR_SIZE 32
-char fmt_g_nominal[FMT_STR_SIZE];   /* e.g. "%.17g" */
-char fmt_g_nom_fixed[FMT_STR_SIZE]; /* e.g. "%-23.17g" */
-
-char fmt_g_usable[FMT_STR_SIZE];    /* e.g. "%.15g" */
-char fmt_g_usa_fixed[FMT_STR_SIZE]; /* e.g. "%-21.15g" */
-
-char fmt_g_diff[FMT_STR_SIZE];      /* e.g. "%.7g" */
-char fmt_g_dif_fixed[FMT_STR_SIZE]; /* e.g. "%-13.7g" */
-
+/* Rust derives search and display limits from the configured ABI. */
+#ifdef RIES_VAL_LDBL
+const int ries_mantissa_bits = LDBL_MANT_DIG;
+#else
+const int ries_mantissa_bits = DBL_MANT_DIG;
+#endif
+extern int k_nominal_digits, k_usable_digits;
+extern double rv_maxint;
 
 /* Variables used by the search algorithm */
 ries_val  best_match;
@@ -3399,14 +3270,10 @@ extern symbol *g_find_expr[];
 
 /* -------------- prototypes ---------------------------------------------- */
 
-void ieee_paranoia(void);
-void init_formats(void);
 void show_version(const char *profile);
 void brief_help(void);
 
-void ries_strncpy(char * to, char * fr, int n);
 ries_val ries_intpow(ries_val x, int p);
-void ries_to_digits(ries_val x, char *s, int *expn, int *sign, int precision);
 void ries_spfg(char *s1, int length, char sign_flag, int precision,
   ries_val x);
 void spfg(int prec, ries_val x);
@@ -3459,7 +3326,6 @@ void show_symset(void);
 void init_numerics(void);
 void init2(void);
 void set_restrict_rat(void);
-void validate_types(void);
 ries_tgs guess_valtype(ries_val v);
 
 /* -------------- functions ----------------------------------------------- */
@@ -3493,19 +3359,6 @@ void brief_help(void)
 
 /* -------------- formatting and conversion ------------------------------- */
 
-/* Copy a string as if by strncpy */
-void ries_strncpy(char * to, char * fr, int n)
-{
-  int i;
-  for(i=0; (i<n) && fr[i]; i++) {
-    to[i] = fr[i];
-  }
-  /* copy the final 0 if we have room */
-  if (i<n) {
-    to[i] = fr[i];
-  }
-}
-
 #if !defined(RIES_VAL_LDBL) || (LDBL_MANT_DIG == DBL_MANT_DIG && LDBL_MAX_EXP == DBL_MAX_EXP)
 # define RIES_NATIVE_F64
 #elif defined(__linux__) && defined(__GLIBC__) && defined(__x86_64__) && !defined(__ILP32__) \
@@ -3536,12 +3389,12 @@ ries_val ries_intpow(ries_val x, int p)
 #endif
 }
 
-/* This routine returns the first N significant digits of an ries_val
+/* This routine returns the first N significant digits of a finite ries_val
    value. It goes to fairly thorough measures to ensure that rounding
    is done properly. You supply a string with a little bit more than
    the needed amount of space, and (if desired) an integer in which to
    store the exponent. */
-void ries_to_digits(ries_val x, char *s, int *expn, int *sign, int precision)
+static void ries_to_digits(ries_val x, char *s, int *expn, int *sign, int precision)
 {
   int dig1 = precision + 1;  /* number of digits to compute */
 
@@ -3550,17 +3403,6 @@ void ries_to_digits(ries_val x, char *s, int *expn, int *sign, int precision)
   int e;  /* exponent */
   int i, d;
   int sgn;
-
-  if (x <= k_d_ninf) {
-    ries_strncpy(s, (char *) "-inf", precision);
-    return;
-  } else if (x >= k_d_inf) {
-    ries_strncpy(s, (char *) "+inf", precision);
-    return;
-  } else if (!((x > k_d_ninf) && (x < k_d_inf))) {
-    ries_strncpy(s, (char *) "NaN", precision);
-    return;
-  }
 
   sgn = 0;
   if (x < 0.0) {
@@ -3695,10 +3537,9 @@ void spfg(int prec, ries_val x)
 given by the parameter 'prec'. */
 void spff(int prec, ries_val x)
 {
-  char tmp[100]; char fmt[FMT_STR_SIZE];
+  char tmp[100];
   ries_spfg(tmp, 100, 0, prec, x);
-  snprintf(fmt, FMT_STR_SIZE, "%%-%ds", prec+6);
-  printf(fmt, tmp);
+  printf("%-*s", prec+6, tmp);
 }
 
 #ifdef RIES_USE_SA_M64
@@ -4468,171 +4309,6 @@ void print_end(int exit_code)
   exit(exit_code);
 }
 
-/* Cross-reference to the initialization functions:
-/
-/ validate_types: verifies that s16 is actually 16-bit, etc.
-/ init_formats (aka check_precision, check_types): measures the precision
-/   of the ries_val floating-point type
-/ init_numerics: calculates the values of pi, e, phi, etc.
-/
-*/
-
-/* ieee.paranoia tries to check for IEEE-compliant compile options. Some optiona
-   (such as those mentioned in the error printfs), make it hard to detect
-   overflow, roundoff, etc. For background see:
-
-     www.gnu.org/software/libc/manual/html_node/Infinity-and-NaN.html
-     gcc.gnu.org/onlinedocs/gcc/Optimize-Options.html
- */
-void ieee_paranoia(void)
-{
-  ries_dif a1;
-
-#ifdef __FAST_MATH__
-  fprintf(stderr,
-    "RIES does not work when compiled with the --ffast-math option.\n");
-  exit(-1);
-#endif
-
-  /*
-  Detect IEEE NaN compliance, by generating a NaN and trying to detect it in
-  the manner supported by IEEE 754: a NaN is defined to be "unordered", i.e. it
-  is not equal to, greater than, or less than anything, including even itself.
-
-  Note that in most GCC implementations, the C99 isnan() function exists but
-  is merely defined by a macro, e.g.:
-
-    static __inline__ int __inline_isnanf( float __x ) { return __x != __x; }
-
-  We create a NaN by generating an oveflow value and subtracting it from
-  itself.
-  */
-
-  /* Generate an overflow value by starting with 2 and self-squaring 100
-     times. This overflows if the exponent field is less than 100 bits. */
-  for(k_d_inf=2.0,a1=1.0; a1<100.0; k_d_inf*=k_d_inf,a1++) { }
-  k_d_ninf = 0.0 - k_d_inf;
-
-  /* Subtract this overflowed value from itself: inf-inf is NaN. */
-  k_d_nan = k_d_inf - k_d_inf;
-
-  /* By definition, a NaN is not equal to itself. */
-  if (k_d_nan != k_d_nan) {
-    /* printf("detected NaN\n"); */
-  } else {
-    /* printf("did not detect NaN\n"); */
-    fprintf(stderr,
-"RIES does not work when compiled with options that prevent full IEEE 754\n"
-"compliance, such as the GCC compiler options --ffast-math, -ffinite-math-only,\n"
-"and -funsafe-math-optimizations.\n");
-    exit(-1);
-  }
-}
-
-/* init.formats measures available precision and sets the formatting strings
-   and other values used to format and print numbers.
-     For initialization of constants like pi and e, see init_numerics */
-void init_formats(void)
-{
-  float digits_usable, digits_nominal;
-  ries_val a1, a2, k0, k1, k2;
-  const char * gstr;
-
-  k0 = 0.0; k1 = 1.0; k2 = 2.0;
-  /* The following loop looks for overflow and roundoff error, and counts
-     the number of significant bits. There are several ways computer
-     arithmetic can fail; this code tests three of them:
-   - Normal signed integers will "wrap around" and become negative, failing
-     the "a1>k0" test.
-   - Floating-point numbers overflow to Infinity; this is caught by the
-     "a1-a1==0" test (because Infinity-Infinity is a NaN).
-   - Normal floating-point numbers eventually reach a point where they are
-     so large that adding 1 to X then subtracting X rounds off to 0 (or
-     perhaps 2 or a larger power of 2). The "a2-a1==k1" test catches this.
-   - Arbitrary-precision types might be able to continue intil we fill
-     available memory, or there might be some numerical oddity that our
-     other tests miss. The "k_mantissa_bits<256" test catches these cases.
-   - Dekker-style "double-double" arithmetic manages to pass all of the
-     above tests when working with powers of 2. Therefore, rather than
-     just doubling a1 each time through, every other time we add 2 so that
-     when expressed in binary the mantissa has a "10101010..." pattern. */
-  a1 = k2;           /*  2 */
-  a2 = a1 + k1;      /*  3 */
-  k_mantissa_bits = 1;
-  rv_maxint = 1.0;
-  while ((a2-a1 == k1) && (a1>k0) && (a1-a1==0) && (k_mantissa_bits < 666)) {
-    a1 = a1 + a1;    /*  4  20   84  340 */
-    a2 = a1 + 1;     /*  5  21   85  341 */
-    k_mantissa_bits++;
-    if ((a2-a1 == k1) && (a1>k0) && (a1-a1==0) && (k_mantissa_bits < 666)) {
-      a1 = a1+a1+k2; /* 10  42  170  682 */
-      a2 = a1 + 1;   /* 11  43  171  683 */
-      k_mantissa_bits++;
-    }
-    rv_maxint *= 2.0;
-  }
-  rv_maxint /= 4.0;
-
-  /* NOTE: Cannot use test debug_z flag here because args have not
-     been parsed yet */
-#ifdef RIES_DEBUG_FORMATS
-  printf("init.formats: got %d mantissa bits\n", (int) k_mantissa_bits);
-#endif
-  /* Make sure the answer is "sane" */
-  if ((int)k_mantissa_bits < 20) {
-    printf("init.formats: Precision seems to be only %d binary bits; RIES cannot proceed.\n", (int) k_mantissa_bits);
-    print_end(-1);
-  }
-  if (k_mantissa_bits > (float)(sizeof(ries_val))*9.0) {
-    printf("init.formats: ries_val seems to have %d binary bits, but only uses %d bits!\n",
-      (int) k_mantissa_bits, (int) (sizeof(ries_val) * 8));
-    print_end(-1);
-  }
-  if (k_mantissa_bits > 256.0) {
-    k_mantissa_bits = 256.0;
-  }
-  /* Compute size of the ULP (unit in the last place) for values in
-     [0.5..1.0) */
-  k_ulp = 0.5;
-  for(a1=0.5; a1<k_mantissa_bits; a1+=1.0) {
-    k_ulp *= 0.5;
-  }
-  digits_nominal = (k_mantissa_bits+1.0f) / 3.321928f;
-  digits_usable = (k_mantissa_bits-3.0f) / 3.321928f;
-  k_nominal_digits = (int)floor(digits_nominal + 1.0);
-  k_usable_digits = (int)floor(digits_usable);
-#ifdef RIES_DEBUG_FORMATS
-  printf("  nominal: %f -> %d\n", digits_nominal, k_nominal_digits);
-  printf("   usable: %f -> %d\n", digits_usable, k_usable_digits);
-#endif
-
-  if (sizeof(long double) == sizeof(ries_val)) {
-    gstr = "Lg";
-  } else {
-    gstr = "g";
-  }
-
-  snprintf(fmt_g_nominal, FMT_STR_SIZE, "%%.%d%s", k_nominal_digits, gstr);
-  snprintf(fmt_g_nom_fixed, FMT_STR_SIZE,
-                     "%%-%d.%d%s", k_nominal_digits+6, k_nominal_digits, gstr);
-  snprintf(fmt_g_usable, FMT_STR_SIZE,
-                                             "%%.%d%s", k_usable_digits, gstr);
-  snprintf(fmt_g_usa_fixed, FMT_STR_SIZE,
-                       "%%-%d.%d%s", k_usable_digits+6, k_usable_digits, gstr);
-  snprintf(fmt_g_diff, FMT_STR_SIZE, "%%.%dg", k_usable_digits-8);
-  snprintf(fmt_g_dif_fixed, FMT_STR_SIZE,
-                            "%%-%d.%dg", k_usable_digits-2, k_usable_digits-8);
-
-#ifdef RIES_DEBUG_FORMATS
-  printf("formats: fmt_g_nominal '%s', fmt_g_nom_fixed '%s'\n",
-    fmt_g_nominal, fmt_g_nom_fixed);
-  printf("   fmt_g_usable '%s', fmt_g_usa_fixed '%s'\n",
-    fmt_g_usable, fmt_g_usa_fixed);
-  printf("   fmt_g_diff '%s', fmt_g_dif_fixed '%s'\n",
-    fmt_g_diff, fmt_g_dif_fixed);
-#endif
-} /* End of init.formats */
-
 /* check.exit checks to see if it's time to exit after a new match.
    If the g_exact.exit flag is set we exit because we're done. If not,
    then we test to see if best.match is negative. Once best.match becomes
@@ -4799,7 +4475,7 @@ int check_match(expr * lhs, expr * rhs)
     } else {
       if (debug_q) {
         printf("root: ");
-        spfg(k_nominal_digits, root); /* printf(fmt_g_nominal, root); */
+        spfg(k_nominal_digits, root);
         printf("\n");
       }
     }
@@ -4851,7 +4527,7 @@ static void print_index_value(expr *it, size_t ordinal)
   spff(k_nominal_digits, it->val);
   if (it->der) {
     printf(", dx = ");
-    printf(fmt_g_diff, it->der);
+    printf("%.*g", k_usable_digits - 8, it->der);
   }
   printf("\n");
 }
@@ -5156,7 +4832,7 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight,
       if (debug_B & g_dbg_side) {
         bpe->sym[ip] = 0;
         printf("prune partial zero [%s) = ", bpe->sym);
-        spfg(k_usable_digits, curtop); /* printf(fmt_g_usable, curtop); */
+        spfg(k_usable_digits, curtop);
         printf("\n");
       }
       prune_count += 1.0;
@@ -5169,7 +4845,7 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight,
         if (debug_C & g_dbg_side) {
           bpe->sym[ip] = 0;
           printf("prune partial noninteger [%s) = ", bpe->sym);
-          spfg(k_nominal_digits, curtop); /* printf(fmt_g_nominal, curtop); */
+          spfg(k_nominal_digits, curtop);
           printf(" %s", tagname(cttg));
           printf("\n");
         }
@@ -5211,7 +4887,7 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight,
       if (debug_D & g_dbg_side) {
         bpe->sym[ip] = 0; /* Do not display not-yet-exec'd symbols */
         printf("prune partial overflow [%s) = ", bpe->sym);
-        spfg(k_nominal_digits, curtop); /* printf(fmt_g_nominal, curtop); */
+        spfg(k_nominal_digits, curtop);
         printf("\n");
       }
       prune_count += 1.0;
@@ -5233,9 +4909,9 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight,
         bpe->sym[ip] = 0; /* Do not display not-yet-exec'd symbols */
         if (debug_B & g_dbg_side) {
           printf("prune partial dx~=0 [%s) = ", bpe->sym);
-          spfg(k_usable_digits, curtop); /* printf(fmt_g_usable, curtop); */
+          spfg(k_usable_digits, curtop);
           printf(", d/dx = ");
-          printf(fmt_g_diff, ctdx);
+          printf("%.*g", k_usable_digits - 8, ctdx);
           printf(" %s", tagname(cttg));
           printf("\n");
         }
@@ -5251,9 +4927,9 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight,
         bpe->sym[ip] = 0; /* Do not display not-yet-exec'd symbols */
         if (debug_B & g_dbg_side) {
           printf("prune full.1 dx~=0 [%s] = ", bpe->sym);
-          spfg(k_usable_digits, curtop); /* printf(fmt_g_usable, curtop); */
+          spfg(k_usable_digits, curtop);
           printf(", d/dx = ");
-          printf(fmt_g_diff, ctdx);
+          printf("%.*g", k_usable_digits - 8, ctdx);
           printf(" %s", tagname(cttg));
           printf("\n");
         }
@@ -5283,7 +4959,7 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight,
       for(i=0; i<g_num_find_expr; i++) {
         if(symstrcmp(bpe->sym, g_find_expr[i]) == 0) {
           printf(" [%s] = ", bpe->sym);
-          spfg(k_usable_digits, curtop); /* printf(fmt_g_usable, curtop); */
+          spfg(k_usable_digits, curtop);
           if (ctdx != 0) {
             printf(", d/dx = %g", ctdx);
           }
@@ -5296,9 +4972,9 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight,
     if (using_x && (fabs(ctdx) < k_vanished_dx)) {
       if (debug_B & g_dbg_side) {
         printf("prune full.2 dx~=0 [%s) = ", bpe->sym);
-        spfg(k_usable_digits, curtop); /* printf(fmt_g_usable, curtop); */
+        spfg(k_usable_digits, curtop);
         printf(", d/dx = ");
-        printf(fmt_g_diff, ctdx);
+        printf("%.*g", k_usable_digits - 8, ctdx);
         printf(" %s", tagname(cttg));
         printf("\n");
       }
@@ -5340,7 +5016,7 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight,
       if (res1 == 0) {
         if (debug_E & g_dbg_side) {
           printf("reject [%s] = ", bpe->sym);
-          spfg(k_usable_digits, curtop); /* printf(fmt_g_usable, curtop); */
+          spfg(k_usable_digits, curtop);
           printf(" (duplicate value)\n");
         }
         /* A duplicate still counts as a generated expression. */
@@ -5350,10 +5026,10 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight,
         printf("ge_2 inserted ");
         expr_print_infix(bpe->sym, 0);
         printf(" = ");
-        spfg(k_usable_digits, curtop); /* printf(fmt_g_usable, curtop); */
+        spfg(k_usable_digits, curtop);
         if (ctdx != 0) {
           printf(", d/dx = ");
-          printf(fmt_g_diff, ctdx);
+          printf("%.*g", k_usable_digits - 8, ctdx);
         }
         printf(" %s", tagname(cttg));
         printf(" {%d}\n", bpe->cplx);
@@ -5438,39 +5114,15 @@ void show_symset(void)
   ries_print_symbols(symbols, write_output);
 }
 
-/* Initialize numerics (values of constants)
-   For initialization of printf format strings, see init_formats */
+/* Initialize transcendental constants. */
 void init_numerics(void)
 {
   if (debug_z) {
     printf("init_num: nominal %d digits, usable %d\n",
       k_nominal_digits, k_usable_digits);
+    printf("init_num: ulps are %g, %g ; kmbm=%g\n",
+           k_precision_ulp, k_precision_ulp * 0.5, k_min_best_match);
   }
-
-  {
-#ifdef REDUNDANT_ULP_INIT
-    /* Figure out the size of the ULP (unit in least position), used to
-       auto-compute some of the constants used for precision, rounding,
-       overflow, and tautology handling. */
-    ries_val k14 = 181.0 / 128.0; /* Approximately sqrt(2) */
-    ries_val ulp = 1.0;  /* Unit in the Last Place */
-    ries_val sum = k14 + ulp;
-    while (sum != k14) {
-      ulp = ulp / 2.0;
-      sum = k14 + ulp;
-    }
-    k_precision_ulp = (ries_dif) ulp;
-#endif
-    k_precision_ulp = 2.0 * k_ulp;
-    /* Before 20120102, RIES was setting k_min_best.match to 1.0e-15,
-       which is 9.0072 times the ULP of IEEE binary64. */
-    k_min_best_match = 9.0072 * (ries_dif) k_precision_ulp;
-    if (debug_z) {
-      printf("init_num: ulps are %g, %g ; kmbm=%g\n",
-               k_precision_ulp, k_ulp, k_min_best_match);
-    }
-  }
-
 
   /* Initialize the transcendental constants */
 
@@ -5691,73 +5343,6 @@ int ries_trig_value(char *input, int cycles, char *digits)
   return 1;
 }
 
-/* We use precise and sized datatypes (e.g. 16-bit integer), and
-/  in some cases (old compilers) we need to define these with a custom
-/  typedef. This function makes sure the definitions work the way we need
-/  and complains if not. We can also tell the user which ifdef flag to
-/  use when re-compiling.                                                   */
-void validate_types(void)
-{
-#ifdef VT_TEST_CMP1
-  {
-    int i; unsigned u;
-    i = 1; u = ((unsigned) -2);
-    printf("i %08x  u %08x\n", i, u);
-    printf("cmp1 %s\n", (u<i) ? "T" : "nil");
-    printf("cmp1 %s\n", (((signed)u)<i) ? "T" : "nil");
-    printf("cmp1 %s\n", (u<((unsigned)i)) ? "T" : "nil");
-  }
-#endif
-
-  b001 flag1, flag2;
-  flag1 = B_TRUE;
-  flag2 = (1==1);
-
-  if (flag1 == flag2) {
-    /* All is well */
-  } else {
-    /* Non-standard compiler and/or non-standard definition of B_TRUE: This
-    /  happens if "b001" is int, "B_TRUE" is 1, and "(1==1)" is __INT_MIN__,
-    /  or something similar. */
-    printf("validate_types: B_TRUE does not match (1==1).\n");
-    print_end(-1);
-  }
-
-  if (sizeof(s16) != 2) {
-    printf("validate_types: s16 is not 2 bytes (got %d).\n",
-      (int) sizeof(s16));
-    if (sizeof(short) == 2) {
-      printf(
-        "  To fix this error, compile RIES with the flag -DSHORT_IS_S16\n");
-    } else if (sizeof(int) == 2) {
-      printf(
-        "  To fix this error, compile RIES with the flag -DINT_IS_S16\n");
-    } else {
-      printf(
-        "  (presently, sizeof(short)==%d and sizeof(int)==%d)\n",
-        (int) sizeof(short), (int) sizeof(int));
-    }
-    print_end(-1);
-  }
-
-  if (sizeof(s32) != 4) {
-    printf("validate_types: s32 is not 4 bytes (got %d).\n",
-      (int) sizeof(s32));
-    if (sizeof(int) == 4) {
-      printf(
-        "  To fix this error, compile RIES with the flag -DINT_IS_S32\n");
-    } else if (sizeof(long) == 4) {
-      printf(
-        "  To fix this error, compile RIES with the flag -DLONG_IS_S32\n");
-    } else {
-      printf(
-        "  (presently, sizeof(int)==%d and sizeof(long)==%d)\n",
-        (int) sizeof(int), (int) sizeof(long));
-    }
-    print_end(-1);
-  }
-} /* End of validate.types */
-
 /* Try to make a guess as to whether a value is integer or rational.
    Due to the main purpose of the rational tags (filtering the types of
    arguments to transcendental functions) we only count it as rational
@@ -5789,11 +5374,30 @@ ries_tgs guess_valtype(ries_val v)
 
 void ries_engine_begin(char *program)
 {
-  validate_types();
-  ieee_paranoia();
-  init_formats();
+  /* Check the native compiler's arithmetic before any search or parsing. */
+#ifdef __FAST_MATH__
+  fprintf(stderr, "RIES does not work when compiled with the --ffast-math option.\n");
+  exit(-1);
+#endif
+  volatile double nan_value = NAN;
+  if (nan_value == nan_value) {
+    fprintf(stderr,
+"RIES does not work when compiled with options that prevent full IEEE 754\n"
+"compliance, such as the GCC compiler options --ffast-math, -ffinite-math-only,\n"
+"and -funsafe-math-optimizations.\n");
+    exit(-1);
+  }
+#ifdef RIES_DEBUG_FORMATS
+  const char *format = sizeof(long double) == sizeof(ries_val) ? "Lg" : "g";
+  const int n = k_nominal_digits, u = k_usable_digits;
+  printf("init.formats: got %d mantissa bits\n", ries_mantissa_bits);
+  printf("  nominal: %f -> %d\n", (ries_mantissa_bits+1.0f)/3.321928f, n);
+  printf("   usable: %f -> %d\n", (ries_mantissa_bits-3.0f)/3.321928f, u);
+  printf("formats: fmt_g_nominal '%%.%d%s', fmt_g_nom_fixed '%%-%d.%d%s'\n", n, format, n+6, n, format);
+  printf("   fmt_g_usable '%%.%d%s', fmt_g_usa_fixed '%%-%d.%d%s'\n", u, format, u+6, u, format);
+  printf("   fmt_g_diff '%%.%dg', fmt_g_dif_fixed '%%-%d.%dg'\n", u-8, u-2, u-8);
+#endif
   g_argv0 = program;
-  g_target = 1.0;
 }
 
 void ries_missing_target(void)
