@@ -118,10 +118,14 @@ impl Stack {
     }
 
     #[inline]
-    pub fn peek(&self) -> (Operand, u16) {
+    pub fn top(&self) -> Option<(Operand, u16)> {
         let Position { top, depth } = self.position(self.action_len);
-        assert!(depth != 0, "peek requires an evaluated prefix");
-        let value = unsafe { *self.values.add(top.into()) };
+        (depth != 0).then(|| (unsafe { *self.values.add(top.into()) }, depth))
+    }
+
+    #[inline]
+    pub fn peek(&self) -> (Operand, u16) {
+        let (value, depth) = self.top().expect("peek requires an evaluated prefix");
         if let Some(trace) = self.trace {
             unsafe { trace(5, (depth - 1).into(), 0, 0, &value) };
         }

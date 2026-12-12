@@ -3085,8 +3085,6 @@ ries_val g_target = 1.0; /* The value for which we are searching */
 ries_tgs g_targ_tags; /* The tags for the target value */
 ries_dif g_mag_ulp;/* Magnitude of one base-10 unit in the last place (ulp),
                       used for --mad option */
-ries_val exec_x;   /* the value exec() uses for 'x' symbol (differs from
-                      g.target during Newton iteration) */
 
 b001 got_exact;
 stats_count g_num_matches;
@@ -3266,13 +3264,11 @@ double ries_elapsed(void);
 int ries_memory_sample(size_t, long, long *, long *, double, double);
 
 void ms_init(metastack *ms);
-ries_val ms_peek(metastack *ms, ries_dif *diff, ries_tgs * tag, s16 *sptr);
 
 double arctan2(double a, double b);
 long double arctan2l(long double a, long double b);
 
 
-symbol * symstrsym(symbol * exp1, symbol sym);
 unsigned int symstrlen(symbol * s);
 int symstrcmp(symbol * a, symbol * b);
 int symstrncpy0(symbol *to, symbol *from, int len);
@@ -3728,18 +3724,6 @@ void ms_init(metastack *ms)
                        MS_STK_MAX, MS_UV_MAX, MS_UNDO_MAX, debug_m ? stack_trace : NULL };
 }
 
-ries_val ms_peek(metastack *ms, ries_dif *diff, ries_tgs *tag, s16 *sptr)
-{
-  struct ries_position pos = ms->history[ms->state.action_len];
-  size_t top = pos.depth - 1;
-  struct ries_operand *v = &ms->values[pos.top];
-  if (diff) { *diff = v->dx; }
-  if (tag) { *tag = v->tag; }
-  if (sptr) { *sptr = (s16)top; }
-  if (debug_m) { printf("peek %zu %g (%g)%x\n", top, dbl(v->value.v), v->dx, v->tag); }
-  return v->value.v;
-}
-
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Sources and notes related to special functions and their algorithms.
@@ -4007,7 +3991,7 @@ static void init_machine(void)
   machine.constants[4].v = k_sincos_max_arg;
   machine.constants[5].v = (ries_val)0.99999L;
   machine.constants[6].v = (ries_val)-0.367879441171442321595523770161460867445811L; /* -1/e */
-  machine.x=&exec_x; machine.x_tag=&g_targ_tags;
+  machine.x=&g_target; machine.x_tag=&g_targ_tags;
   machine.exp_restrict=g_restrict_exponents; machine.trig_restrict=g_restrict_trig_args;
   machine.default_scale=!!g_trig_scale_default;
 #if defined(RIES_NATIVE_F64)
@@ -4044,18 +4028,6 @@ static void format_infix(symbol *expr, char *out, size_t capacity)
       debug_p ? write_output : NULL, MAX_ELEN);
   used_atan1 |= flags & 1;
   used_atan2 |= flags >> 1;
-}
-
-/* symstrsym is like strchr for symbol strings. */
-symbol * symstrsym(symbol * exp1, symbol sym)
-{
-  while((*exp1) && (*exp1 != sym)) {
-    exp1++;
-  }
-  if (*exp1) {
-    return exp1;
-  }
-  return 0;
 }
 
 /* symstrlen is just like strlen, for symbol strings. */
@@ -4146,58 +4118,35 @@ void eqn_print_infix(symbol * lhs, symbol * rhs)
   expr_print_infix(rhs, 0);
 }
 
-/* eval evaluates an expression; useful for retrieving the values of both
-   sides after a match, or for iterating Newton's method. It returns
-   an error if it doesn't evaluate for some reason.
-
-  expr  - The expression to evaluate
-  val   - Pointer to place to store the value (may be 0)
-  dx    - Pointer to place to put the derivative (may be 0)
-  tag   - Pointer to place to put the tags (may be 0)
-  sptr  - Pointer to place to put the final stack pointer value
-  show_work - Nonzero to display work (for -Ds option)
-
-Return value is an error code like ERR_EVAL_TOO_LONG
- */
-struct eval_context {
-  metastack ms;
-  symbol prefix[EXPR_ALLOC];
-  s16 trace;
-};
-
-static short eval_step(void *opaque, unsigned char op, size_t i, int contains_x)
+/* Only the optional diagnostic formatting crosses back into C. */
+static void trace_eval(const symbol *expr, size_t len, const struct ries_operand *v, s16 index)
 {
-  struct eval_context *ctx = opaque;
-  s16 err = ries_step(&machine, &ctx->ms.state, op, contains_x);
-  if (!err && ctx->trace) {
-    char gscratch[DISPLAY_CAP(MAX_ELEN)];
-    ries_dif dv; ries_tgs tg; ries_val v;
-    ctx->prefix[i] = op;
-    ctx->prefix[i+1] = 0;
-    if (!ctx->ms.history[ctx->ms.state.action_len].depth) { return 0; }
-    format_infix(ctx->prefix, gscratch, sizeof(gscratch));
-    v = ms_peek(&ctx->ms, &dv, &tg, 0);
-    char value[100] = {0};
-    ries_spfg(value, sizeof(value), 0, k_nominal_digits, v);
-    ries_print_eval_step(gscratch, value, dv, tg, k_usable_digits, debug_N, write_output);
-  }
-  return err;
+  symbol prefix[EXPR_ALLOC];
+  char display[DISPLAY_CAP(MAX_ELEN)], value[100] = {0};
+  memcpy(prefix, expr, len);
+  prefix[len] = 0;
+  format_infix(prefix, display, sizeof(display));
+  if (debug_m) stack_trace(5, index, 0, 0, v);
+  ries_spfg(value, sizeof(value), 0, k_nominal_digits, v->value.v);
+  ries_print_eval_step(display, value, v->dx, v->tag, k_usable_digits, debug_N, write_output);
+}
+
+static struct ries_evaluation evaluation(metastack *ms, int show)
+{
+  ms_init(ms);
+  return (struct ries_evaluation){ &machine, &ms->state, display_symbols.effects,
+                                   MAX_ELEN, show || debug_N ? trace_eval : NULL };
 }
 
 s16 eval(symbol *expr, ries_val *val, ries_dif *dx, ries_tgs *tags, s16 *sptr, s16 show_work)
 {
-  struct eval_context ctx;
-  s16 err;
-  if (val) { *val = 0; }
-  if (dx) { *dx = 0; }
-  if (tags) { *tags = 0; }
-  ms_init(&ctx.ms);
-  ctx.trace = show_work || debug_N;
-  err = ries_eval((const char *)expr, display_symbols.effects, MAX_ELEN, &ctx, eval_step);
-  if (!err) {
-    ries_val result = ms_peek(&ctx.ms, dx, tags, sptr);
-    if (val) { *val = result; }
-  }
+  metastack ms;
+  struct ries_evaluation ctx = evaluation(&ms, show_work);
+  struct ries_operand result = {0};
+  s16 err = ries_eval(&ctx, expr, &result, sptr);
+  if (val) *val = result.value.v;
+  if (dx) *dx = result.dx;
+  if (tags) *tags = result.tag;
   return err;
 }
 
@@ -4229,16 +4178,6 @@ static int negative_sqrt_branch(symbol *lhs, symbol *rhs, int announce)
   return 0;
 }
 
-/* Keep the native evaluator's x scoped to one call, including on errors. */
-static s16 eval_at(const symbol *expr, const union ries_raw *x, struct ries_operand *out)
-{
-  ries_val saved = exec_x;
-  exec_x = x->v;
-  s16 err = eval((symbol *)expr, &out->value.v, &out->dx, &out->tag, 0, 0);
-  exec_x = saved;
-  return err;
-}
-
 static void print_newton_value(const union ries_raw *v, int fixed)
 {
   if (fixed) spff(k_nominal_digits, v->v);
@@ -4248,12 +4187,13 @@ static void print_newton_value(const union ries_raw *v, int fixed)
 s16 cv_simplify(symbol *lhs, symbol *rhs, ries_val *root, ries_dif *diff_dx,
                 ries_tgs *tags, int do_newton)
 {
+  metastack ms;
+  struct ries_evaluation ctx = evaluation(&ms, 0);
   struct ries_operand result = {0};
-  s16 err = ries_refine(&machine, lhs, rhs, &result, !g_no_cv_simplify, debug_Q,
-                        do_newton ? eval_at : NULL, debug_n ? print_newton_value : NULL);
+  s16 err = ries_refine(&ctx, lhs, rhs, &result, !g_no_cv_simplify, debug_Q,
+                        do_newton, debug_n ? print_newton_value : NULL);
   *root = result.value.v;
-  if (!do_newton) return eval(rhs, 0, 0, tags, 0, 0);
-  *diff_dx = result.dx;
+  if (do_newton) *diff_dx = result.dx;
   if (tags) *tags = result.tag;
   return err;
 }
@@ -4960,8 +4900,7 @@ void ries_evaluate_argument(symbol *expr)
   ries_tgs tag = 0;
   s16 sp = 0, err;
   int cost = 0;
-  exec_x = g_target;
-  if (symstrsym(expr, 'x')) ries_spfg(value, sizeof(value), 0, k_usable_digits, exec_x);
+  if (strchr((const char *)expr, 'x')) ries_spfg(value, sizeof(value), 0, k_usable_digits, g_target);
   ries_eval_heading(expr, value, k_usable_digits, write_output);
   err = eval(expr, &v, &dx, &tag, &sp, 1);
   if (!err && sp == 0) {
@@ -5129,7 +5068,6 @@ int ries_prepare_search(struct search_options *options, double budget)
     }
     atexit(free_verifier);
   }
-  exec_x = g_target;
 
   if (g_anagram) {
     g_one_sided = B_TRUE;

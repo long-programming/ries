@@ -28,7 +28,6 @@ struct ries_machine {
 };
 /* Before initialization, constants[3..6] hold scale, cycles, sin clip and -1/e. */
 int16_t ries_init_constants(struct ries_machine *, const union ries_raw *, int16_t, double);
-int16_t ries_step(const struct ries_machine *, struct ries_stack *, unsigned char, int);
 struct ries_checks {
   union ries_raw min, max;
   double overflow, vanished;
@@ -39,7 +38,14 @@ struct ries_checks {
   void (*prune)(int, const uint8_t *, const struct ries_operand *);
   void (*visit)(uint8_t *, int16_t, int16_t, const struct ries_operand *, int);
 };
-int16_t ries_refine(const struct ries_machine *, uint8_t *, uint8_t *, struct ries_operand *, int, int,
-                    int16_t (*)(const uint8_t *, const union ries_raw *, struct ries_operand *),
-                    void (*)(const union ries_raw *, int));
+struct ries_evaluation {
+  const struct ries_machine *machine;
+  struct ries_stack *stack;
+  const uint8_t *effects;
+  size_t max_length;
+  void (*trace)(const uint8_t *, size_t, const struct ries_operand *, int16_t);
+};
+int16_t ries_eval(struct ries_evaluation *, const uint8_t *, struct ries_operand *, int16_t *);
+int16_t ries_refine(struct ries_evaluation *, uint8_t *, uint8_t *, struct ries_operand *,
+                    int, int, int, void (*)(const union ries_raw *, int));
 #endif
