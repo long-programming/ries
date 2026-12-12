@@ -3,7 +3,6 @@
 
 #include <stddef.h>
 
-int ries_parse_decimal(const char *input, int (*native)(char *, size_t));
 
 /* Rewrite the two postfix buffers in place. Return the original LHS stack depth,
    or -1 on underflow. The native callbacks evaluate the square-root branch and

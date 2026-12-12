@@ -1,7 +1,7 @@
 //! Process-wide settings shared with the native search during its migration.
 #![allow(non_upper_case_globals)]
+use crate::cli::{Command, OptionId::*};
 use libc::c_int;
-use ries_verify::cli::{Command, OptionId::*};
 
 macro_rules! settings {
     ($ty:ty; $($name:ident = $default:expr),+ $(,)?) => { $(
@@ -44,9 +44,18 @@ settings!(f64;
     k_max_match_dist = -0.01,
     g_min_memory = 0.0,
     g_max_memory = 1.0e20,
+    k_sig_loss = 0.01,
+    k_derivative_margin = 0.0,
+    g_min_matchsize = 0.0,
+    g_mem_bad_ratio = 2.0,
 );
+pub const MAX_FIND_EXPR: usize = 16;
 #[no_mangle]
-pub static mut g_find_expr: [*mut u8; 16] = [std::ptr::null_mut(); 16];
+pub static mut g_find_expr: [*mut u8; MAX_FIND_EXPR] = [std::ptr::null_mut(); MAX_FIND_EXPR];
+#[no_mangle]
+pub static mut g_target_text: *const libc::c_char = std::ptr::null();
+#[no_mangle]
+pub static mut debug_flags: [u8; 128] = [0; 128];
 
 pub unsafe fn apply(command: &Command) -> bool {
     match command.option {

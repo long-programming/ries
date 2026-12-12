@@ -1,5 +1,4 @@
 //! High-precision verification at the C search engine's promotion boundary.
-pub mod cli;
 mod decimal;
 mod display;
 mod eval;
@@ -10,14 +9,13 @@ mod index;
 mod messages;
 mod native;
 mod passes;
-mod profile;
 mod report;
 mod rules;
 mod select;
 mod solve;
 mod structure;
 mod walk;
-use decimal::Decimal;
+pub use decimal::Decimal;
 pub use eval::eval;
 use eval::{eval_with_angles, Angles};
 use rug::Float;
