@@ -4,12 +4,6 @@
 #include <stddef.h>
 
 typedef void (*ries_output)(const uint8_t *, size_t);
-struct ries_symbol_info {
-    uint8_t effect;
-    int16_t weight;
-    const char *name, *description;
-};
-void ries_print_symbols(const struct ries_symbol_info symbols[256], ries_output);
 const char *err_string(int16_t);
 const char *tagname(int);
 void ries_print_eval_step(const char *expression, const char *value, double dx, int tag,

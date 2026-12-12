@@ -2680,7 +2680,6 @@ all three have to be within 10^-6 of each other.
 #   define TAN(x) (tan((x)))
 # endif
   /* You need to use the stand-alone library to get Lambert and Gamma. */
-# define DUMMY_LAMBERT 1
 # define LAMBERTW(x) (0.0)
 # define GAMMA(x) (0.0)
 #endif
@@ -3021,7 +3020,6 @@ extern ries_tgs g_targ_tags;
 extern sym_attr_block sym_attrs[SYMBOL_RANGE];
 extern b001 g_no_cv_simplify;
 uint8_t used_atan;
-extern b001 S_option;
 
 extern ries_tgs g_restrict_subexpr;
 extern ries_tgs g_restrict_exponents;
@@ -3029,7 +3027,6 @@ extern ries_tgs g_restrict_trig_args;
 
 extern b001 g_explicit_multiply; /* Always show '*' symbol for multiplication */
 
-int ries_register_symbols(int pi_units, int radians);
 
 ries_val k_pi = (ries_val)3.14159265358979323846264338327950288419716L;
 
@@ -3101,7 +3098,6 @@ extern symbol *g_find_expr[];
 
 /* -------------- prototypes ---------------------------------------------- */
 
-void brief_help(void);
 
 void ries_spfg(char *s1, int length, char sign_flag, int precision,
   ries_val x);
@@ -3132,8 +3128,6 @@ s16 eval(symbol * expr, ries_val * val, ries_dif * dx, ries_tgs * tags,
          s16 * sptr, s16 show_work);
 void print_end(int exit_code);
 s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 * res1);
-void show_symset(void);
-void init2(void);
 
 /* -------------- functions ----------------------------------------------- */
 
@@ -3515,7 +3509,7 @@ struct ries_machine machine = {
 };
 extern int g_got_target;
 
-static void init_machine(void)
+void init_machine(void)
 {
   union ries_raw target = {.v = g_target};
   machine.constants[3].v = k_sincos_arg_scale;
@@ -3781,20 +3775,6 @@ struct ries_engine ries_search_engine(void)
   search.
 */
 
-void show_symset(void)
-{
-  struct ries_symbol_info symbols[SYMBOL_RANGE] = {0};
-  for (int i = 0; i < SYMBOL_RANGE; i++) {
-    if (i >= 10 && sym_attrs[i].sa_alwd) {
-      const sym_attr_block *s = &sym_attrs[i];
-      symbols[i] = (struct ries_symbol_info) {
-        s->seft, s->sa_wgt, s->sa_name, s->defn ? s->defn : s->desc
-      };
-    }
-  }
-  ries_print_symbols(symbols, write_output);
-}
-
 static void check_constant(const char *name, ries_val value, ries_val reference)
 {
   printf("init_num: %s ", name);
@@ -3804,13 +3784,8 @@ static void check_constant(const char *name, ries_val value, ries_val reference)
   printf(" diff %g\n", dbl(reference - value));
 }
 
-/* Post-arguments initialization: All the command-line arguments have been
-   detected; now we proceed to initialize globals that depend on arguments */
-void init2(void);
-void init2(void)
+void ries_debug_machine(void)
 {
-
-  if (debug_z) {
     printf("Struct sizes:\n");
     printf("  ALLOC_SIZE == %ld\n", ((long) ALLOC_SIZE));
     printf("  candidate verification: Rust/MPFR (at least 256 bits)\n");
@@ -3821,51 +3796,13 @@ void init2(void)
     printf("  sizeof(pe) == %d\n", (int) sizeof(pe));
     printf("  sizeof(metastack) == %d\n", (int) sizeof(metastack));
     printf("  sizeof(expr) == %d\n", (int) sizeof(expr));
-  }
-
-  init_machine();
-  if (debug_z) {
     printf("init_num: nominal %d digits, usable %d\n", k_nominal_digits, k_usable_digits);
     printf("init_num: ulps are %g, %g ; kmbm=%g\n",
            k_precision_ulp, k_precision_ulp * 0.5, k_min_best_match);
     check_constant("k_phi", machine.constants[0].v, (ries_val)1.61803398874989484820458683436563811772030L);
     check_constant("k_e", machine.constants[1].v, (ries_val)2.71828182845904523536028747135266249775724L);
     check_constant("k_pi", k_pi, (ries_val)3.14159265358979323846264338327950288419716L);
-  }
-
-#ifdef DUMMY_LAMBERT
-  if (sym_attrs['W'].sa_alwd) {
-    printf("%s: The Lambert W function 'W' requires the stand-alone maths library.\n",
-      g_argv0);
-    brief_help();
-    print_end(1);
-  }
-#endif
-
-  int registration = ries_register_symbols(k_sincos_arg_scale == k_pi, k_sincos_arg_scale == 1);
-  if (registration == 1) {
-    printf("%s: You must allow at least one constant symbol.\n",
-      g_argv0);
-    if (S_option) {
-      printf("  (Note that the -S option disables all other symbols)\n");
-    }
-    brief_help();
-    print_end(1);
-  }
-
-  if (registration == 2) {
-    printf("%s: You must allow at least one operator symbol.\n", g_argv0);
-    brief_help();
-    print_end(1);
-  }
-
-
-  if (g_target == 0) {
-    fprintf(stderr, "%s: Target number cannot be zero.\n", g_argv0);
-    exit(-1);
-  }
-} /* End of init.2() */
-
+}
 
 void ries_engine_begin(void)
 {
@@ -3892,14 +3829,6 @@ void ries_engine_begin(void)
   printf("   fmt_g_usable '%%.%d%s', fmt_g_usa_fixed '%%-%d.%d%s'\n", u, format, u+6, u, format);
   printf("   fmt_g_diff '%%.%dg', fmt_g_dif_fixed '%%-%d.%dg'\n", u-8, u-2, u-8);
 #endif
-}
-
-void ries_show_symbols(void)
-{
-  show_symset();
-  printf("%s: %s", g_argv0,
-"Exiting now (to do an equation search, omit '-S' or include\n"
-"  symbol names, for example: 'ries 3.14159 -S123456789+/')\n");
 }
 
 #ifdef _WIN32

@@ -90,6 +90,17 @@ impl Inputs {
         })
     }
 
+    pub fn startup(&self, m: &Machine) -> (bool, bool, bool) {
+        native_precision!(m, N, {
+            let scale = N::load(self.scale, m);
+            (
+                scale == N::load(m.constants[2], m),
+                scale == N::new(1., m),
+                N::load(self.target, m) == N::new(0., m),
+            )
+        })
+    }
+
     // Keep all tests near representable boundaries in the search precision.
     // The displayed value and -i cutoff use the unshifted target.
     pub fn shift(&mut self, m: &Machine, half: f64, max_int: f64, precision: i32) -> Target {

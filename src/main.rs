@@ -14,8 +14,6 @@ use std::{process::ExitCode, ptr};
 
 extern "C" {
     fn ries_engine_begin();
-    fn init2();
-    fn ries_show_symbols();
     fn ries_evaluate_argument(expression: *mut u8);
 }
 
@@ -45,9 +43,9 @@ unsafe fn run(args: &[*mut c_char]) -> c_int {
             options::apply(&command, args[0]);
         }
     }
-    init2();
+    options::finish();
     if settings::g_show_ss != 0 {
-        ries_show_symbols();
+        symbols::show();
         return 0;
     }
     if settings::g_eval_expr != 0 && settings::g_num_find_expr > 0 {

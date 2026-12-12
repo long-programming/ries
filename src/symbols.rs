@@ -264,13 +264,19 @@ fn optional(text: Text) -> *const c_char {
     }
 }
 
-#[no_mangle]
-unsafe extern "C" fn ries_register_symbols(pi_units: c_int, radians: c_int) -> c_int {
+pub unsafe fn register(pi_units: bool, radians: bool, lambert: bool) {
+    if !lambert && sym_attrs[b'W' as usize].allowed != 0 {
+        libc::printf(
+            c"%s: The Lambert W function 'W' requires the stand-alone maths library.\n".as_ptr(),
+            g_argv0,
+        );
+        crate::options::usage(1);
+    }
     if sym_attrs[b'x' as usize].allowed != 1 {
         allow(b"x", ries_max_elen);
     }
     let mut groups = std::array::from_fn::<_, 3, _>(|_| Vec::new());
-    let trig = if pi_units != 0 { PI_TRIG } else { TRIG };
+    let trig = if pi_units { PI_TRIG } else { TRIG };
     for &(code, effect, weight, infix, forth, desc, terse, normal) in
         VALUES_AND_UNARY.iter().chain(trig).chain(REMAINING)
     {
@@ -304,16 +310,67 @@ unsafe extern "C" fn ries_register_symbols(pi_units: c_int, radians: c_int) -> c
         display_symbols.forth[i] = op.forth;
     }
     if groups[0].len() < 2 {
-        return 1;
-    } // x needs at least one constant
+        libc::printf(
+            c"%s: You must allow at least one constant symbol.\n".as_ptr(),
+            g_argv0,
+        );
+        if S_option != 0 {
+            libc::printf(c"  (Note that the -S option disables all other symbols)\n".as_ptr());
+        }
+        crate::options::usage(1);
+    }
     if groups[1].is_empty() && groups[2].is_empty() {
-        return 2;
+        libc::printf(
+            c"%s: You must allow at least one operator symbol.\n".as_ptr(),
+            g_argv0,
+        );
+        crate::options::usage(1);
     }
     let limits = std::array::from_fn(|i| sym_attrs[i].allowed);
     let debug = debug_flags[b'x' as usize] != 0;
-    let masks = ries_verify::pruning_rules(&limits, ries_max_elen, radians != 0, debug);
+    let masks = ries_verify::pruning_rules(&limits, ries_max_elen, radians, debug);
     REGISTRY.get_or_init(|| Registry { groups, masks });
-    0
+}
+
+pub unsafe fn show() {
+    use libc::printf;
+    for (effect, title) in [
+        (b'a', c"Explicit values"),
+        (b'b', c"Functions of one argument"),
+        (b'c', c"Functions of two arguments"),
+    ] {
+        printf(
+            c"%s:\n sym seft wght name description\n".as_ptr(),
+            title.as_ptr(),
+        );
+        for (op, symbol) in (&*std::ptr::addr_of!(sym_attrs))
+            .iter()
+            .enumerate()
+            .skip(10)
+        {
+            if symbol.allowed == 0 || symbol.effect != effect {
+                continue;
+            }
+            printf(
+                c"  %c    %c   %2d   %-4s".as_ptr(),
+                op as c_int,
+                c_int::from(effect),
+                c_int::from(symbol.weight),
+                symbol.infix,
+            );
+            let desc = if symbol.definition.is_null() {
+                symbol.description
+            } else {
+                symbol.definition
+            };
+            if !desc.is_null() {
+                printf(c" %s".as_ptr(), desc);
+            }
+            libc::putchar(10);
+        }
+        libc::putchar(10);
+    }
+    printf(c"%s: Exiting now (to do an equation search, omit '-S' or include\n  symbol names, for example: 'ries 3.14159 -S123456789+/')\n".as_ptr(),g_argv0);
 }
 
 // Integer mode can fall back to rational after registration. Preserve the

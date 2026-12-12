@@ -12,6 +12,8 @@ extern "C" {
     static ries_max_elen: i16;
     static ries_math_details: Option<extern "C" fn()>;
     static mut machine: Machine;
+    fn init_machine();
+    fn ries_debug_machine();
 }
 
 #[no_mangle]
@@ -30,6 +32,21 @@ pub unsafe fn initialize() {
     with_inputs(Inputs::initialize);
 }
 
+pub unsafe fn finish() {
+    init_machine();
+    if debug_flags[b'z' as usize] != 0 {
+        ries_debug_machine();
+    }
+    let (pi_units, radians, zero) = with_inputs(|inputs, m| inputs.startup(m));
+    crate::symbols::register(pi_units, radians, ries_math_details.is_some());
+    if zero {
+        let mut err = io::stderr().lock();
+        let _ = err.write_all(CStr::from_ptr(g_argv0).to_bytes());
+        let _ = err.write_all(b": Target number cannot be zero.\n");
+        std::process::exit(-1);
+    }
+}
+
 pub unsafe fn pi_units() {
     with_inputs(|inputs, _| inputs.pi_units());
     g_trig_scale_text = std::ptr::null();
@@ -37,8 +54,7 @@ pub unsafe fn pi_units() {
 
 pub unsafe fn missing_target(program: *const c_char) -> ! {
     printf(c"%s: Please specify a target number.\n\n".as_ptr(), program);
-    brief_help();
-    crate::print_end(1);
+    usage(1);
 }
 
 unsafe fn target(spelling: *mut c_char) -> bool {
@@ -56,14 +72,9 @@ unsafe fn target(spelling: *mut c_char) -> bool {
     true
 }
 
-#[no_mangle]
-pub(crate) extern "C" fn brief_help() {
+pub unsafe fn usage(status: i32) -> ! {
     ries_verify::print_help(emit);
-}
-
-unsafe fn usage() -> ! {
-    brief_help();
-    crate::print_end(-1);
+    crate::print_end(status);
 }
 
 // Preserve argv bytes, including filenames outside UTF-8, on both streams.
@@ -74,7 +85,7 @@ pub unsafe fn apply(cmd: &Command, program: *mut c_char) {
     macro_rules! invalid {
         ($format:expr $(, $arg:expr)*) => {{
             printf($format.as_ptr(), program $(, $arg)*);
-            usage();
+            usage(-1);
         }};
     }
     match cmd.option {
@@ -206,7 +217,7 @@ pub unsafe fn apply(cmd: &Command, program: *mut c_char) {
             };
             let _ = stderr.write_all(&message);
             drop(stderr);
-            usage();
+            usage(-1);
         }
         RenameSymbol | ReweightSymbol | InvalidSymbolName | InvalidSymbolWeight | SymbolNames | SymbolWeights => {
             match cmd.option {
