@@ -11,7 +11,6 @@ pub enum Bound {
     Scale,
 }
 
-#[repr(C)]
 pub struct Inputs {
     pub(crate) target: Raw,
     pub(crate) minimum: Raw,

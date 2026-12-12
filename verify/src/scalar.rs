@@ -20,17 +20,16 @@ pub(crate) use crate::extended::Extended;
 )))]
 pub(crate) use crate::native::software::Extended;
 
-#[repr(C)]
 pub struct Machine {
-    pub constants: [Raw; 19],
+    pub(crate) constants: [Raw; 19],
     pub(crate) x: Raw,
     pub x_tag: i16,
-    pub tags: [i16; 3],
-    pub exp_restrict: i16,
-    pub trig_restrict: i16,
-    pub default_scale: u8,
-    pub format: u8,
-    pub trace: u8,
+    pub(crate) tags: [i16; 3],
+    pub(crate) exp_restrict: i16,
+    pub(crate) trig_restrict: i16,
+    pub(crate) default_scale: u8,
+    pub(crate) format: u8,
+    pub(crate) trace: u8,
 }
 
 impl Machine {

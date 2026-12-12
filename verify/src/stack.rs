@@ -11,7 +11,7 @@ impl Raw {
         const {
             assert!(size_of::<T>() <= 16);
         }
-        let mut raw = Raw([MaybeUninit::uninit(); 16]);
+        let mut raw = Raw([MaybeUninit::new(0); 16]);
         unsafe {
             raw.0.as_mut_ptr().cast::<T>().write_unaligned(v);
         }
