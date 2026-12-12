@@ -132,6 +132,8 @@ fn contradictory_equation_bounds_explain_the_required_order() {
     let max = "--max-equate-value";
     for (args, relation) in [
         ([min, "2", max, "1"], "must be greater than"),
+        ([min, "2", max, "nan"], "must be greater than"),
+        ([max, "2", min, "nan"], "must be less than"),
         ([max, "2", min, "2"], "must be less than"),
     ] {
         let out = command(&binary()).args(args).output().unwrap();

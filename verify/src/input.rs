@@ -1,0 +1,117 @@
+//! Parse CLI values directly in the selected native representation.
+use crate::scalar::{native_precision, Machine, Real};
+use crate::stack::Raw;
+use crate::{format::render, Decimal};
+use std::{ffi::CStr, mem::MaybeUninit};
+
+pub enum Bound {
+    Minimum,
+    Maximum,
+    Cycles,
+    Scale,
+}
+
+#[repr(C)]
+pub struct Inputs {
+    target: Raw,
+    minimum: Raw,
+    maximum: Raw,
+    scale: Raw,
+    cycles: Raw,
+}
+
+fn scan(m: &Machine, text: &CStr) -> Option<Raw> {
+    let mut raw = Raw::new(0_u128);
+    let format = if m.format == 1 { c"%lf" } else { c"%Lf" };
+    let count = unsafe { libc::sscanf(text.as_ptr(), format.as_ptr(), &mut raw as *mut Raw) };
+    (count == 1).then_some(raw)
+}
+
+impl Inputs {
+    const ZERO: Raw = Raw([MaybeUninit::new(0); 16]);
+    pub const EMPTY: Self = Self {
+        target: Self::ZERO,
+        minimum: Self::ZERO,
+        maximum: Self::ZERO,
+        scale: Self::ZERO,
+        cycles: Self::ZERO,
+    };
+
+    pub fn initialize(&mut self, m: &Machine) {
+        native_precision!(m, N, {
+            self.target = N::new(1., m).pack();
+            self.minimum = N::new(-9.9e99, m).pack();
+            self.maximum = N::new(9.9e99, m).pack();
+            self.cycles = self.target;
+        })
+    }
+
+    pub fn pi_units(&mut self) {
+        self.scale = Self::ZERO;
+    }
+
+    // Use a neighboring decimal to detect when --mad's last digit rounds away.
+    pub fn read_target(&mut self, m: &Machine, decimal: Decimal) -> Option<f64> {
+        let mut bytes = decimal.text.into_bytes();
+        bytes.push(0);
+        let last = decimal.last_digit;
+        if !bytes.get(last)?.is_ascii_digit() {
+            return None;
+        }
+        let exact_zero = !bytes[..=last].iter().any(|b| matches!(b, b'1'..=b'9'));
+        let target = scan(m, CStr::from_bytes_with_nul(&bytes).ok()?)?;
+        bytes[last] = if bytes[last] == b'0' {
+            b'1'
+        } else {
+            bytes[last] - 1
+        };
+        let neighbor = scan(m, CStr::from_bytes_with_nul(&bytes).ok()?)?;
+        native_precision!(m, N, {
+            let value = N::load(target, m);
+            let next = N::load(neighbor, m);
+            let inf = N::new(f64::INFINITY, m);
+            if value.abs() >= inf || (!exact_zero && value == N::new(0., m)) {
+                return None;
+            }
+            self.target = target;
+            Some(if next.abs() < inf {
+                (next - value).abs().double()
+            } else {
+                0.
+            })
+        })
+    }
+
+    pub fn set(
+        &mut self,
+        m: &Machine,
+        bound: Bound,
+        text: &CStr,
+        digits: i32,
+    ) -> Result<String, InputError> {
+        let raw = scan(m, text).ok_or(InputError::Number)?;
+        native_precision!(m, N, {
+            let v = N::load(raw, m);
+            let zero = N::new(0., m);
+            let hundred = N::new(100., m);
+            match bound {
+                Bound::Minimum if v < N::load(self.maximum, m) => self.minimum = raw,
+                Bound::Maximum if v > N::load(self.minimum, m) => self.maximum = raw,
+                Bound::Cycles if v > zero && v <= hundred => self.cycles = raw,
+                Bound::Scale if v >= zero && v < hundred => self.scale = raw,
+                _ => return Err(InputError::Range),
+            }
+            let shown = if matches!(bound, Bound::Cycles) {
+                v * N::new(0.5, m)
+            } else {
+                v
+            };
+            Ok(render(m, shown, 100, 0, digits.clamp(1, 35) as usize))
+        })
+    }
+}
+
+pub enum InputError {
+    Number,
+    Range,
+}

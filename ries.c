@@ -2626,9 +2626,6 @@ all three have to be within 10^-6 of each other.
 # endif
 #endif
 
-/* %%% Incomplete: We need a three-stage algorithm: detect what is the
-   precision of long double, check to see what they have requested, then
-   decide which type of float to use, then actually declare things. */
 #ifdef RIES_WANT_LDBL
 # define RIES_VAL_LDBL
 #endif
@@ -2646,7 +2643,6 @@ all three have to be within 10^-6 of each other.
   We include <math.h> etc. first, because msal_math64 still uses part of
   the std math library, and its version info uses printf
  */
-#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2714,37 +2710,9 @@ variants. */
 
 /* -------------- defines ------------------------------------------------- */
 
-#define RIES_VERSION "2026 May 06"
 
 
-/* Maximum number of matches to output. Changed with --max-matches or -n */
-#define DEFAULT_MAX_MATCHES 100
-
-/* Maximum length of a symbolic expression. NOTE: right now it's dimensioned
-   to reflect a normal symbol set. However, in a run with a very limited
-   symbol set the expressions grow in number a lot more slowly as the
-   complexity score and length increase, and therefore a much higher MAX_ELEN
-   would be necessary. The main problem is it affects the size of the
-   list nodes, and therefore the memory footprint of the program. I guess
-   I'll change it later, when I decide how to make the list nodes variable
-   in size.
-
-   %%% It might be possible to fix this by a method similar to that used in
-   rubik2. In the RIES case, we only add an expression to the tree when there
-   is a single item on its FORTH stack, and there is no way to predict if or
-   when a subexpression will ever have a stack depth of 1. However, we could
-   add nodes to an auxiliary list when their MAX_ELEN space is full, then any
-   expressions that come from them would have a predecessor pointer pointing
-   back to the aux. item.
-     For example, suppose ge.2 is at depth 16 and the current partial
-   expression is ep2+3+4+5+6+7+8+. At this point there is no room to add more,
-   and nothing has been put in the tree from this expression yet (except the
-   initial "e"). So, we allocate a node that just contains "ep2+3+4+5+6+7+8+"
-   and start reusing the MAX_ELEN space. Any nodes inserted into the LHS/RHS
-   tree will have their "predecessor" pointer pointing back to the
-   "ep2+3+4+5+6+7+8+" node, so that if they generate a match, the full
-   subexpression can be reconstructed.
-   */
+/* Maximum postfix length, including all operators and operands. */
 #ifdef RIES_MAX_EXPRESSION_LENGTH
 # define MAX_ELEN RIES_MAX_EXPRESSION_LENGTH
 #else
@@ -2810,11 +2778,9 @@ typedef unsigned char symbol;
 #ifdef RIES_VAL_LDBL
   typedef long double ries_val;
 # define RV_SS_FMT "%Lf"
-# define RV_STRTO strtold
 #else
   typedef double ries_val;
 # define RV_SS_FMT "%lf"
-# define RV_STRTO strtod
 #endif
 
 /* A "ries_dif" is the value of a derivative with respect to x (as calculated
@@ -2824,33 +2790,9 @@ typedef unsigned char symbol;
    need not more precise than 3 or 4 decimal digits. */
 typedef double ries_dif;
 
-/* Types of numbers. As the value increases, the labaling is more
-restrictive: TYPE_RAT > TYPE_ALG because the rationals are a subset of
-the algebraic numbers. */
-#define TYPE_NONE 0  /* unknown, i.e. beyond the functions in RIES */
-#define TYPE_TRAN 1  /* "transcendental": includes Gamma[pi], root of x^x=7 */
-#define TYPE_TCEL 2  /* Timothy Chow's "exponential-logarithmic": algebraic
-                        adding the complex exponent and logarithm operations,
-                        equivalently all trig and inverse trig functions, e.g.
-                        pi = -i ln(-1); sin z = (e^(iz)-e^(-iz))/2i; and
-                        arctan(x) = 1/2i ln((x-i)/(x+i) + k */
-#define TYPE_ALG  3  /* Algebraic (roots of any polynomial with algebraic
-                        coefficients), not always constructible */
-#define TYPE_CONS 4  /* Constructible (rationals extended by square root,
-                        nested square roots okay) */
-#define TYPE_RAT  5  /* Rational (integers extended by division) */
-#define TYPE_INT  6  /* Integer (closed under add, subtract, and multiply) */
-typedef s16 ries_tgs; /* tgs-manip */
-#define TAG_INT_P(tg)  ((tg) == TYPE_INT)
-#define TAG_RAT_P(tg)  ((tg) >= TYPE_RAT)
-
-/* Other tags that might be useful in the future:
-  - "blessed rational": This number is irrational, but has been tagged as
-    valid for use in integer-only contexts at the expense of a higher
-    complexity score
-  - "blessed irrational": Similar, for irrationals
-*/
-
+/* Numeric classes are assigned in verify/src/operations.rs. */
+typedef s16 ries_tgs;
+#define TYPE_INT 6
 
 /* Payload stored by the ordered index. Its arena address stays stable. */
 typedef struct expr {
@@ -3056,9 +2998,8 @@ const s16 ries_max_elen = MAX_ELEN;
 
 /* -------------- variables ----------------------------------------------- */
 
-char * g_argv0;    /* Set to argv[0] by main for use by sudden death errors */
+extern const char *g_argv0;
 
-extern double g_levadj;   /* -l adjustment to the default search level */
 
 static uint64_t pair_comparisons;
 static struct ries_index *value_index;
@@ -3068,21 +3009,18 @@ struct ries_search search;
 
 
 
-extern const char *g_target_text;
-static const char *g_trig_scale_text;
-static struct ries_verifier *g_verifier;
+extern const char *g_trig_scale_text;
+extern struct ries_verifier *g_verifier;
 static unsigned long g_verifications;
 
-
-static void free_verifier(void)
-{
-  ries_verifier_free(g_verifier);
-}
-
-ries_val g_target = 1.0; /* The value for which we are searching */
-ries_tgs g_targ_tags; /* The tags for the target value */
-ries_dif g_mag_ulp;/* Magnitude of one base-10 unit in the last place (ulp),
-                      used for --mad option */
+/* The command-line inputs are initialized by Rust before parsing. */
+extern struct { union ries_raw target, minimum, maximum, scale, cycles; } ries_inputs;
+#define g_target (ries_inputs.target.v)
+#define g_min_equ_val (ries_inputs.minimum.v)
+#define g_max_equ_val (ries_inputs.maximum.v)
+#define k_sincos_arg_scale (ries_inputs.scale.v)
+#define k_sincos_max_arg (ries_inputs.cycles.v)
+extern ries_tgs g_targ_tags;
 
 b001 got_exact;
 stats_count g_num_matches;
@@ -3098,11 +3036,9 @@ int used_atan1;
 int used_atan2;
 
 extern b001 S_option;
-extern b001 NOS_options;
-extern b001 g_show_ss;
 
-extern ries_tgs g_restrict_subexpr; /* Set e.g. to TYPE_RAT by -r option */
-extern ries_tgs g_restrict_exponents; /* Set e.g. to TYPE_RAT by -a option */
+extern ries_tgs g_restrict_subexpr;
+extern ries_tgs g_restrict_exponents;
 extern ries_tgs g_restrict_trig_args;
 
 extern b001 g_relative_x;  /* true if X values should be given relative to T */
@@ -3113,40 +3049,21 @@ extern b001 g_explicit_multiply; /* Always show '*' symbol for multiplication */
 int ries_register_symbols(int pi_units, int radians);
 void ries_print_weights(void);
 
-ries_val k_0 = 0.0L;
-ries_val k_1 = 1.0L;
 ries_val k_pi = (ries_val)3.14159265358979323846264338327950288419716L;
 
 /* Constants that parametrize functions */
 
-ries_val k_sincos_arg_scale = 0;
 b001 g_trig_scale_default;
-ries_val k_sincos_max_arg = 1.0;
 
 extern ries_dif k_precision_ulp, k_min_best_match;
 extern ries_dif k_max_match_dist; /* Default is to scale by 0.01 of the target
                                     value */
-ries_dif g_init_match_dist;
-extern b001 g_match_all_digits;
-
-extern ries_dif k_sig_loss;
-
-#define DEFAULT_K_VANISHED_DX 1.0e-6
-ries_dif k_vanished_dx = DEFAULT_K_VANISHED_DX;
-ries_dif k_biggest_safe_target = 10.0 / DEFAULT_K_VANISHED_DX;
-
-extern ries_dif k_derivative_margin;
-ries_dif k_prune_deriv = 1.0e-10;
-
+extern ries_dif g_init_match_dist, k_vanished_dx, p_ovr;
+extern ries_dif k_sig_loss, k_derivative_margin;
 extern ries_dif g_min_matchsize;
 extern b001 g_exact_exit;
 extern b001 g_refinement;
 
-ries_dif p_ovr;
-ries_dif n_ovr;
-
-ries_val g_min_equ_val = -9.9e99;
-ries_val g_max_equ_val = 9.9e99;
 
 /* Rust derives search and display limits from the configured ABI. */
 #ifdef RIES_VAL_LDBL
@@ -3162,10 +3079,7 @@ double best_match; /* verified offsets and the initial radius are binary64 */
 
 long mem_used_KiB;
 extern int out_expr_format;
-#define OF_POSTFIX 0
-#define OF_CONDENSED 1
 #define OF_NORMAL 2
-#define OF_FORTH 3
 
 
 /* Counters used by the memory monitor to estimate how long it should have taken
@@ -3209,7 +3123,6 @@ extern unsigned char debug_flags[128];
 /* -------------- variables used for special commands --------------------- */
 
 extern s16 g_enable_output;  /* Enable normal ries output */
-extern s16 g_eval_expr;
 
 /* For the --find.expression command */
 extern s16 g_num_find_expr;
@@ -3218,10 +3131,8 @@ extern symbol *g_find_expr[];
 
 /* -------------- prototypes ---------------------------------------------- */
 
-void show_version(const char *profile);
 void brief_help(void);
 
-ries_val ries_intpow(ries_val x, int p);
 void ries_spfg(char *s1, int length, char sign_flag, int precision,
   ries_val x);
 void spfg(int prec, ries_val x);
@@ -3259,7 +3170,6 @@ int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton);
 s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 * res1);
 void show_symset(void);
 void init2(void);
-void set_restrict_rat(void);
 
 /* -------------- functions ----------------------------------------------- */
 
@@ -3269,26 +3179,11 @@ void write_output(const uint8_t *text, size_t size)
   fwrite(text, 1, size, stdout);
 }
 
-void show_version(const char *profile)
-{
-#ifdef RIES_VAL_LDBL
-  const char *precision = "long double";
-#else
-  const char *precision = "double";
-#endif
 #ifdef RIES_USE_SA_M64
-  void (*math_details)(void) = msal_version_info;
+void (*const ries_math_details)(void) = msal_version_info;
 #else
-  void (*math_details)(void) = NULL;
+void (*const ries_math_details)(void) = NULL;
 #endif
-  ries_print_version(RIES_VERSION, precision, k_nominal_digits, k_usable_digits,
-                     MAX_ELEN, profile, math_details, write_output);
-}
-
-void brief_help(void)
-{
-  ries_print_help(write_output);
-}
 
 /* -------------- formatting and conversion ------------------------------- */
 
@@ -3299,162 +3194,13 @@ void brief_help(void)
 # define RIES_NATIVE_X87
 #endif
 
-/* Raise a native value to an integer power. Other long-double formats
-   continue to execute at their own precision, including IEEE binary128. */
-ries_val ries_intpow(ries_val x, int p)
-{
-#if defined(RIES_NATIVE_F64)
-  return ries_powi64((double)x, p);
-#elif defined(RIES_NATIVE_X87)
-  ries_val result;
-  ries_powi80(&x, p, &result);
-  return result;
-#else
-  unsigned int n = p < 0 ? 0U - (unsigned int)p : (unsigned int)p;
-  ries_val value = 1;
-  if (p == 2) { return x * x; }
-  while (n) {
-    if (n & 1U) { value *= x; }
-    n >>= 1;
-    if (n) { x *= x; }
-  }
-  return p < 0 ? 1 / value : value;
-#endif
-}
+extern struct ries_machine machine;
 
-/* This routine returns the first N significant digits of a finite ries_val
-   value. It goes to fairly thorough measures to ensure that rounding
-   is done properly. You supply a string with a little bit more than
-   the needed amount of space, and (if desired) an integer in which to
-   store the exponent. */
-static void ries_to_digits(ries_val x, char *s, int *expn, int *sign, int precision)
-{
-  int dig1 = precision + 1;  /* number of digits to compute */
-
-  ries_val r; /* "remainder", the portion not yet turned into digits. */
-  ries_val pw;
-  int e;  /* exponent */
-  int i, d;
-  int sgn;
-
-  sgn = 0;
-  if (x < 0.0) {
-    x = - x;
-    sgn = 1;
-  }
-  if (sign) {
-    *sign = sgn;
-  }
-
-  r = (x<0) ? (-x) : x;
-
-  if (x == 0.0) {
-    /* x == 0.0 */
-    if (expn) {
-      *expn = 0;
-    }
-    for (i = 0; i < precision; i++)
-      s[i] = '0';
-    s[precision] = 0;
-    return;
-  }
-
-  /* First determine the (approximate) exponent. */
-  e = (int) (FLOOR(LOG10(FABS(x))));
-
-  if (e < -300) {
-    r = r * ries_intpow(10.0, 300);
-    pw = ries_intpow(10.0, (e + 300));
-    r = r / pw;
-  } else if (e > 0) {
-    pw = ries_intpow(10.0, e);
-    r = r / pw;
-  } else if (e < 0) {
-    pw = ries_intpow(10.0, -e);
-    r = r * pw;
-  }
-
-  /* Fix exponent if we are off by one */
-  if (r >= 10.0) {
-    r = r / 10.0;
-    e++;
-  } else if (r < 1.0) {
-    r = r * 10.0;
-    e--;
-  }
-
-  if (r >= 10.0 || r < 1.0) {
-    fprintf(stderr, "ries_to_digits: exponent adjust failed (x=%g, r=%g).\n",
-      ((double) x), ((double) r));
-    return;
-  }
-
-  /* Extract the digits */
-  for (i = 0; i < dig1; i++) {
-    d = ((int) r);
-    r = r - ((ries_val) d);
-    r = r * 10.0;
-
-    s[i] = ((char)(((int)'0') + d));
-  }
-
-  /* Fix negative digits. */
-  for (i = dig1-1; i > 0; i--) {
-    if (s[i] < '0') {
-      s[i-1]--;
-      s[i] = ((char)(((int)(s[i])) + 10));
-    }
-  }
-
-  if (s[0] <= '0') {
-    fprintf(stderr, "ries_to_digits: non-positive leading digit.\n");
-    return;
-  }
-
-  /* Round, handle carry */
-  if (s[dig1-1] >= '5') {
-    s[dig1-2]++;
-
-    i = dig1-2;
-    while (i > 0 && s[i] > '9') {
-      s[i] = ((char)(((int)(s[i])) - 10));
-      i--;
-      s[i] = ((char)( ((int)(s[i])) + 1));
-    }
-  }
-
-  /* If first digit is 10, shift everything. */
-  if (s[0] > '9') {
-    e++;
-    for (i = precision; i >= 2; i--) s[i] = s[i-1];
-    s[0] = '1';
-    s[1] = '0';
-  }
-
-  s[precision] = 0;
-  if (expn) *expn = e;
-} /* End of ries_to_digits */
-
-/* Format a native search value with the historical RIES decimal notation. */
+/* Formatting is also used while parsing options, before init_machine. */
 void ries_spfg(char *out, int length, char sign_flag, int precision, ries_val x)
 {
-  char digits[36] = {0};
-  int exponent = 0, negative = 0;
-  if (length <= 0) { return; }
-  if (length < 8) {
-    memset(out, '!', (size_t)length - 1);
-    out[length - 1] = 0;
-    return;
-  }
-  if (!isfinite(x)) {
-    snprintf(out, (size_t)length, "%s", isnan(x) ? "NaN" : (x < 0 ? "-inf" : "+inf"));
-    return;
-  }
-  if (precision < 1) { precision = 1; }
-  if (precision > 35) { precision = 35; }
-  ries_to_digits(x, digits, &exponent, &negative, precision);
-  ries_format_digits(out, (size_t)length, negative ? '-' : (sign_flag == '+' ? '+' : 0),
-                     exponent, digits, (size_t)precision);
+  union ries_raw value = { .v = x };
+  ries_format_native(&machine, out, length, sign_flag, precision, &value);
 }
 
 /* Print a ries_val as if by printf("%.23g", x) where the precision is
@@ -3568,29 +3314,8 @@ void msal_test_spfg(void)
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
   Error codes and strings
 -----------------------------------------------------------------------------*/
-#define ERR_EXEC_DIV_ZERO -1
-#define ERR_EXEC_ROOT_NEG -2
-#define ERR_EXEC_LOG_NEG -3
-#define ERR_EXEC_OVERFLOW -4
-#define ERR_EXEC_TRIG_RANGE -5
-#define ERR_EXEC_TRIG_LOW_DX -6
-#define ERR_EXEC_SIG_LOSS -7
-#define ERR_EXEC_POW_NEG_BASE -8
-#define ERR_EXEC_LOG_BAD_BASE -9
-#define ERR_EXEC_ILLEGAL_SYMBOL -10
-#define ERR_EVAL_TOO_LONG -13
-#define ERR_EVAL_METASTACK_OVERFLOW -14
-#define ERR_EVAL_UNKNOWN_SEFT -15
-#define ERR_EVAL_STACK_OVERFLOW -16
-#define ERR_EVAL_STACK_UNDERFLOW -17
-#define ERR_ES_NULL_EXPRESSION -18
-#define ERR_EC_INCOMPLETE_EXPR -19
-#define ERR_EXEC_ILLEGAL_EXPONENT -20
-#define ERR_EXEC_TRIG_ARGTYPE -21
 #define ERR_EXEC_ILLEGAL_DERIV -22
 #define ERR_EXEC_ZERO_DERIV -23
-/* Add any new ones here */
-#define ERR_UNKNOWN -9999
 
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
   Time measurement, memory allocation, and "thrashing" detection
@@ -3762,6 +3487,8 @@ See OEIS[A30178].
 
 -----------------------------------------------------------------------------*/
 
+#if !defined(__linux__) || !defined(__GLIBC__) || !defined(__x86_64__) || defined(__ILP32__) || defined(RIES_USE_SA_M64) || (!defined(RIES_NATIVE_F64) && !defined(RIES_NATIVE_X87))
+#define RIES_PLATFORM_MATH
 /* Native double and long double atan2 functions.
 
 The man page for atan2 doesn't specify its behaviour when both arguments
@@ -3777,90 +3504,6 @@ long double arctan2l(long double a, long double b)
   if ((a == 0) && (b == 0)) { return 0; }
   return atan2l(a,b);
 }
-
-/*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Notes on transcendental functions:
-
-   sinh
-   sinh(x) = (e^x - e^-x) / 2
-
-   complex natural logarithm
-   cln(z) = ln(cabs(z)) + phase(z) i
-
-   complex exponential
-   cexp(z) = exp(a) (cos b + i sin b)
-
-   complex sine (and sinh)
-   csin(z) = (cexp(i z) - cexp(-i z)) / 2i
-   csin(i z) == i csinh(z)
-
-   csin(z) = (cexp(i z) - cexp(-i z)) / 2i
-           = (cexp(ai - b) - cexp(b - ai)) / 2i
-           = (e^-b (cos a + i sin a) - e^b (cos a - i sin a)) / 2i
-           = (e^-b cos a + i e^-b sin a - e^b cos a + i e^b sin a) / 2i
-           = i 1/2 e^-b cos a - 1/2 e^-b sin a - i 1/2 e^b cos a - 1/2 e^b sin a
-   a + bi  = i 1/2 e^-b cos a - 1/2 e^-b sin a - i 1/2 e^b cos a - 1/2 e^b sin a
-
-   a       =  - 1/2 e^-b sin a - 1/2 e^b sin a
-        bi = i 1/2 e^-b cos a - i 1/2 e^b cos a
-
-   a = - 1/2 e^-b sin a - 1/2 e^b sin a = - sin a cosh b
-   b =   1/2 e^-b cos a - 1/2 e^b cos a = - cos a sinh b
-
-   b = - cos a (e^b - e^-b)/2
-   b 2 / (e^-b - e^b) = - cos a
-   -2 b / (e^-b - e^b) = cos a
-   2 b / (e^b - e^-b) = cos a
-   a = 2 pi K + cos' (2 b / (e^b - e^-b))
-
-   a = - sin a (e^b + e^-b)/2
-   -1 = sin(a)/a (e^b + e^-b)/2
-   -2/(e^b + e^-b) = sin(a)/a
-   - bell(b) = sin(a)/a
-   b = +/- bell' (-sin(a)/a)   [defined only when sin(a)/a < 0]
-
-   +/- bell'(-sin(a)/a) = - cos a sinh(+/- bell'(sin(a)/a))
-
-   2 pi K + cos' (2 b / (e^b - e^-b)) = - cosh b sqrt(1 - (2 b / (e^b - e^-b))^2)
-
-
-
-   More elaborate functions follow. These are the ones that do not
-   come directly out of the closure of the simple operators + - * / ^ v
-   (as is the case for log, exp, sin and cos and their related functions)
-   but from new concepts such as the integral of a function, etc.
-   This includes the standard distribution, the Gamma function,
-   Bessel functions, etc.
-
-
-Gamma function and generalized factorial: most notes and source
-have now been moved to msal_math64.c
-
-
-   binomial coefficients
-   The binomial coefficient "n over k" is:
-
-   bincoef(n,k) = n! / ((n-k)! k!)
-     = exp(lngamma(n) - (lngamma(n-k) + lngamma(k)))
-
-
-Riemann Zeta function: see the implementation in .../zeta/ken-takusagawa
-
-
-Jacobi elliptic functions:
-    Jacobi amplitude am(u,k)  inverse of the Elliptic Integral of the First Kind
-                              (in MMa: JacobiAmplitude[u, k^2])
-    sn(u, k) = sin(am(u, k))
-    cn(u, k) = cos(am(u, k))
-    dn(u, k) = = sqrt(1-(k sn(u,k))^2) = d/du am(u, k)
-
-  Two versions are in function-sources.txt; see also:
-    http://en.wikipedia.org/wiki/Theta_function
-    http://code.google.com/p/elliptic/source/browse/trunk/ellipj.m
-    http://sourceforge.net/projects/asymptote/forums/forum/409349/topic/4725092
-
- */
 
 /* The scalar adapter preserves the selected libm (including msal) and
    serves native long-double representations without a direct Rust backend. */
@@ -3880,6 +3523,7 @@ static int native_math(int op, const union ries_raw *left, const union ries_raw 
     case 'D': out->d = (double)a; break;
     case 'q': out->v = SQRT(a); break;
     case 'F': out->v = FLOOR(a); break;
+    case 'g': out->v = FLOOR(LOG10(a)); break;
     case 'l': out->v = LOG(a); break;
     case 'E': out->v = EXP(a); break;
     case 'B': out[0].v = SIN(a); out[1].v = COS(a); break;
@@ -3905,6 +3549,8 @@ static int angle_slope(const union ries_raw *left, const union ries_raw *right,
   if (!isfinite(*out)) { return ERR_EXEC_ILLEGAL_DERIV; }
   return cross != 0 && *out == 0 ? ERR_EXEC_ZERO_DERIV : 0;
 }
+
+#endif
 
 static void trace_exec(unsigned char op, int do_dx, const struct ries_operand *left,
                        const struct ries_operand *right, const struct ries_operand *result)
@@ -3948,7 +3594,17 @@ static void trace_exec(unsigned char op, int do_dx, const struct ries_operand *l
 
 }
 
-static struct ries_machine machine;
+struct ries_machine machine = {
+#ifdef RIES_PLATFORM_MATH
+  .math = native_math, .angle_slope = angle_slope,
+#endif
+  .native_bytes = sizeof(ries_val),
+#if defined(RIES_NATIVE_F64)
+  .format = (sizeof(ries_val) == sizeof(double))
+#elif defined(RIES_NATIVE_X87)
+  .format = 2
+#endif
+};
 extern int g_got_target;
 
 static void init_machine(void)
@@ -3960,14 +3616,7 @@ static void init_machine(void)
   machine.constants[6].v = (ries_val)-0.367879441171442321595523770161460867445811L; /* -1/e */
   machine.x=&g_target; machine.x_tag=&g_targ_tags;
   machine.exp_restrict=g_restrict_exponents; machine.trig_restrict=g_restrict_trig_args;
-  machine.default_scale=!!g_trig_scale_default;
-#if defined(RIES_NATIVE_F64)
-  machine.format=(sizeof(ries_val) == sizeof(double));
-#elif defined(RIES_NATIVE_X87)
-  machine.format=2;
-#endif
-  machine.native_bytes=sizeof(ries_val);
-  machine.math=native_math; machine.angle_slope=angle_slope;
+  machine.default_scale = k_sincos_arg_scale == k_pi;
   machine.trace=debug_r ? trace_exec : NULL;
   g_targ_tags = ries_init_constants(&machine, g_got_target ? &target : NULL,
                                     g_restrict_subexpr, k_sig_loss);
@@ -4491,9 +4140,6 @@ void init2(void)
     display_symbols.forth[i] = sym_attrs[i].name_forth;
   }
 
-  /* calculate "overflow" (really roundoff error) limits */
-  p_ovr = fabs((ries_dif)g_target) / k_prune_deriv;
-  n_ovr = - p_ovr;
 
   if (g_target == 0) {
     fprintf(stderr, "%s: Target number cannot be zero.\n", g_argv0);
@@ -4502,64 +4148,7 @@ void init2(void)
 } /* End of init.2() */
 
 
-/* The Rust parser supplies a validated, NUL-terminated decimal and the
-   position of its last mantissa digit. Keep both conversions native so
-   --mad can detect a digit that rounds away in this build. */
-int read_native_target(char *text, size_t last)
-{
-  ries_val target, neighbor;
-  errno = 0;
-  target = RV_STRTO(text, NULL);
-  if (!isfinite(target) || (target == 0 && errno == ERANGE)) return 0;
-  text[last] += (text[last] == '0') ? 1 : -1;
-  neighbor = RV_STRTO(text, NULL);
-  g_mag_ulp = isfinite(neighbor) ? (ries_dif) FABS(neighbor - target) : 0;
-  g_target = target;
-  return 1;
-}
-
-void ries_use_pi_units(void)
-{
-  k_sincos_arg_scale = k_pi;
-  g_trig_scale_default = B_TRUE;
-}
-
-/* Native option values are compared and printed at the search precision.
-   Return -1 for a conversion error and 0 for an invalid bound. */
-int ries_equate_value(char *input, int maximum, char *digits)
-{
-  ries_val value;
-  if (!input || sscanf(input, RV_SS_FMT, &value) != 1) return -1;
-  if (maximum) {
-    if (value <= g_min_equ_val) return 0;
-    g_max_equ_val = value;
-  } else {
-    if (value >= g_max_equ_val) return 0;
-    g_min_equ_val = value;
-  }
-  ries_spfg(digits, 100, 0, k_usable_digits, value);
-  return 1;
-}
-
-int ries_trig_value(char *input, int cycles, char *digits)
-{
-  ries_val value;
-  if (!input || sscanf(input, RV_SS_FMT, &value) != 1) return -1;
-  if (cycles) {
-    if (!(value > 0 && value <= 100)) return 0;
-    k_sincos_max_arg = value;
-    value *= 0.5;
-  } else {
-    if (!(value >= 0 && value < 100)) return 0;
-    k_sincos_arg_scale = value;
-    g_trig_scale_text = input;
-    g_trig_scale_default = value == k_pi;
-  }
-  ries_spfg(digits, 100, 0, k_usable_digits, value);
-  return 1;
-}
-
-void ries_engine_begin(char *program)
+void ries_engine_begin(void)
 {
   /* Check the native compiler's arithmetic before any search or parsing. */
 #ifdef __FAST_MATH__
@@ -4584,14 +4173,6 @@ void ries_engine_begin(char *program)
   printf("   fmt_g_usable '%%.%d%s', fmt_g_usa_fixed '%%-%d.%d%s'\n", u, format, u+6, u, format);
   printf("   fmt_g_diff '%%.%dg', fmt_g_dif_fixed '%%-%d.%dg'\n", u-8, u-2, u-8);
 #endif
-  g_argv0 = program;
-}
-
-void ries_missing_target(void)
-{
-  printf("%s: Please specify a target number.\n\n", g_argv0);
-  brief_help();
-  print_end(1);
 }
 
 void ries_show_symbols(void)
@@ -4628,174 +4209,34 @@ struct search_options {
   int max_len, anagram, default_margin, narrow, trace, dump;
 };
 
-int ries_prepare_search(struct search_options *options, double budget)
+/* Keep the half-unit addition and boundary comparisons at native precision.
+   Only the derivative and match-distance calculations use double. */
+struct target_info {
+  double value;
+  int magnitude, too_large;
+  const char *scale;
+};
+struct target_info ries_shift_target(double half_unit, char *digits)
 {
-  ries_val tgt_to_print;
+  int large = FABS(g_target) > rv_maxint;
+  if (g_enable_output) ries_spfg(digits, 100, 0, k_usable_digits, g_target);
+  g_target += g_target < 0 ? -half_unit : half_unit;
+  return (struct target_info) {
+    (double)g_target, (FABS(g_target) > 1) - (FABS(g_target) < 0.25), large,
+    k_sincos_arg_scale == k_pi ? NULL : g_trig_scale_text
+  };
+}
 
-  /* -i option is of no use when X isn't an integer, because X is a
-   * subexpression of all LHS's; demote to rational.*/
-  if (g_restrict_subexpr == TYPE_INT) {
-    if (!(TAG_INT_P(g_targ_tags))) { /* tgs-manip */
-      if (g_enable_output) {
-        printf("ries: Replacing -i with -r because target isn't an integer.\n");
-      }
-      set_restrict_rat();
-      /* g_exact_exit setting is still relevant */
-    } else if (FABS(g_target) > rv_maxint) {
-      if (g_enable_output) {
-        printf("ries: Replacing -i with -r because target is too large.\n");
-      }
-      set_restrict_rat();
-      /* g_exact_exit setting is still relevant */
-    }
-  }
+int ries_margin_status(double margin)
+{
+  if (margin >= 1.0/FABS(g_target)) return -1;
+  return FABS((double)g_target) / margin >= 1.0e15 && sym_attrs['x'].sa_alwd > 1;
+}
 
-  /* Set or adjust target value and match distance cutoffs. */
-  tgt_to_print = g_target; /* Save user-specified value for printing */
-  if (g_match_all_digits) {
-    if (g_mag_ulp > 0) {
-      /* Tweak the target and set a max match distance */
-      k_max_match_dist = g_mag_ulp * 0.5;
-      if (g_target < 0) {
-        g_target -= k_max_match_dist;
-      } else {
-        g_target += k_max_match_dist;
-      }
-      /* In the case where they gave an integer or rational with
-         --match-all-digits, 1/2 of the ULP is added to the target
-         which is therefore rational. */
-      if (g_targ_tags == TYPE_INT) { g_targ_tags = TYPE_RAT; } /* tgs-manip */
-
-      /* For --match-all-digits to make sense the roots should be displayed
-         as absolute numbers, not "x = T + epsilon" */
-      if (g_wide_output == B_FALSE) {
-        g_relative_x = B_FALSE;
-      }
-      /* printf("Setting target: %g and k_max_match.dist %g\n",
-         g_target, k_max_match_dist); */
-    } else {
-      /* %%% We could handle this as "--max-match-distance 0", but it's
-         safer to assume we don't know the exact value of the last digit(s)
-         and therefore cannot match them. */
-      printf(
-        "Ignoring --match-all-digits option because I could not determine\n"
-        "the magnitude of the ULP (unit in the last place).\n"
-      );
-    }
-  }
-
-  if (k_derivative_margin > 0) {
-    /* They selected a specific initial k_vanished.dx */
-    k_vanished_dx = k_derivative_margin;
-  } else if (fabs((ries_dif)g_target) * k_vanished_dx > 0.1) {
-    k_vanished_dx = 0.1 / fabs((ries_dif)g_target);
-    printf("Auto-setting --derivative-margin %g\n", k_vanished_dx);
-  } else if (fabs((ries_dif)g_target) < 1.0e-8) {
-    k_vanished_dx = 0.1 * fabs((ries_dif)g_target);
-    printf("Auto-setting --derivative-margin %g\n", k_vanished_dx);
-  }
-  if (debug_z) {
-    printf("fabs(g_target) == %g; k_vanished_dx == %g;\n",
-            fabs((ries_dif)g_target), k_vanished_dx);
-    printf("fabs(g_target) * k_vanished_dx == %g\n",
-            fabs((ries_dif)g_target) * k_vanished_dx);
-  }
-
-  /* If k_vanished.dx changed, make k_prune.deriv agree */
-  k_prune_deriv = k_vanished_dx / 1.0e4;
-  p_ovr = fabs((ries_dif)g_target) / k_prune_deriv;
-  n_ovr = - p_ovr;
-  if (debug_z) {
-    printf("k_prune_deriv == %g; p_ovr == %g\n", k_prune_deriv, p_ovr);
-  }
-
-  if (k_vanished_dx >= 1.0/FABS(g_target)) {
-    printf(
-"%s: With this --derivative-margin option (%g) and\n"
-"  target value (%g), I cannot compute any expressions.  Either\n"
-"  use a smaller target value, or a derivative margin below %g\n\n",
-        g_argv0, k_vanished_dx, dbl(g_target), 1.0/fabs((ries_dif)g_target));
-    print_end(-1);
-  }
-  if (FABS((ries_dif)g_target) / k_vanished_dx >= 1.0e15) {
-    if (sym_attrs['x'].sa_alwd > 1) {
-      if (k_derivative_margin > 0) {
-        printf(
-"WARNING: Your --derivative-margin option (%g)\n"
-"  is so small that RIES might report tautologies like x/x = 1. To avoid\n"
-"  this warning, use the option -Ox or give a target value smaller than\n"
-"  %g.\n\n",
-          k_derivative_margin, k_biggest_safe_target);
-      } else {
-        printf(
-"WARNING: Your target value is so large that RIES might report tautologies\n"
-"  like x/(x/3) = 3. To avoid this warning, use the option -Ox or give a\n"
-"  target value smaller than %g.\n\n",
-          k_biggest_safe_target);
-      }
-    }
-  }
-
-  if (g_min_matchsize < 0.0) {
-    /* Variable minimum match threshold */
-    g_min_matchsize = fabs((ries_dif)g_target * (-g_min_matchsize));
-  }
-
-  if (k_max_match_dist >= 0) {
-    /* They have set a fixed starting match threshold */
-    g_init_match_dist = k_max_match_dist;
-  } else {
-    /* Variable starting match threshold */
-    g_init_match_dist = fabs((ries_dif)g_target * (-k_max_match_dist));
-  }
+void ries_prepare_search(struct search_options *options, double budget, const char *target)
+{
   best_match = g_init_match_dist;
-  if (debug_q) {
-    printf("Initial match threshold = %g\n", dbl(best_match));
-  }
-  /* Adjust k_min_best.match to accomodate precision and large targets.
-     %%% We do this for large-magnitude targets and for targets close to 0.
-     I still need to look more closely at how I handle SIG_LOSS errors
-     and how that affects operation when the target is close to zero. */
-  if ((FABS(g_target) > 1.0) || (FABS(g_target) < 0.25)) {
-    /* %%% 20170211: The numbers here should be adjusted in such a way that
-       there is a smooth transition when the target goes outside the default
-       range. To check, do commands like "ries 1.001 -Dz | grep kmbm" and
-       "ries 0.249 -Dz | grep kmbm" and note what kmbm is being set to. */
-    k_min_best_match = fabs((ries_dif)g_target) * 8.0 * k_precision_ulp;
-    if (debug_z) {
-      if (FABS(g_target) > 1.0) {
-        printf("Large target, setting kmbm=%g\n", k_min_best_match);
-      } else {
-        printf("Small target, setting kmbm=%g\n", k_min_best_match);
-      }
-    }
-  }
-  /* Match-all-digits searches around a shifted center. Retain the decimal
-     target supplied by the user for all high-precision comparisons. */
-  {
-    g_verifier = ries_verifier_new(g_target_text, g_match_all_digits && g_mag_ulp > 0,
-                    (k_sincos_arg_scale == k_pi) ? NULL : g_trig_scale_text);
-    if (!g_verifier) {
-      fprintf(stderr, "%s: invalid decimal target for verification: %s\n",
-              g_argv0, g_target_text);
-      return 1;
-    }
-    atexit(free_verifier);
-  }
-
-  if (g_anagram) {
-    g_one_sided = B_TRUE;
-  }
-
-  /* --------------------------------------------------------------------------
-               Finished adjusting parameters; start algorithm
-  -------------------------------------------------------------------------- */
-
-  if (g_enable_output) {
-    char target[100] = {0};
-    ries_spfg(target, sizeof(target), 0, k_usable_digits, tgt_to_print);
-    ries_target_banner(target, k_usable_digits, write_output);
-  }
+  if (g_enable_output) ries_target_banner(target, k_usable_digits, write_output);
 
   if (debug_z) ries_print_weights();
   if (debug_y) {
@@ -4821,7 +4262,6 @@ int ries_prepare_search(struct search_options *options, double budget)
     MAX_ELEN, g_anagram, k_derivative_margin == 0,
     g_init_match_dist < 0.001 * g_target, debug_y, debug_0
   };
-  return 0;
 }
 
 /*
