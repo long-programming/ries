@@ -2,14 +2,14 @@
 use std::ffi::{c_char, c_int, CStr};
 use std::io::Write;
 
-type Output = extern "C" fn(*const u8, usize);
+pub(super) type Output = extern "C" fn(*const u8, usize);
 
 unsafe extern "C" {
     fn snprintf(out: *mut c_char, n: usize, format: *const c_char, ...) -> c_int;
 }
 
 // Match the native printf rules for significant digits, exponent signs and rounding.
-fn number(x: f64, format: &CStr, precision: c_int) -> String {
+pub(super) fn number(x: f64, format: &CStr, precision: c_int) -> String {
     let mut buf = [0; 64];
     unsafe {
         snprintf(buf.as_mut_ptr(), buf.len(), format.as_ptr(), precision, x);
@@ -35,7 +35,7 @@ pub struct MatchRow {
     complexity: c_int,
 }
 
-fn spaces(line: &mut Vec<u8>, n: usize) {
+pub(super) fn spaces(line: &mut Vec<u8>, n: usize) {
     line.resize(line.len() + n, b' ');
 }
 
