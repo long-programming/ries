@@ -44,6 +44,7 @@ pub struct Position {
 }
 
 pub struct Stack<'a> {
+    pub(crate) cache: crate::scalar::MathCache,
     values: Box<[Operand]>,
     history: Box<[Position]>,
     pub(crate) action_len: usize,
@@ -63,6 +64,7 @@ impl<'a> Stack<'a> {
             tag: 0,
         };
         Self {
+            cache: Default::default(),
             values: vec![empty; max_actions + 1].into_boxed_slice(),
             history: vec![Position::default(); max_actions + 1].into_boxed_slice(),
             action_len: 0,

@@ -302,13 +302,17 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
         nominal: k_nominal_digits,
         allocation_failure,
     };
+    let mut stack = Stack::new(
+        eval.max_length,
+        (debug[b'm' as usize] != 0).then_some(machine),
+    );
+    if !cfg!(feature = "double") && reports.memory_limit == usize::MAX {
+        stack.cache_powers();
+    }
     let mut engine = Engine {
         checks,
         machine,
-        stack: Stack::new(
-            eval.max_length,
-            (debug[b'm' as usize] != 0).then_some(machine),
-        ),
+        stack,
         index: VALUE_INDEX,
         matching: Matching::new(
             eval,

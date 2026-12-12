@@ -299,9 +299,9 @@ fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(),
                     return Err(TRIG_RANGE);
                 }
                 let (v, other) = match op {
-                    b'S' => a.sin_cos(m),
+                    b'S' => a.sin_cos(m, &mut s.cache),
                     b'C' => {
-                        let (sin, cos) = a.sin_cos(m);
+                        let (sin, cos) = a.sin_cos(m, &mut s.cache);
                         (cos, sin)
                     }
                     _ => (a.math(op, a, m), zero),
@@ -427,7 +427,7 @@ fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(),
                 if b.abs() < cfg(16) {
                     return Err(LOSS);
                 }
-                let v = a.math(b'^', b, m);
+                let v = a.power(b, m, &mut s.cache);
                 if dx {
                     let mut slope = b * num(da) / a;
                     if db != 0. {
@@ -461,7 +461,7 @@ fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(),
                     a = -a;
                     left.v = a;
                 }
-                let v = a.math(b'^', num(1.) / b, m);
+                let v = a.power(num(1.) / b, m, &mut s.cache);
                 if dx {
                     let mut slope = num(da) / (a * b);
                     if db != 0. {
