@@ -1,6 +1,6 @@
 //! Human-readable diagnostics and command-line search messages.
 use crate::report::{number, spaces, Output};
-use std::ffi::{c_char, c_int, CStr};
+use std::ffi::{c_int, CStr};
 use std::io::Write;
 
 // The native arithmetic and stack evaluator return 0 or a negative error code.
@@ -39,15 +39,11 @@ pub(super) fn error(code: i16) -> &'static CStr {
         .unwrap_or(c"Unknown error")
 }
 
-fn tag(code: c_int) -> &'static CStr {
-    [c"none", c"tran", c"elem", c"alg", c"cons", c"rat", c"int"]
+pub(super) fn tag(code: c_int) -> &'static str {
+    ["none", "tran", "elem", "alg", "cons", "rat", "int"]
         .get(code as usize)
         .copied()
-        .unwrap_or(c"none")
-}
-
-pub fn tagname(code: c_int) -> *const c_char {
-    tag(code).as_ptr()
+        .unwrap_or("none")
 }
 
 pub(crate) fn eval_step(
@@ -71,7 +67,7 @@ pub(crate) fn eval_step(
         write!(line, " (d/dx = {})", number(dx, c"%.*g", digits - 8)).unwrap();
     }
     line.push(b' ');
-    line.extend(tag(type_tag).to_bytes());
+    line.extend(tag(type_tag).as_bytes());
     line.push(b'\n');
     emit(&line);
 }
@@ -120,7 +116,7 @@ pub(crate) fn eval_result(
                 number(v.dx, c"%.*g", digits - 8)
             )
             .unwrap();
-            out.extend(tag(v.tag.into()).to_bytes());
+            out.extend(tag(v.tag.into()).as_bytes());
             write!(out, ", complexity = {{{}}}", cost).unwrap();
         }
     }

@@ -1,7 +1,7 @@
 //! Enumerate viable postfix stack-effect sequences in registration order.
+#![forbid(unsafe_code)]
+use crate::report::diag;
 use crate::Stop;
-use libc::{c_int, printf};
-use std::ffi::CStr;
 
 pub(super) struct Config {
     pub weight: [[i16; 2]; 3],
@@ -23,15 +23,16 @@ struct Generator<'a, F> {
 }
 
 impl<F: FnMut(&[u8], &[i16], i16, i16) -> Result<(), Stop>> Generator<'_, F> {
-    fn trace(&self, message: &CStr, len: usize) {
+    fn trace(&self, prefix: &str, len: usize, suffix: &str) {
         if self.cfg.trace {
-            // Every caller supplies a literal with one bounded string conversion.
-            unsafe { printf(message.as_ptr(), len as c_int, self.symbols.as_ptr()) };
+            diag(prefix);
+            diag(&self.symbols[..len]);
+            diag(suffix);
         }
     }
 
     fn walk(&mut self, pos: usize, stack: i16, low: i16, high: i16) -> Result<f64, Stop> {
-        self.trace(c"gf_1 [%.*s)\n", pos);
+        self.trace("gf_1 [", pos, ")\n");
         let mut count = 0.0;
         let len = pos + 1;
         for kind in 0..3 {
@@ -48,16 +49,16 @@ impl<F: FnMut(&[u8], &[i16], i16, i16) -> Result<(), Stop>> Generator<'_, F> {
             let min = low.wrapping_add(lo);
             let max = high.wrapping_add(hi);
             let prune = if height < 1 {
-                Some(c"gf_1 prune [%.*s) stack would underflow\n")
+                Some(") stack would underflow\n")
             } else if i32::from(min) + i32::from(self.cfg.min_symbol) > i32::from(self.cfg.target) {
-                Some(c"gf_1 prune [%.*s) complexity\n")
+                Some(") complexity\n")
             } else if len + height as usize > self.cfg.limit as usize + 1 {
-                Some(c"gf_1 prune [%.*s) stack too high\n")
+                Some(") stack too high\n")
             } else {
                 None
             };
             if let Some(reason) = prune {
-                self.trace(reason, len);
+                self.trace("gf_1 prune [", len, reason);
             }
             self.heights[pos] = height;
             self.arg1[pos] = if kind == 2 {
@@ -70,11 +71,11 @@ impl<F: FnMut(&[u8], &[i16], i16, i16) -> Result<(), Stop>> Generator<'_, F> {
             };
             if height == 1 {
                 if min > self.cfg.target {
-                    self.trace(c"gf_1 [%.*s] min weight too big for expressions\n", len);
+                    self.trace("gf_1 [", len, "] min weight too big for expressions\n");
                 } else if max < self.cfg.target {
-                    self.trace(c"gf_1 [%.*s] max weight too small for expressions\n", len);
+                    self.trace("gf_1 [", len, "] max weight too small for expressions\n");
                 } else {
-                    self.trace(c"gf_1 generating expressions on form [%.*s]\n", len);
+                    self.trace("gf_1 generating expressions on form [", len, "]\n");
                     (self.visit)(&self.symbols[..len], &self.arg1[..len], min, max)?;
                     count += 1.0;
                 }

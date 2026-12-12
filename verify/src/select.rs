@@ -1,4 +1,6 @@
 //! Next-symbol selection for a single postfix stack effect.
+#![forbid(unsafe_code)]
+use crate::report::diag;
 const MAX_WEIGHT: usize = 100;
 
 #[derive(Clone, Copy, Default)]
@@ -84,17 +86,13 @@ impl Alphabet {
     }
 
     pub fn print_weights(&self) {
-        unsafe {
-            libc::puts(c"Symbol weight ranges:\n seft  num  minw  maxw".as_ptr());
-            for (i, [lo, hi]) in self.weight.iter().enumerate() {
-                libc::printf(
-                    c"   %c   %3d   %3d   %3d\n".as_ptr(),
-                    i32::from(b'a') + i as i32,
-                    self.filters[i].all.count_ones() as i32,
-                    i32::from(*lo),
-                    i32::from(*hi),
-                );
-            }
+        diag("Symbol weight ranges:\n seft  num  minw  maxw\n");
+        for (i, [lo, hi]) in self.weight.iter().enumerate() {
+            diag(format!(
+                "   {}   {:3}   {lo:3}   {hi:3}\n",
+                char::from(b'a' + i as u8),
+                self.filters[i].all.count_ones()
+            ));
         }
     }
 }

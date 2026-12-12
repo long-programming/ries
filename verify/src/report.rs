@@ -13,6 +13,10 @@ pub fn emit(text: &[u8]) {
     }
 }
 
+pub(super) fn diag(text: impl AsRef<[u8]>) {
+    emit(text.as_ref());
+}
+
 pub(super) fn short(x: f64) -> String {
     number(x, c"%.*g", 6)
 }

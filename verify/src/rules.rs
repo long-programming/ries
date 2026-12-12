@@ -1,10 +1,6 @@
 //! Redundant postfix patterns and their permitted rewrites.
-use std::ffi::{c_char, c_int, CStr};
-
-unsafe extern "C" {
-    fn printf(fmt: *const c_char, ...) -> c_int;
-}
-
+#![forbid(unsafe_code)]
+use crate::report::diag;
 const SAME: u32 = 0x0001; // K K -
 const ONE: u32 = 0x0002; // 1 -
 const TWO: u32 = 0x0004; // 2 -
@@ -30,74 +26,74 @@ const FIRST_RECIP: u32 = 0x100000; // r <expr> <seft_c_op>
 // A rewrite is valid only when all replacement operators can be used freely.
 // Keep registration order for the rule trace. Only the two pi/trig rules
 // depend on the trigonometric argument scale.
-const RULES: &[(&CStr, u8, u32)] = &[
-    (c"", b'x', RHS),
-    (c"nr", b'n', RECIP),            // [rn] => [nr]
-    (c"", b'n', NEG),                // [nn] => []
-    (c"1", b'r', ONE),               // [1r] => [1]
-    (c"", b'r', RECIP),              // [rr] => []
-    (c"1", b's', ONE),               // [1s] => [1]
-    (c"4", b's', TWO),               // [2s] => [4]
-    (c"s", b's', NEG),               // [ns] => [s]
-    (c"rs", b's', RECIP),            // [rs] => [sr]
-    (c"4^", b's', SQUARE_ROOT),      // [qs] => []; [ss] => [4^]
-    (c"1", b'q', ONE),               // [1q] => [1]
-    (c"rq", b'q', RECIP),            // [rq] => [qr]
-    (c"4v", b'q', SQUARE_ROOT),      // [sq] => []; [qq] => [4v]
-    (c"", b'l', ONE),                // [1l] => 0
-    (c"ln", b'l', RECIP),            // [rl] => [ln]
-    (c"", b'l', EXP),                // [El] => []
-    (c"", b'E', LOG),                // [lE] => []
-    (c"Er", b'E', NEG),              // [nE] => [Er]
-    (c"Sn", b'S', NEG),              // [nS] => [Sn]
-    (c"C", b'C', NEG),               // [nC] => [C]
-    (c"2*", b'+', SAME),             // [KK+] => [K2*]
-    (c"*23456789", b'+', SMALL),     // [25+]=>[7]; [55+]=>[52*]
-    (c"+", b'+', ASCENDING),         // [jK+] => [Kj+]
-    (c"-", b'+', NEG),               // [n+] => [-]
-    (c"", b'-', SAME),               // [KK-] => 0
-    (c"1234n", b'-', SMALL),         // [JK-] => [L] or [Ln]
-    (c"12345678n", b'-', ASCENDING), // [35-] => [2n]
-    (c"+", b'-', NEG),               // [n-] => [+]
-    (c"s", b'*', SAME),              // [KK*] => [Ks]
-    (c"*", b'*', ASCENDING),         // [jK*] => [Kj*]
-    (c"*", b'*', ONE),               // [1*] => []
-    (c"*n", b'*', NEG),              // [n*] => [*n]
-    (c"/", b'*', RECIP),             // [r*] => [/]
-    (c"1", b'/', SAME),              // [KK/] => [1]
-    (c"r", b'/', START_ONE),         // [1K/] => [Kr]
-    (c"", b'/', ONE),                // [1/] => []
-    (c"/n", b'/', NEG),              // [n/] => [/n]
-    (c"*", b'/', RECIP),             // [r/] => [*]
-    (c"", b'^', ONE),                // [1^] => []
-    (c"s", b'^', TWO),               // [2^] => [s]
-    (c"^r", b'^', NEG),              // [n^] => [^r]
-    (c"1", b'^', START_ONE),         // [1K^] => [1]
-    (c"v", b'^', RECIP),             // [r^] => [v]
-    (c"", b'v', ONE),                // [1v] => []
-    (c"q", b'v', TWO),               // [2v] => [q]
-    (c"vr", b'v', NEG),              // [nv] => [vr]
-    (c"1", b'v', START_ONE),         // [1Kv] => [1]
-    (c"^", b'v', RECIP),             // [rv] => [^]
-    (c"1", b'L', SAME),              // [KKL] => [1]
-    (c"", b'L', ONE),                // [1L] => undefined
-    (c"Ln", b'L', RECIP),            // [rL] => [Ln]
-    (c"", b'L', START_ONE),          // [1KL] => 0
-    (c"", b'S', PI),                 // [pS] => 0
-    (c"1n", b'C', PI),               // [pC] => [1n]
-    (c"", b'/', SAME_PRODUCT),       // [K*K/] -> []
-    (c"", b'-', SAME_SUM),           // [K+K-] -> []
-    (c"", b'+', PLUS),               // [ABC++] -> [AB+C+]
-    (c"", b'*', MUL),                // [ABC**] -> [AB*C*]
-    (c"^", b'^', MUL),               // [ABC*^] -> [AB^C^]
-    (c"", b'q', POW),                // [AB^q] -> [AqB^]
-    (c"es", b'E', TWO),              // [2E] => [es]
-    (c"E", b'^', FIRST_E),           // [e..^] => [..E]
-    (c"", b'*', FIRST_ONE),          // [1..*] => [..]
-    (c"r", b'/', FIRST_ONE),         // [1../] => [..r]
-    (c"", b'v', FIRST_RECIP),        // [r..v] => [..vr]
-    (c"", b'^', FIRST_RECIP),        // [r..^] => [..^r]
-    (c"e", b'E', ONE),               // [1E] => [e]
+const RULES: &[(&str, u8, u32)] = &[
+    ("", b'x', RHS),
+    ("nr", b'n', RECIP),            // [rn] => [nr]
+    ("", b'n', NEG),                // [nn] => []
+    ("1", b'r', ONE),               // [1r] => [1]
+    ("", b'r', RECIP),              // [rr] => []
+    ("1", b's', ONE),               // [1s] => [1]
+    ("4", b's', TWO),               // [2s] => [4]
+    ("s", b's', NEG),               // [ns] => [s]
+    ("rs", b's', RECIP),            // [rs] => [sr]
+    ("4^", b's', SQUARE_ROOT),      // [qs] => []; [ss] => [4^]
+    ("1", b'q', ONE),               // [1q] => [1]
+    ("rq", b'q', RECIP),            // [rq] => [qr]
+    ("4v", b'q', SQUARE_ROOT),      // [sq] => []; [qq] => [4v]
+    ("", b'l', ONE),                // [1l] => 0
+    ("ln", b'l', RECIP),            // [rl] => [ln]
+    ("", b'l', EXP),                // [El] => []
+    ("", b'E', LOG),                // [lE] => []
+    ("Er", b'E', NEG),              // [nE] => [Er]
+    ("Sn", b'S', NEG),              // [nS] => [Sn]
+    ("C", b'C', NEG),               // [nC] => [C]
+    ("2*", b'+', SAME),             // [KK+] => [K2*]
+    ("*23456789", b'+', SMALL),     // [25+]=>[7]; [55+]=>[52*]
+    ("+", b'+', ASCENDING),         // [jK+] => [Kj+]
+    ("-", b'+', NEG),               // [n+] => [-]
+    ("", b'-', SAME),               // [KK-] => 0
+    ("1234n", b'-', SMALL),         // [JK-] => [L] or [Ln]
+    ("12345678n", b'-', ASCENDING), // [35-] => [2n]
+    ("+", b'-', NEG),               // [n-] => [+]
+    ("s", b'*', SAME),              // [KK*] => [Ks]
+    ("*", b'*', ASCENDING),         // [jK*] => [Kj*]
+    ("*", b'*', ONE),               // [1*] => []
+    ("*n", b'*', NEG),              // [n*] => [*n]
+    ("/", b'*', RECIP),             // [r*] => [/]
+    ("1", b'/', SAME),              // [KK/] => [1]
+    ("r", b'/', START_ONE),         // [1K/] => [Kr]
+    ("", b'/', ONE),                // [1/] => []
+    ("/n", b'/', NEG),              // [n/] => [/n]
+    ("*", b'/', RECIP),             // [r/] => [*]
+    ("", b'^', ONE),                // [1^] => []
+    ("s", b'^', TWO),               // [2^] => [s]
+    ("^r", b'^', NEG),              // [n^] => [^r]
+    ("1", b'^', START_ONE),         // [1K^] => [1]
+    ("v", b'^', RECIP),             // [r^] => [v]
+    ("", b'v', ONE),                // [1v] => []
+    ("q", b'v', TWO),               // [2v] => [q]
+    ("vr", b'v', NEG),              // [nv] => [vr]
+    ("1", b'v', START_ONE),         // [1Kv] => [1]
+    ("^", b'v', RECIP),             // [rv] => [^]
+    ("1", b'L', SAME),              // [KKL] => [1]
+    ("", b'L', ONE),                // [1L] => undefined
+    ("Ln", b'L', RECIP),            // [rL] => [Ln]
+    ("", b'L', START_ONE),          // [1KL] => 0
+    ("", b'S', PI),                 // [pS] => 0
+    ("1n", b'C', PI),               // [pC] => [1n]
+    ("", b'/', SAME_PRODUCT),       // [K*K/] -> []
+    ("", b'-', SAME_SUM),           // [K+K-] -> []
+    ("", b'+', PLUS),               // [ABC++] -> [AB+C+]
+    ("", b'*', MUL),                // [ABC**] -> [AB*C*]
+    ("^", b'^', MUL),               // [ABC*^] -> [AB^C^]
+    ("", b'q', POW),                // [AB^q] -> [AqB^]
+    ("es", b'E', TWO),              // [2E] => [es]
+    ("E", b'^', FIRST_E),           // [e..^] => [..E]
+    ("", b'*', FIRST_ONE),          // [1..*] => [..]
+    ("r", b'/', FIRST_ONE),         // [1../] => [..r]
+    ("", b'v', FIRST_RECIP),        // [r..v] => [..vr]
+    ("", b'^', FIRST_RECIP),        // [r..^] => [..^r]
+    ("e", b'E', ONE),               // [1E] => [e]
 ];
 
 pub fn pruning_rules(allowed: &[i16; 256], limit: i16, radians: bool, trace: bool) -> [u32; 256] {
@@ -107,20 +103,16 @@ pub fn pruning_rules(allowed: &[i16; 256], limit: i16, radians: bool, trace: boo
             continue;
         }
         if required
-            .to_bytes()
+            .as_bytes()
             .iter()
             .all(|&s| allowed[s as usize] >= limit)
         {
             masks[sym as usize] |= rule;
             if trace {
-                unsafe {
-                    printf(
-                        c"Using rule %8s %c %4x\n".as_ptr(),
-                        required.as_ptr(),
-                        i32::from(sym),
-                        rule,
-                    );
-                }
+                diag(format!(
+                    "Using rule {required:>8} {} {rule:4x}\n",
+                    char::from(sym)
+                ));
             }
         }
     }
@@ -185,26 +177,26 @@ pub(super) fn prefix_attrs(form: &[u8], prefix: &[u8], arg1: i16, rhs: bool, tra
     }
     attrs |= single(last);
     if trace {
-        let print = |fmt: &CStr, bytes: &[u8]| unsafe {
-            printf(fmt.as_ptr(), bytes.len() as c_int, bytes.as_ptr());
+        diag(format!(
+            "attributes for [{}){}: ",
+            String::from_utf8_lossy(prefix),
+            char::from(form[len])
+        ));
+        let suffix = |n| {
+            diag(" (");
+            diag(&prefix[len - n..]);
+            diag(")");
         };
-        unsafe {
-            printf(
-                c"attributes for [%.*s)%c: ".as_ptr(),
-                len as c_int,
-                prefix.as_ptr(),
-                i32::from(form[len]),
-            );
-        }
         let labels = |entries: &[(u32, &[u8])]| {
             for (bit, label) in entries {
                 if attrs & bit != 0 {
-                    print(c" %.*s", label);
+                    diag(" ");
+                    diag(label);
                 }
             }
         };
         if triple {
-            print(c" (%.*s)", &prefix[len - 3..]);
+            suffix(3);
         }
         labels(&[
             (SAME_PRODUCT, b"K*K"),
@@ -214,7 +206,7 @@ pub(super) fn prefix_attrs(form: &[u8], prefix: &[u8], arg1: i16, rhs: bool, tra
             (FIRST_RECIP, b"r..<op>"),
         ]);
         if pair {
-            print(c" (%.*s)", &prefix[len - 2..]);
+            suffix(2);
         }
         labels(&[
             (SAME, b"KK"),
@@ -222,7 +214,7 @@ pub(super) fn prefix_attrs(form: &[u8], prefix: &[u8], arg1: i16, rhs: bool, tra
             (START_ONE, b"1K"),
             (ASCENDING, b"jK"),
         ]);
-        print(c" (%.*s)", &prefix[len - 1..]);
+        suffix(1);
         labels(&[
             (ONE, b"1"),
             (TWO, b"2"),
@@ -236,9 +228,7 @@ pub(super) fn prefix_attrs(form: &[u8], prefix: &[u8], arg1: i16, rhs: bool, tra
             (MUL, b"*"),
             (POW, b"^"),
         ]);
-        unsafe {
-            printf(c"\n".as_ptr());
-        }
+        diag("\n");
     }
     attrs
 }
