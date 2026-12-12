@@ -17,8 +17,8 @@ extern "C" {
     fn ries_margin_status(margin: f64) -> c_int;
 }
 
-#[no_mangle]
-static mut g_verifier: *mut Verifier = ptr::null_mut();
+#[allow(non_upper_case_globals)]
+pub(crate) static mut g_verifier: *mut Verifier = ptr::null_mut();
 extern "C" fn close_verifier() {
     unsafe {
         drop(Box::from_raw(g_verifier));

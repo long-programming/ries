@@ -9,10 +9,10 @@ mod target;
 mod timing;
 use cli::Cli;
 use libc::{c_char, c_int};
+use search::print_end;
 use std::{process::ExitCode, ptr};
 
 extern "C" {
-    fn print_end(code: c_int) -> !;
     fn ries_engine_begin();
     fn init2();
     fn ries_show_symbols();

@@ -2647,7 +2647,6 @@ all three have to be within 10^-6 of each other.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "verify/verify.h"
 #include "verify/display.h"
 #include "verify/report.h"
 #include "verify/forms.h"
@@ -2986,7 +2985,6 @@ typedef struct sym_attr_block {
 
   const char * defn; /* symbol definition for legend */
   const char * desc; /* Used for -S (show symbolset) option */
-  s16    def_needed;
   const char * sa_name; /* The "normal" (infix ASCII) symbol name */
   const char * name_forth;/* The symbol's postfix (FORTH) name */
   s16    preempt_weight;
@@ -3001,17 +2999,16 @@ const s16 ries_max_elen = MAX_ELEN;
 extern const char *g_argv0;
 
 
-static uint64_t pair_comparisons;
+uint64_t pair_comparisons;
 static struct ries_index *value_index;
-static size_t search_reserved, search_limit = SIZE_MAX;
+size_t search_reserved;
+static size_t search_limit = SIZE_MAX;
 
 struct ries_search search;
 
 
 
 extern const char *g_trig_scale_text;
-extern struct ries_verifier *g_verifier;
-static unsigned long g_verifications;
 
 /* The command-line inputs are initialized by Rust before parsing. */
 extern struct { union ries_raw target, minimum, maximum, scale, cycles; } ries_inputs;
@@ -3022,28 +3019,16 @@ extern struct { union ries_raw target, minimum, maximum, scale, cycles; } ries_i
 #define k_sincos_max_arg (ries_inputs.cycles.v)
 extern ries_tgs g_targ_tags;
 
-b001 got_exact;
-stats_count g_num_matches;
-extern stats_count g_max_matches;
-
 extern sym_attr_block sym_attrs[SYMBOL_RANGE];
 extern int g_anagram;
 extern b001 g_no_cv_simplify;
-extern b001 g_one_sided;
-extern b001 g_solve_for_x;
-
-int used_atan1;
-int used_atan2;
-
+uint8_t used_atan;
 extern b001 S_option;
 
 extern ries_tgs g_restrict_subexpr;
 extern ries_tgs g_restrict_exponents;
 extern ries_tgs g_restrict_trig_args;
 
-extern b001 g_relative_x;  /* true if X values should be given relative to T */
-extern b001 g_wide_output; /* true if wide output mode is selected (perhaps
-                          a bitmask in the future, but not yet) */
 extern b001 g_explicit_multiply; /* Always show '*' symbol for multiplication */
 
 int ries_register_symbols(int pi_units, int radians);
@@ -3060,10 +3045,6 @@ extern ries_dif k_max_match_dist; /* Default is to scale by 0.01 of the target
                                     value */
 extern ries_dif g_init_match_dist, k_vanished_dx, p_ovr;
 extern ries_dif k_sig_loss, k_derivative_margin;
-extern ries_dif g_min_matchsize;
-extern b001 g_exact_exit;
-extern b001 g_refinement;
-
 
 /* Rust derives search and display limits from the configured ABI. */
 #ifdef RIES_VAL_LDBL
@@ -3075,12 +3056,8 @@ extern int k_nominal_digits, k_usable_digits;
 extern double rv_maxint;
 
 /* Variables used by the search algorithm */
-double best_match; /* verified offsets and the initial radius are binary64 */
 
 long mem_used_KiB;
-extern int out_expr_format;
-#define OF_NORMAL 2
-
 
 /* Counters used by the memory monitor to estimate how long it should have taken
    us to use a given chunk of memory */
@@ -3090,9 +3067,6 @@ long g_cv_calls;
 /* debugging options: */
 extern unsigned char debug_flags[128];
 /* numbers from "ries -l2 2.5063141592653589 -DJ | wc -l"   */
-#define debug_S debug_flags['S'] /*  try.solve                                    100    */
-#define debug_s debug_flags['s'] /*  report.match: "show work"                    277    */
-             /*       (values of all subexpressions)                 */
 #define debug_N debug_flags['N'] /*  eval: sym, x and dx at each step             461    */
 #define debug_p debug_flags['p'] /*  infix.preproc                                112    */
 #define debug_q debug_flags['q'] /*  check.match past 1st-stage test              140    */
@@ -3152,21 +3126,15 @@ double arctan2(double a, double b);
 long double arctan2l(long double a, long double b);
 
 
-unsigned int symstrlen(symbol * s);
 int symstrcmp(symbol * a, symbol * b);
-int symstrncpy0(symbol *to, symbol *from, int len);
 
 s16 complexity(symbol * expr);
 
 void expr_print_infix(symbol * expr, int justify);
-void eqn_print_infix(symbol * lhs, symbol * rhs);
 
 s16 eval(symbol * expr, ries_val * val, ries_dif * dx, ries_tgs * tags,
          s16 * sptr, s16 show_work);
-void defsym_used(symbol * expr);
 void print_end(int exit_code);
-void check_exit(int is_exact);
-int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton);
 s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 * res1);
 void show_symset(void);
 void init2(void);
@@ -3579,26 +3547,14 @@ static void init_machine(void)
 #define INFIX_CAP(n) (5 * (n) + 1)
 #define DISPLAY_CAP(n) (MAX_SYM_NAME_LEN * INFIX_CAP(n) + 1)
 
-static struct ries_display_symbols display_symbols;
+extern const struct ries_display_symbols display_symbols;
 
 static void format_infix(symbol *expr, char *out, size_t capacity)
 {
   uint8_t flags = ries_print_infix(expr, &display_symbols,
       g_explicit_multiply, out, capacity,
       debug_p ? write_output : NULL, MAX_ELEN);
-  used_atan1 |= flags & 1;
-  used_atan2 |= flags >> 1;
-}
-
-/* symstrlen is just like strlen, for symbol strings. */
-unsigned int symstrlen(symbol * s)
-{
-  unsigned int l;
-  if (s == 0) {
-    return 0;
-  }
-  for(l=0; s[l]; l++) { }
-  return l;
+  used_atan |= flags;
 }
 
 /* symstrcmp is like strcmp for symbol strings. */
@@ -3625,26 +3581,6 @@ int symstrcmp(symbol * a, symbol * b)
   return -1;
 }
 
-/* symstrncpy0 is kind of like strncpy for symbol strings, except
-   that it ensures the last symbol copied will be 0. */
-int symstrncpy0(symbol *to, symbol *from, int len)
-{
-  int l = 0;
-  if ((to == 0) || (len <=0)) {
-    return 0;
-  }
-  if (from == 0) {
-    *to = 0;
-    return 0;
-  }
-  while ((from[l]) && (l+1 < len)) {
-    to[l] = from[l];
-    l++;
-  }
-  to[l] = 0; l++;
-  return(l);
-}
-
 /* complexity simply adds up the complexity scores (weights) in an
    expression. */
 s16 complexity(symbol * expr)
@@ -3669,13 +3605,6 @@ void expr_print_infix(symbol * expr, int justify)
   char output[DISPLAY_CAP(TS_ALLOC_R)]; /* solver diagnostics also print the expanded RHS */
   format_infix(expr, output, sizeof(output));
   printf("%*s", justify > 0 ? justify : 0, output);
-}
-
-void eqn_print_infix(symbol * lhs, symbol * rhs)
-{
-  expr_print_infix(lhs, 0);
-  printf(" = ");
-  expr_print_infix(rhs, 0);
 }
 
 /* Only the optional diagnostic formatting crosses back into C. */
@@ -3710,152 +3639,10 @@ s16 eval(symbol *expr, ries_val *val, ries_dif *dx, ries_tgs *tags, s16 *sptr, s
   return err;
 }
 
-static void trace_rewrite(symbol *lhs, symbol *rhs, size_t left,
-                          const char *before, const char *after)
-{
-  printf("transforming: ");
-  eqn_print_infix(lhs, rhs);
-  printf("\n  by %s", before);
-  if (*after) {
-    symbol arg[TS_ALLOC_L];
-    symstrncpy0(arg, lhs + left, symstrlen(lhs) - left);
-    expr_print_infix(arg, 0);
-    printf("%s", after);
-  }
-  putchar('\n');
-}
-
-/* Keep the branch choice at the native evaluator's current x and precision. */
-static int negative_sqrt_branch(symbol *lhs, symbol *rhs, int announce)
-{
-  ries_val left, right;
-  eval(lhs, &left, 0, 0, 0, 0);
-  eval(rhs, &right, 0, 0, 0, 0);
-  if (left * right < 0) {
-    if (debug_S && announce) printf("  then negating the right side so the signs agree\n");
-    return 1;
-  }
-  return 0;
-}
-
 static void print_newton_value(const union ries_raw *v, int fixed)
 {
   if (fixed) spff(k_nominal_digits, v->v);
   else spfg(k_nominal_digits, v->v);
-}
-
-void defsym_used(symbol *expr)
-{
-  while (*expr) sym_attrs[*expr++].def_needed = 1;
-}
-
-extern int g_allow_slow_message;
-
-void print_end(int exit_code)
-{
-  struct ries_search_stats stats = {
-    {search.lhs.high, search.rhs.high}, {search.lhs.pruned, search.rhs.pruned},
-    {search.lhs.generated, search.rhs.generated, search.total}, ries_elapsed(),
-    {search.lhs.inserted, search.rhs.inserted}, mem_used_KiB, search_reserved, g_verifications, pair_comparisons
-  };
-  struct ries_legend legend = { .atan1 = used_atan1, .atan2 = used_atan2,
-                                .radians = k_sincos_arg_scale == 1 };
-  int show_legend = g_enable_output && out_expr_format <= OF_NORMAL;
-  if (show_legend) {
-    for (unsigned i = 0; i < SYMBOL_RANGE; i++)
-      if (sym_attrs[i].def_needed) legend.definitions[i] = sym_attrs[i].defn;
-    if (!g_trig_scale_default && (sym_attrs['S'].def_needed ||
-        sym_attrs['C'].def_needed || sym_attrs['T'].def_needed))
-      legend.trig_units = (double) (2 * k_pi / k_sincos_arg_scale);
-  }
-  ries_print_summary(got_exact && g_restrict_subexpr < TYPE_INT, debug_s,
-      show_legend ? &legend : NULL,
-      g_enable_output && (search.lhs.inserted || search.rhs.inserted) ? &stats : NULL, write_output);
-  exit(exit_code);
-}
-
-/* check.exit checks to see if it's time to exit after a new match.
-   If the g_exact.exit flag is set we exit because we're done. If not,
-   then we test to see if best.match is negative. Once best.match becomes
-   negative there is no chance of getting any more nonexact matches,
-   and therefore this new match is the last useful output we'll get. */
-void check_exit(int is_exact)
-{
-  int close = g_refinement && !is_exact &&
-      (ries_val)best_match * 0.999 < g_min_matchsize + k_min_best_match;
-  if (ries_stop_message(is_exact, g_restrict_subexpr, g_exact_exit, k_max_match_dist == 0,
-      close, (double) best_match, g_num_matches >= g_max_matches, (long) g_num_matches, write_output))
-    print_end(EXIT_SUCCESS);
-}
-
-/* Root digits and the ratio use the precision of the native search build. */
-static void print_match_row(const char *lhs, const char *rhs, ries_val root,
-                            ries_dif delta, int cost)
-{
-  char digits[40] = {0};
-  ries_spfg(digits, !g_relative_x && !g_wide_output ? 30 : sizeof(digits),
-            0, k_usable_digits, root);
-#ifdef RIES_VAL_LDBL
-  const int absolute_width = 37;
-#else
-  const int absolute_width = 40;
-#endif
-  struct ries_match_row row = {
-    lhs, rhs, sym_attrs['='].sa_name, digits, delta,
-    g_wide_output && delta != 0 ? (double) FABS(g_target / delta) : 0,
-    k_usable_digits, g_relative_x ? 44 : absolute_width,
-    g_relative_x, g_wide_output, g_one_sided || g_solve_for_x, cost
-  };
-  ries_print_match(&row, write_output);
-}
-
-/* Trace the original equation at the search center, before the root correction. */
-static void explain_match(symbol *lhs, symbol *rhs, ries_dif delta, int did_newton)
-{
-  if (g_solve_for_x && (debug_S || debug_s)) printf("\n");
-  if (debug_s) printf("based on:\n");
-  if (debug_s || debug_N || debug_m || debug_r) {
-    eval(lhs, NULL, NULL, NULL, NULL, debug_s);
-    eval(rhs, NULL, NULL, NULL, NULL, debug_s);
-  }
-  if (debug_s) {
-    printf("then equating ");
-    expr_print_infix(lhs, 0);
-    printf(" to ");
-    expr_print_infix(rhs, 0);
-    printf(",\n  ");
-    if (did_newton) printf("and solving for x by the Newton-Raphson method, ");
-    printf("I got\n  x = ");
-    spfg(k_usable_digits, g_target + (ries_val)delta);
-    printf(" = T %c %.6g\n", delta < 0 ? '-' : '+', delta < 0 ? -delta : delta);
-  }
-}
-
-int report_match(symbol *lhs, symbol *rhs, ries_dif delta, int did_newton)
-{
-  struct ries_promotion match = {
-    g_min_matchsize, g_init_match_dist, delta, MAX_ELEN, MAX_ELEN * MAX_SYM_NAME_LEN,
-    search_limit - search_reserved,
-    out_expr_format, g_explicit_multiply, g_refinement, got_exact, g_enable_output, did_newton,
-    &display_symbols, debug_flags, complexity, defsym_used,
-    g_solve_for_x ? negative_sqrt_branch : NULL, debug_S ? trace_rewrite : NULL,
-    debug_p ? write_output : NULL, explain_match
-  };
-  g_verifications++;
-  int accepted = ries_promote(g_verifier, lhs, rhs, &match);
-  used_atan1 |= match.atan_flags & 1;
-  used_atan2 |= match.atan_flags >> 1;
-  if (accepted < 0) memory_limit_reached();
-  if (!accepted) return 0;
-  if (match.growth) record_reservation(match.growth);
-  delta = match.delta;
-  if (g_enable_output)
-    print_match_row(match.lhs, match.rhs, g_target + (ries_val)delta, delta, match.cost);
-  if (delta == 0) got_exact = B_TRUE;
-  g_num_matches++;
-  if (g_refinement) best_match = fabs(delta);
-  check_exit(delta == 0);
-  return 1;
 }
 
 static struct ries_matching matching;
@@ -3870,15 +3657,14 @@ static void free_index(void)
   ries_index_free(value_index);
 }
 
-static void init_search_storage(void)
+static void init_search_storage(void *reports)
 {
   static metastack scratch;
   size_t index_reserved;
   matching = (struct ries_matching) {
-    evaluation(&scratch, 0), g_verifier, &best_match, &pair_comparisons,
+    evaluation(&scratch, 0), reports, &pair_comparisons,
     offsetof(expr, der), offsetof(expr, sym), k_min_best_match, k_vanished_dx,
-    g_min_matchsize, g_refinement, !g_no_cv_simplify, debug_flags,
-    record_reservation, print_newton_value, report_match
+    !g_no_cv_simplify, record_reservation, print_newton_value, trace_eval, memory_limit_reached, 0
   };
   if (g_max_memory < (time_flt)SIZE_MAX) { search_limit = (size_t)g_max_memory; }
   value_index = ries_index_new(compare_values, sizeof(expr), _Alignof(expr), ALLOC_SIZE,
@@ -4027,7 +3813,6 @@ static void check_constant(const char *name, ries_val value, ries_val reference)
 void init2(void);
 void init2(void)
 {
-  s16 i;
 
   if (debug_z) {
     printf("Struct sizes:\n");
@@ -4076,12 +3861,6 @@ void init2(void)
     printf("%s: You must allow at least one operator symbol.\n", g_argv0);
     brief_help();
     print_end(1);
-  }
-
-  for (i = 0; i < SYMBOL_RANGE; i++) {
-    display_symbols.effects[i] = sym_attrs[i].seft;
-    display_symbols.infix[i] = sym_attrs[i].sa_name;
-    display_symbols.forth[i] = sym_attrs[i].name_forth;
   }
 
 
@@ -4177,9 +3956,8 @@ int ries_margin_status(double margin)
   return FABS((double)g_target) / margin >= 1.0e15 && sym_attrs['x'].sa_alwd > 1;
 }
 
-void ries_prepare_search(struct search_options *options, double budget, const char *target)
+void ries_prepare_search(struct search_options *options, double budget, const char *target, void *reports)
 {
-  best_match = g_init_match_dist;
   if (g_enable_output) ries_target_banner(target, k_usable_digits, write_output);
 
   if (debug_z) ries_print_weights();
@@ -4201,7 +3979,7 @@ void ries_prepare_search(struct search_options *options, double budget, const ch
   }
 #endif
 
-  init_search_storage();
+  init_search_storage(reports);
   *options = (struct search_options) {
     MAX_ELEN, g_anagram, k_derivative_margin == 0,
     g_init_match_dist < 0.001 * g_target, debug_y, debug_0

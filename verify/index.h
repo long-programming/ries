@@ -6,19 +6,18 @@
 
 struct expr;
 struct ries_index;
-struct ries_verifier;
 struct ries_matching {
   struct ries_evaluation eval;
-  struct ries_verifier *verifier;
-  const double *best;
+  void *reports;
   uint64_t *comparisons;
   size_t derivative, symbols;
-  double margin, vanished, minimum;
-  int refine, simplify;
-  const uint8_t *debug;
+  double margin, vanished;
+  int simplify;
   void (*reserve)(size_t);
   void (*print)(const union ries_raw *, int);
-  int (*report)(uint8_t *, uint8_t *, double, int);
+  void (*trace_eval)(const uint8_t *, size_t, const struct ries_operand *, int16_t);
+  void (*full)(void);
+  size_t budget;
 };
 struct ries_index *ries_index_new(int (*compare)(struct expr *, struct expr *), size_t stride, size_t alignment,
                                   size_t block_bytes, size_t limit, size_t *bytes);
