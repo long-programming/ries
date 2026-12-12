@@ -2842,7 +2842,6 @@ the algebraic numbers. */
 #define TYPE_RAT  5  /* Rational (integers extended by division) */
 #define TYPE_INT  6  /* Integer (closed under add, subtract, and multiply) */
 typedef s16 ries_tgs; /* tgs-manip */
-#define TAG_INT_P(tg)  ((tg) == TYPE_INT)
 #define TAG_RAT_P(tg)  ((tg) >= TYPE_RAT)
 
 /* Other tags that might be useful in the future:
@@ -3070,21 +3069,13 @@ struct ries_search search;
 
 
 
-extern const char *g_target_text;
 static const char *g_trig_scale_text;
-static struct ries_verifier *g_verifier;
+extern struct ries_verifier *g_verifier;
 static unsigned long g_verifications;
 
-
-static void free_verifier(void)
-{
-  ries_verifier_free(g_verifier);
-}
-
 ries_val g_target = 1.0; /* The value for which we are searching */
-ries_tgs g_targ_tags; /* The tags for the target value */
-ries_dif g_mag_ulp;/* Magnitude of one base-10 unit in the last place (ulp),
-                      used for --mad option */
+extern ries_tgs g_targ_tags;
+extern ries_dif g_mag_ulp;
 
 b001 got_exact;
 stats_count g_num_matches;
@@ -3136,24 +3127,11 @@ ries_val k_sincos_max_arg = 1.0;
 extern ries_dif k_precision_ulp, k_min_best_match;
 extern ries_dif k_max_match_dist; /* Default is to scale by 0.01 of the target
                                     value */
-ries_dif g_init_match_dist;
-extern b001 g_match_all_digits;
-
-extern ries_dif k_sig_loss;
-
-#define DEFAULT_K_VANISHED_DX 1.0e-6
-ries_dif k_vanished_dx = DEFAULT_K_VANISHED_DX;
-ries_dif k_biggest_safe_target = 10.0 / DEFAULT_K_VANISHED_DX;
-
-extern ries_dif k_derivative_margin;
-ries_dif k_prune_deriv = 1.0e-10;
-
+extern ries_dif g_init_match_dist, k_vanished_dx, p_ovr;
+extern ries_dif k_sig_loss, k_derivative_margin;
 extern ries_dif g_min_matchsize;
 extern b001 g_exact_exit;
 extern b001 g_refinement;
-
-ries_dif p_ovr;
-ries_dif n_ovr;
 
 ries_val g_min_equ_val = -9.9e99;
 ries_val g_max_equ_val = 9.9e99;
@@ -3283,7 +3261,6 @@ int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton);
 s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 * res1);
 void show_symset(void);
 void init2(void);
-void set_restrict_rat(void);
 
 /* -------------- functions ----------------------------------------------- */
 
@@ -4417,10 +4394,6 @@ void init2(void)
   for (i = 0; i < SYMBOL_RANGE; i++) allowed[i] = sym_attrs[i].sa_alwd;
   ries_pruning_rules(allowed, MAX_ELEN, k_sincos_arg_scale == 1.0, debug_x, rule_masks);
 
-  /* calculate "overflow" (really roundoff error) limits */
-  p_ovr = fabs((ries_dif)g_target) / k_prune_deriv;
-  n_ovr = - p_ovr;
-
   if (g_target == 0) {
     fprintf(stderr, "%s: Target number cannot be zero.\n", g_argv0);
     exit(-1);
@@ -4554,174 +4527,34 @@ struct search_options {
   int max_len, anagram, default_margin, narrow, trace, dump;
 };
 
-int ries_prepare_search(struct search_options *options, double budget)
+/* Keep the half-unit addition and boundary comparisons at native precision.
+   Only the derivative and match-distance calculations use double. */
+struct target_info {
+  double value;
+  int magnitude, too_large;
+  const char *scale;
+};
+struct target_info ries_shift_target(double half_unit, char *digits)
 {
-  ries_val tgt_to_print;
+  int large = FABS(g_target) > rv_maxint;
+  if (g_enable_output) ries_spfg(digits, 100, 0, k_usable_digits, g_target);
+  g_target += g_target < 0 ? -half_unit : half_unit;
+  return (struct target_info) {
+    (double)g_target, (FABS(g_target) > 1) - (FABS(g_target) < 0.25), large,
+    k_sincos_arg_scale == k_pi ? NULL : g_trig_scale_text
+  };
+}
 
-  /* -i option is of no use when X isn't an integer, because X is a
-   * subexpression of all LHS's; demote to rational.*/
-  if (g_restrict_subexpr == TYPE_INT) {
-    if (!(TAG_INT_P(g_targ_tags))) { /* tgs-manip */
-      if (g_enable_output) {
-        printf("ries: Replacing -i with -r because target isn't an integer.\n");
-      }
-      set_restrict_rat();
-      /* g_exact_exit setting is still relevant */
-    } else if (FABS(g_target) > rv_maxint) {
-      if (g_enable_output) {
-        printf("ries: Replacing -i with -r because target is too large.\n");
-      }
-      set_restrict_rat();
-      /* g_exact_exit setting is still relevant */
-    }
-  }
+int ries_margin_status(double margin)
+{
+  if (margin >= 1.0/FABS(g_target)) return -1;
+  return FABS((double)g_target) / margin >= 1.0e15 && sym_attrs['x'].sa_alwd > 1;
+}
 
-  /* Set or adjust target value and match distance cutoffs. */
-  tgt_to_print = g_target; /* Save user-specified value for printing */
-  if (g_match_all_digits) {
-    if (g_mag_ulp > 0) {
-      /* Tweak the target and set a max match distance */
-      k_max_match_dist = g_mag_ulp * 0.5;
-      if (g_target < 0) {
-        g_target -= k_max_match_dist;
-      } else {
-        g_target += k_max_match_dist;
-      }
-      /* In the case where they gave an integer or rational with
-         --match-all-digits, 1/2 of the ULP is added to the target
-         which is therefore rational. */
-      if (g_targ_tags == TYPE_INT) { g_targ_tags = TYPE_RAT; } /* tgs-manip */
-
-      /* For --match-all-digits to make sense the roots should be displayed
-         as absolute numbers, not "x = T + epsilon" */
-      if (g_wide_output == B_FALSE) {
-        g_relative_x = B_FALSE;
-      }
-      /* printf("Setting target: %g and k_max_match.dist %g\n",
-         g_target, k_max_match_dist); */
-    } else {
-      /* %%% We could handle this as "--max-match-distance 0", but it's
-         safer to assume we don't know the exact value of the last digit(s)
-         and therefore cannot match them. */
-      printf(
-        "Ignoring --match-all-digits option because I could not determine\n"
-        "the magnitude of the ULP (unit in the last place).\n"
-      );
-    }
-  }
-
-  if (k_derivative_margin > 0) {
-    /* They selected a specific initial k_vanished.dx */
-    k_vanished_dx = k_derivative_margin;
-  } else if (fabs((ries_dif)g_target) * k_vanished_dx > 0.1) {
-    k_vanished_dx = 0.1 / fabs((ries_dif)g_target);
-    printf("Auto-setting --derivative-margin %g\n", k_vanished_dx);
-  } else if (fabs((ries_dif)g_target) < 1.0e-8) {
-    k_vanished_dx = 0.1 * fabs((ries_dif)g_target);
-    printf("Auto-setting --derivative-margin %g\n", k_vanished_dx);
-  }
-  if (debug_z) {
-    printf("fabs(g_target) == %g; k_vanished_dx == %g;\n",
-            fabs((ries_dif)g_target), k_vanished_dx);
-    printf("fabs(g_target) * k_vanished_dx == %g\n",
-            fabs((ries_dif)g_target) * k_vanished_dx);
-  }
-
-  /* If k_vanished.dx changed, make k_prune.deriv agree */
-  k_prune_deriv = k_vanished_dx / 1.0e4;
-  p_ovr = fabs((ries_dif)g_target) / k_prune_deriv;
-  n_ovr = - p_ovr;
-  if (debug_z) {
-    printf("k_prune_deriv == %g; p_ovr == %g\n", k_prune_deriv, p_ovr);
-  }
-
-  if (k_vanished_dx >= 1.0/FABS(g_target)) {
-    printf(
-"%s: With this --derivative-margin option (%g) and\n"
-"  target value (%g), I cannot compute any expressions.  Either\n"
-"  use a smaller target value, or a derivative margin below %g\n\n",
-        g_argv0, k_vanished_dx, dbl(g_target), 1.0/fabs((ries_dif)g_target));
-    print_end(-1);
-  }
-  if (FABS((ries_dif)g_target) / k_vanished_dx >= 1.0e15) {
-    if (sym_attrs['x'].sa_alwd > 1) {
-      if (k_derivative_margin > 0) {
-        printf(
-"WARNING: Your --derivative-margin option (%g)\n"
-"  is so small that RIES might report tautologies like x/x = 1. To avoid\n"
-"  this warning, use the option -Ox or give a target value smaller than\n"
-"  %g.\n\n",
-          k_derivative_margin, k_biggest_safe_target);
-      } else {
-        printf(
-"WARNING: Your target value is so large that RIES might report tautologies\n"
-"  like x/(x/3) = 3. To avoid this warning, use the option -Ox or give a\n"
-"  target value smaller than %g.\n\n",
-          k_biggest_safe_target);
-      }
-    }
-  }
-
-  if (g_min_matchsize < 0.0) {
-    /* Variable minimum match threshold */
-    g_min_matchsize = fabs((ries_dif)g_target * (-g_min_matchsize));
-  }
-
-  if (k_max_match_dist >= 0) {
-    /* They have set a fixed starting match threshold */
-    g_init_match_dist = k_max_match_dist;
-  } else {
-    /* Variable starting match threshold */
-    g_init_match_dist = fabs((ries_dif)g_target * (-k_max_match_dist));
-  }
+void ries_prepare_search(struct search_options *options, double budget, const char *target)
+{
   best_match = g_init_match_dist;
-  if (debug_q) {
-    printf("Initial match threshold = %g\n", dbl(best_match));
-  }
-  /* Adjust k_min_best.match to accomodate precision and large targets.
-     %%% We do this for large-magnitude targets and for targets close to 0.
-     I still need to look more closely at how I handle SIG_LOSS errors
-     and how that affects operation when the target is close to zero. */
-  if ((FABS(g_target) > 1.0) || (FABS(g_target) < 0.25)) {
-    /* %%% 20170211: The numbers here should be adjusted in such a way that
-       there is a smooth transition when the target goes outside the default
-       range. To check, do commands like "ries 1.001 -Dz | grep kmbm" and
-       "ries 0.249 -Dz | grep kmbm" and note what kmbm is being set to. */
-    k_min_best_match = fabs((ries_dif)g_target) * 8.0 * k_precision_ulp;
-    if (debug_z) {
-      if (FABS(g_target) > 1.0) {
-        printf("Large target, setting kmbm=%g\n", k_min_best_match);
-      } else {
-        printf("Small target, setting kmbm=%g\n", k_min_best_match);
-      }
-    }
-  }
-  /* Match-all-digits searches around a shifted center. Retain the decimal
-     target supplied by the user for all high-precision comparisons. */
-  {
-    g_verifier = ries_verifier_new(g_target_text, g_match_all_digits && g_mag_ulp > 0,
-                    (k_sincos_arg_scale == k_pi) ? NULL : g_trig_scale_text);
-    if (!g_verifier) {
-      fprintf(stderr, "%s: invalid decimal target for verification: %s\n",
-              g_argv0, g_target_text);
-      return 1;
-    }
-    atexit(free_verifier);
-  }
-
-  if (g_anagram) {
-    g_one_sided = B_TRUE;
-  }
-
-  /* --------------------------------------------------------------------------
-               Finished adjusting parameters; start algorithm
-  -------------------------------------------------------------------------- */
-
-  if (g_enable_output) {
-    char target[100] = {0};
-    ries_spfg(target, sizeof(target), 0, k_usable_digits, tgt_to_print);
-    ries_target_banner(target, k_usable_digits, write_output);
-  }
+  if (g_enable_output) ries_target_banner(target, k_usable_digits, write_output);
 
   /* printing symbol weight limits for debugging */
   if (debug_z) {
@@ -4763,7 +4596,6 @@ int ries_prepare_search(struct search_options *options, double budget)
     MAX_ELEN, g_anagram, k_derivative_margin == 0,
     g_init_match_dist < 0.001 * g_target, debug_y, debug_0
   };
-  return 0;
 }
 
 struct pass_counts {
