@@ -37,4 +37,7 @@ struct ries_checks {
   void (*prune)(int, const uint8_t *, const struct ries_operand *);
   void (*visit)(uint8_t *, int16_t, int16_t, const struct ries_operand *, int);
 };
+int16_t ries_refine(const struct ries_machine *, uint8_t *, uint8_t *, struct ries_operand *, int, int,
+                    int16_t (*)(const uint8_t *, const union ries_raw *, struct ries_operand *),
+                    void (*)(const union ries_raw *, int));
 #endif

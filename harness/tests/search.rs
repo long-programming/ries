@@ -36,6 +36,27 @@ fn canonical_division_reports_the_numeric_class_instead_of_stack_depth() {
 }
 
 #[test]
+fn newton_refines_the_same_root_with_and_without_postfix_cancellation() {
+    for bin in [binary(), double_binary()] {
+        let mut args = vec!["2.141592653", "-l-2", "--canon-reduction", "nr25", "-DnQ"];
+        let reduced = run(&bin, &args);
+        args.push("--no-canon-simplify");
+        let full = run(&bin, &args);
+        let first_root = |out: &Output, prefix: &str| {
+            let trace = search_text(out).unwrap();
+            let (_, steps) = trace.split_once("cv.simplify: [x1+2/]=[p2/]\n").unwrap();
+            assert!(steps.starts_with(prefix), "{steps}");
+            let first = steps.split("cv.simplify:").next().unwrap();
+            let root = first.split_once("converged precisely on ").unwrap().1;
+            root.lines().next().unwrap().to_owned()
+        };
+        let root = first_root(&reduced, "  remove shared trailing [2/]\nnewton RHS [p]");
+        assert!(root.starts_with("2.14159265358979"), "{root}");
+        assert_eq!(root, first_root(&full, "newton RHS [p2/]"));
+    }
+}
+
+#[test]
 fn postfix_square_uses_the_selected_native_precision() {
     for bin in [binary(), double_binary()] {
         let version = run(&bin, &["--version"]);
