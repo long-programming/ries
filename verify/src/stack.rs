@@ -19,7 +19,7 @@ impl Raw {
     }
 
     /// The selected numeric backend determines the initialized members.
-    pub unsafe fn read<T: Copy>(&self) -> T {
+    pub(crate) unsafe fn read<T: Copy>(&self) -> T {
         const {
             assert!(size_of::<T>() <= 16);
         }

@@ -112,8 +112,8 @@ unsafe fn evaluation(show: bool) -> Evaluation<'static> {
 
 pub(super) unsafe fn evaluate() {
     let mut eval = evaluation(true);
-    for i in 0..g_num_find_expr as usize {
-        let expr = CStr::from_ptr(g_find_expr[i].cast());
+    for &arg in &g_find_expr[..g_num_find_expr as usize] {
+        let expr = CStr::from_ptr(arg.cast());
         eval.argument(expr, complexity(expr));
     }
 }
