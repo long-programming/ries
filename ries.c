@@ -3316,12 +3316,6 @@ int check_match(expr * lhs, expr * rhs);
 
 void check_exact_match(expr * it, ries_dif new_dx, pe *ex);
 s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 * res1);
-s16 canonval(pe * bpe, metastack * ms, ries_val *p_x, ries_dif *p_dx,
-  ries_tgs *p_tg, s16 using_x, const s16 *used);
-
-
-
-
 void show_symset(void);
 void init_numerics(void);
 void init2(void);
@@ -3740,6 +3734,10 @@ static void record_reservation(size_t bytes)
 static void stack_trace(unsigned char event, size_t sp, size_t actions, size_t saved,
                         const struct ries_operand *v)
 {
+  if (event == 5) {
+    printf("peek %zu %g (%g)%x\n", sp, dbl(v->value.v), v->dx, v->tag);
+    return;
+  }
   if (event >= 3) { puts(event == 3 ? "undo-push" : "undo-pop"); return; }
   printf("%s %zu %g (%g)%x '%zu'", event == 1 ? "push" : "pop", sp,
          dbl(v->value.v), v->dx, v->tag, actions);
@@ -4646,410 +4644,70 @@ s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 *res1)
 
 s16    g_dbg_side;
 
-#define CANONVAL_NEGATE     1
-#define CANONVAL_RECIPROCAL 2
-#define CANONVAL_DIV2       4
-#define CANONVAL_MUL2       8
 extern int g_canon_ops;
+static s16 search_limits[SYMBOL_RANGE];
 
-/*
-
-canon.val takes an expression which should be complete, and tries to
-append additional operators to make its value fall within the range
-[1.0,2.0).
-
-There are 4 types of transformations that we try to make, and they are
-partly redundant: [r] and [2*] are only used if the value is in the
-range (-1.0,1.0), but if [r] is used then the value will not be in
-that range anymore, and [2*] will not trigger. This redundancy is
-there to maximize the effectiveness of canon.val when the symbolset has
-been restricted via the -S/-O/-N options.
-
-We check sym_attrs[*].count vs. sym_attrs[*].allowed, but don't bother
-to update the counts because these are the last symbols that will be
-added and we don't add more than one of any symbol.
-
-The enclosing branch restores the stack on success and on all errors.
-*/
-s16 canonval(
-  pe * bpe,       /* The expression to operate on */
-  metastack * ms, /* The expression's metastack */
-  ries_val *p_x,    /* Value of the expression */
-  ries_dif *p_dx,   /* Derivative */
-  ries_tgs *p_tg,   /* tags */
-  s16 using_x, const s16 *used
- )
+/* Diagnostic values use the search build's native decimal formatter. */
+static void trace_prune(int reason, const symbol *expr, const struct ries_operand *top)
 {
-  s16 ip = bpe->elen;
-  s16 exec_err;
-  ries_val x;
-  ries_dif dx;
-  ries_tgs tg;
-
-  if (debug_M) { g_cv_calls++; }
-  if (g_canon_ops == 0) {
-    return 0;
+  static const char *const labels[] = {
+    "partial zero", "partial noninteger", "partial g_restr_sub", "partial overflow",
+    "partial dx~=0", "full.1 dx~=0", "full.2 dx~=0", "equval", "equval"
+  };
+  printf("prune %s [%s%c = ", labels[reason], expr, reason == 5 ? ']' : ')');
+  spfg(reason >= 1 && reason <= 3 ? k_nominal_digits : k_usable_digits, top->value.v);
+  if (reason >= 4 && reason <= 6) {
+    printf(", d/dx = ");
+    printf("%.*g", k_usable_digits - 8, top->dx);
   }
+  if (reason == 1 || reason == 2 || (reason >= 4 && reason <= 6))
+    printf(" %s", tagname(top->tag));
+  if (reason >= 7) printf(" too %s", reason == 7 ? "low" : "high");
+  putchar('\n');
+}
 
-  x = *p_x; dx = *p_dx; tg = *p_tg;
-
-  if (debug_F & g_dbg_side) {
-    printf("canonval: ip %d, el %d [%s] val=%g, dv=%g\n",
-      ip, bpe->elen, bpe->sym, dbl(x), dx);
-  }
-
-  if ((g_canon_ops & CANONVAL_NEGATE)
-    && (used['n'] < sym_attrs['n'].sa_alwd)
-    && (x < 0.0) && (ip < MAX_ELEN))
-  {
-    /* Negate */
-    bpe->sym[ip++] = 'n';
-    exec_err = ries_step(&machine, &ms->state, bpe->sym[ip-1], using_x);
-    if (exec_err) {
-      return exec_err;
-    }
-    x = ms_peek(ms, &dx, &tg, NULL);
-    if (debug_F & g_dbg_side) {
-      bpe->sym[ip] = 0;
-      printf("   neg -> ip %d, el %d [%s] val=%g, dv=%g, tg %x\n",
-       ip, bpe->elen, bpe->sym, dbl(x), dx, tg);
-    }
-  }
-
-  if ((g_canon_ops & CANONVAL_RECIPROCAL)
-    && (used['r'] < sym_attrs['r'].sa_alwd)
-    && (x*x < 1.0) /* faster way to test if (fabs(x) < 1.0) */
-    && (ip < MAX_ELEN))
-  {
-    /* Take the reciprocal */
-    bpe->sym[ip++] = 'r';
-    exec_err = ries_step(&machine, &ms->state, bpe->sym[ip-1], using_x);
-    if (exec_err) {
-      return exec_err;
-    }
-    x = ms_peek(ms, &dx, &tg, NULL);
-    if (debug_F & g_dbg_side) {
-      bpe->sym[ip] = 0;
-      printf(" recip -> ip %d, el %d [%s] val=%g, dv=%g, tg %x\n",
-        ip, bpe->elen, bpe->sym, dbl(x), dx, tg);
-    }
-  }
-
-  if ((g_canon_ops & CANONVAL_DIV2)
-    && (used['/'] < sym_attrs['/'].sa_alwd)
-    && (used['2'] < sym_attrs['2'].sa_alwd)
-    && (x*x >= 4.0) /* faster way to test if (fabs(x) >= 2.0) */
-    && (ip+1 < MAX_ELEN))
-  {
-    /* Divide by 2 */
-    bpe->sym[ip++] = '2';
-    exec_err = ries_step(&machine, &ms->state, bpe->sym[ip-1], using_x);
-    if (exec_err) {
-      return exec_err;
-    }
-    bpe->sym[ip++] = '/';
-    exec_err = ries_step(&machine, &ms->state, bpe->sym[ip-1], using_x);
-    if (exec_err) {
-      return exec_err;
-    }
-    x = ms_peek(ms, &dx, &tg, NULL);
-    if (debug_F & g_dbg_side) {
-      bpe->sym[ip] = 0;
-      printf("    2/ -> ip %d, el %d [%s] val=%g, dv=%g, tg %x\n",
-        ip, bpe->elen, bpe->sym, dbl(x), dx, tg);
-    }
-  }
-
-  if ((g_canon_ops & CANONVAL_MUL2)
-    && (used['*'] < sym_attrs['*'].sa_alwd)
-    && (used['2'] < sym_attrs['2'].sa_alwd)
-    && (x*x < 1.0) /* faster way to test if (fabs(x) < 1.0) */
-    && (ip+1 < MAX_ELEN))
-  {
-    /* Multiply by 2 */
-    bpe->sym[ip++] = '2';
-    exec_err = ries_step(&machine, &ms->state, bpe->sym[ip-1], using_x);
-    if (exec_err) {
-      return exec_err;
-    }
-    bpe->sym[ip++] = '*';
-    exec_err = ries_step(&machine, &ms->state, bpe->sym[ip-1], using_x);
-    if (exec_err) {
-      return exec_err;
-    }
-    x = ms_peek(ms, &dx, &tg, NULL);
-    if (debug_F & g_dbg_side) {
-      bpe->sym[ip] = 0;
-      printf("    2* -> ip %d, el %d [%s] val=%g, dv=%g, tg %x\n",
-        ip, bpe->elen, bpe->sym, dbl(x), dx, tg);
-    }
-  }
-
-  /* We made it through the exec()s without error, so now we'll save the
-     results of our calculations. */
-  bpe->elen = ip;
-  *p_x = x; *p_dx = dx; *p_tg = tg;
-  return 0;
-} /* End of canon.val */
-
-struct native_walk {
-  metastack ms;
-  s16 lhs, len;
-};
-
-/* The Rust walker owns numeric evaluation and restoration of each prefix. */
-static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight,
-                           const s16 *used, s16 err)
+static void visit_value(symbol *expr, s16 len, s16 weight, const struct ries_operand *top, int find)
 {
-  struct native_walk *walk = context;
-  metastack *ms = &walk->ms;
-  pe partial = {weight, ip, expr};
-  pe *bpe = &partial;
-  s16 using_x = walk->lhs, cur_sp;
-  ries_val curtop;
-  ries_dif ctdx;
-  ries_tgs cttg;
-
-  if (ip > 0) {
-    if (debug_M) { g_exec_calls++; }
-    /* if there are errors like [0/] or [1nq], we'll return right away,
-       thereby pruning */
-    if (err) {
-      if (debug_A & g_dbg_side) {
-        bpe->sym[ip] = 0;
-        printf("prune partial exec error [%s) got %d\n", bpe->sym, err);
-      }
-      return -1;
+  pe partial = {weight, len, expr};
+  s16 inserted;
+  if (find) {
+    for (int i = 0; i < g_num_find_expr; i++) {
+      if (symstrcmp(expr, g_find_expr[i]) != 0) continue;
+      printf(" [%s] = ", expr);
+      spfg(k_usable_digits, top->value.v);
+      if (top->dx != 0) printf(", d/dx = %g", top->dx);
+      printf(" %s, complexity = {%d}\n", tagname(top->tag), weight);
     }
-
-    /* Now find out what the current value on the stack is */
-    curtop = ms_peek(ms, &ctdx, &cttg, &cur_sp);
-
-    /* We can always prune zero subexpressions. Any solution that
-       contains a zero subexpression can be reduced to a simpler
-       solution that does not contain a zero subexpression. */
-    if (curtop == k_0) {
-      if (debug_B & g_dbg_side) {
-        bpe->sym[ip] = 0;
-        printf("prune partial zero [%s) = ", bpe->sym);
-        spfg(k_usable_digits, curtop);
-        printf("\n");
-      }
-      prune_count += 1.0;
-      return -1;
-    }
-
-    /* Prune non-integer subexpressions if the -i option was given. */
-    if (g_restrict_subexpr == TYPE_INT) {
-      if (!TAG_INT_P(cttg)) {
-        if (debug_C & g_dbg_side) {
-          bpe->sym[ip] = 0;
-          printf("prune partial noninteger [%s) = ", bpe->sym);
-          spfg(k_nominal_digits, curtop);
-          printf(" %s", tagname(cttg));
-          printf("\n");
-        }
-        prune_count += 1.0;
-        return -1;
-      }
-    }
-
-    /* Similar pruning for less-restrictive values of g_restrict_subexpr.
-       If an option like "-a" is used without modification, this test is
-       redundant because the other restrictions e.g. g_restrict_exponents
-       and the symbolset ensure that functions results remain within the
-       restricted class. */
-    if (cttg < g_restrict_subexpr) {
-      if (debug_C & g_dbg_side) {
-        bpe->sym[ip] = 0;
-        printf("prune partial g_restr_sub [%s) = ", bpe->sym);
-        spfg(k_nominal_digits, curtop);
-        printf(" %s", tagname(cttg));
-        printf("\n");
-      }
-      prune_count += 1.0;
-      return -1;
-    }
-
-    /* %%% here we could do a bt_find to search for the value curtop, and
-       if an exact match is found, confirm that the derivative is also equal,
-       then check if the trailing N opcodes of our PE are equal to that
-       found (if any). If not, our PE is a redundant and possibly more
-       complex way to generate a value, and can be pruned. This should be
-       a significant optimization. It covers the same ground as the AM_
-       rules, but catches many cases they miss (like multiple equivalent
-       sums: 37+, 28+, 19+, 136++, 136n-+, and on and on... */
-
-    /* %%% this could be done more efficiently inside exec() */
-    /* Any subexpression that overflows either in value or in the
-       derivative causes pruning. */
-    if ((curtop >= p_ovr) || (curtop <= n_ovr)) {
-      if (debug_D & g_dbg_side) {
-        bpe->sym[ip] = 0; /* Do not display not-yet-exec'd symbols */
-        printf("prune partial overflow [%s) = ", bpe->sym);
-        spfg(k_nominal_digits, curtop);
-        printf("\n");
-      }
-      prune_count += 1.0;
-      return -1;
-    }
-
-    /* ignore any LHS partial-expressions with nonzero but very small
-       derivative (tautology problem from roundoff error) */
-    if (using_x) {
-      /* formerly tested "(fabs(ctdx) > k_0) && (fabs(ctdx) < k_prune_deriv)"
-         pp. 20111228 was "(fabs(ctdx)/(1.0 + fabs(curtop)) < k_prune_deriv)"
-         Test the current top of stack for bogus derivative. We have to
-         test ctdx != 0 to ensure we don't prune constants, like pruning the
-         "2" in "x2+" before the "+" has been executed. The check for
-         full-expression tautologies, e.g. pruning "x^2-x*x", happens
-         in the next block. */
-      if ( (ctdx != k_0) && (FABS(ctdx)/(1.0 + FABS(curtop)) < k_vanished_dx) )
-      {
-        bpe->sym[ip] = 0; /* Do not display not-yet-exec'd symbols */
-        if (debug_B & g_dbg_side) {
-          printf("prune partial dx~=0 [%s) = ", bpe->sym);
-          spfg(k_usable_digits, curtop);
-          printf(", d/dx = ");
-          printf("%.*g", k_usable_digits - 8, ctdx);
-          printf(" %s", tagname(cttg));
-          printf("\n");
-        }
-        prune_count += 1.0;
-        return -1;
-      }
-
-      /* Ignore complete LHS expressions with zero derivative (tautology
-         problem). This catches all normal non-roundoff tautologies, like
-         "-x/x" and "(x-4)-(x-1)" */
-      if ( (cur_sp == 0) && (FABS(ctdx)/(1.0 + FABS(curtop)) < k_vanished_dx) )
-      {
-        bpe->sym[ip] = 0; /* Do not display not-yet-exec'd symbols */
-        if (debug_B & g_dbg_side) {
-          printf("prune full.1 dx~=0 [%s] = ", bpe->sym);
-          spfg(k_usable_digits, curtop);
-          printf(", d/dx = ");
-          printf("%.*g", k_usable_digits - 8, ctdx);
-          printf(" %s", tagname(cttg));
-          printf("\n");
-        }
-        prune_count += 1.0;
-        return -1;
-      }
-    } /* End of "if (using_x)" */
-  } /* End of "if (ip > 0)" */
-
-  /* ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' "
-                         Handling complete expressions
-   If the just-exec'd symbol makes the expression complete, we try to insert
-   it in the database.
-   ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " */
-
-  if (ip == walk->len) {
-    s16 res1;
-    /* it's now as long as it can get. */
-
-    /* We still have values of curtop, dx, and cur_sp from calling
-       ms_peek() above */
-    bpe->sym[ip] = 0; /* Needed by bt.insert */
-
-    /* Implement the --find.expression option */
-    if (g_num_find_expr) {
-      s16 i;
-      for(i=0; i<g_num_find_expr; i++) {
-        if(symstrcmp(bpe->sym, g_find_expr[i]) == 0) {
-          printf(" [%s] = ", bpe->sym);
-          spfg(k_usable_digits, curtop);
-          if (ctdx != 0) {
-            printf(", d/dx = %g", ctdx);
-          }
-          printf(" %s", tagname(cttg));
-          printf(", complexity = {%d}\n", bpe->cplx);
-        }
-      }
-    }
-
-    if (using_x && (fabs(ctdx) < k_vanished_dx)) {
-      if (debug_B & g_dbg_side) {
-        printf("prune full.2 dx~=0 [%s) = ", bpe->sym);
-        spfg(k_usable_digits, curtop);
-        printf(", d/dx = ");
-        printf("%.*g", k_usable_digits - 8, ctdx);
-        printf(" %s", tagname(cttg));
-        printf("\n");
-      }
-      prune_count += 1.0;
-      return -1;
-    } else if (curtop < g_min_equ_val) {
-      if (debug_B & g_dbg_side) {
-        printf("prune equval [%s) = ", bpe->sym);
-        spfg(k_usable_digits, curtop);
-        printf(" too low\n");
-      }
-      prune_count += 1.0;
-      return -1;
-    } else if (curtop > g_max_equ_val) {
-      if (debug_B & g_dbg_side) {
-        printf("prune equval [%s) = ", bpe->sym);
-        spfg(k_usable_digits, curtop);
-        printf(" too high\n");
-      }
-      prune_count += 1.0;
-      return -1;
-    } else {
-      /* Bring value into canonical range */
-      err = canonval(bpe, ms, &curtop, &ctdx, &cttg, using_x, used);
-      if (err) {
-        if (debug_G & g_dbg_side) {
-          bpe->sym[ip] = 0;
-          printf("prune canonval exec error [%s) got %d\n", bpe->sym, err);
-        }
-        return -1; /* Don't count this as a valid generated expression. */
-      }
-      /* Looks good so far, now try to insert in tree */
-      bpe->sym[bpe->elen] = 0; /* Needed by bt.insert */
-      if (bt_insert(curtop, ctdx, bpe, &res1)) { /* this is in ge_2 */
-        fprintf(stderr, "%s: Out of memory\n", g_argv0);
-        print_end(1);
-      }
-
-      if (res1 == 0) {
-        if (debug_E & g_dbg_side) {
-          printf("reject [%s] = ", bpe->sym);
-          spfg(k_usable_digits, curtop);
-          printf(" (duplicate value)\n");
-        }
-        /* A duplicate still counts as a generated expression. */
-      } else if (debug_G & g_dbg_side) {
-        /* We do this debug print in infix, because it's so useful for things
-           like OEIS sequence A005245. */
-        printf("ge_2 inserted ");
-        expr_print_infix(bpe->sym, 0);
-        printf(" = ");
-        spfg(k_usable_digits, curtop);
-        if (ctdx != 0) {
-          printf(", d/dx = ");
-          printf("%.*g", k_usable_digits - 8, ctdx);
-        }
-        printf(" %s", tagname(cttg));
-        printf(" {%d}\n", bpe->cplx);
-      }
-    }
-
-    return -2; /* Completed expression. */
+    return;
   }
-  return 0; /* Continue with the next symbol. */
+  if (bt_insert(top->value.v, top->dx, &partial, &inserted)) {
+    fprintf(stderr, "%s: Out of memory\n", g_argv0);
+    print_end(1);
+  }
+  if (!inserted && (debug_E & g_dbg_side)) {
+    printf("reject [%s] = ", expr);
+    spfg(k_usable_digits, top->value.v);
+    printf(" (duplicate value)\n");
+  } else if (inserted && (debug_G & g_dbg_side)) {
+    printf("ge_2 inserted ");
+    expr_print_infix(expr, 0);
+    printf(" = ");
+    spfg(k_usable_digits, top->value.v);
+    if (top->dx != 0) {
+      printf(", d/dx = ");
+      printf("%.*g", k_usable_digits - 8, top->dx);
+    }
+    printf(" %s {%d}\n", tagname(top->tag), weight);
+  }
 }
 
 /* Rust owns form enumeration. These views are valid for this callback. */
 static void expand_form(const struct form_search *cfg, const symbol *shape,
     const s16 *arg1, s16 len, s16 min, s16 max)
 {
-  struct native_walk walk;
+  metastack ms;
   symbol scratch[EXPR_ALLOC] = {0};
   s16 min_remaining[EXPR_ALLOC], max_remaining[EXPR_ALLOC];
-  walk.lhs = cfg->using_x;
-  walk.len = len;
   if (debug_t) {
     printf("ge_1 on form {%s}\n", shape);
     printf("%3d >= %3d <= {%s} <= %3d >= %3d\n", cfg->high, min, shape, max, cfg->low);
@@ -5068,15 +4726,21 @@ static void expand_form(const struct form_search *cfg, const symbol *shape,
              i, shape[i], i, min_remaining[i], i, max_remaining[i]);
     }
   }
-  ms_init(&walk.ms);
+  ms_init(&ms);
   long start = insert_count;
   uint8_t trace = !!(debug_H & g_dbg_side) | (!!(debug_I & g_dbg_side) << 1) |
       (!!(debug_J & g_dbg_side) << 2) | (!!(debug_K & g_dbg_side) << 3) |
       (!!(debug_L & g_dbg_side) << 4);
   struct ries_walk plan = {shape, arg1, min_remaining, max_remaining, len,
                            cfg->low, cfg->high, cfg->using_x, trace};
+  const struct ries_checks checks = {
+    { .v = g_min_equ_val }, { .v = g_max_equ_val }, p_ovr, k_vanished_dx,
+    g_restrict_subexpr, g_canon_ops, g_num_find_expr, g_dbg_side,
+    search_limits, debug_flags, debug_M ? &g_exec_calls : NULL, debug_M ? &g_cv_calls : NULL,
+    trace_prune, visit_value
+  };
   stats_count n = ries_expand(&plan, alphabet, scratch, EXPR_ALLOC, &prune_count,
-                              &walk, evaluate_prefix, &machine, &walk.ms.state);
+                              &checks, &machine, &ms.state);
   if (debug_v) {
     printf("form %s generated %ld expressions", shape, (long)n);
     if (insert_count > start) printf(" and inserted %ld", insert_count - start);
@@ -5670,6 +5334,7 @@ int ries_prepare_search(struct search_options *options, double budget)
 
   /* generate and print solutions */
   init_machine();
+  for (int i = 0; i < SYMBOL_RANGE; i++) search_limits[i] = sym_attrs[i].sa_alwd;
   for (int kind = 0; kind < 3; kind++) {
     for (int i = 0; i < groups[kind].count; i++) {
       symbol op = groups[kind].ops[i];

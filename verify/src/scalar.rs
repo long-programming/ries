@@ -37,6 +37,33 @@ impl Machine {
     }
 }
 
+// Select the numeric type once per native entry, outside the loops.
+macro_rules! native_precision {
+    ($machine:expr, $number:ident, $body:expr) => {
+        match $machine.format {
+            1 => {
+                type $number = f64;
+                $body
+            }
+            #[cfg(all(
+                target_arch = "x86_64",
+                target_os = "linux",
+                target_env = "gnu",
+                target_pointer_width = "64"
+            ))]
+            2 => {
+                type $number = $crate::extended::Extended;
+                $body
+            }
+            _ => {
+                type $number = $crate::scalar::Portable;
+                $body
+            }
+        }
+    };
+}
+pub(crate) use native_precision;
+
 pub trait Real:
     Copy
     + PartialOrd

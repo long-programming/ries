@@ -118,6 +118,17 @@ impl Stack {
     }
 
     #[inline]
+    pub fn peek(&self) -> (Operand, u16) {
+        let Position { top, depth } = self.position(self.action_len);
+        assert!(depth != 0, "peek requires an evaluated prefix");
+        let value = unsafe { *self.values.add(top.into()) };
+        if let Some(trace) = self.trace {
+            unsafe { trace(5, (depth - 1).into(), 0, 0, &value) };
+        }
+        (value, depth)
+    }
+
+    #[inline]
     pub fn restore(&mut self, start: usize) {
         if let Some(trace) = self.trace {
             for i in (start + 1..=self.action_len).rev() {

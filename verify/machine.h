@@ -27,6 +27,16 @@ struct ries_machine {
   void (*trace)(unsigned char, int, const struct ries_operand *, const struct ries_operand *, const struct ries_operand *);
 };
 int16_t ries_step(const struct ries_machine *, struct ries_stack *, unsigned char, int);
+struct ries_checks {
+  union ries_raw min, max;
+  double overflow, vanished;
+  int16_t restriction, canon, find, side;
+  const int16_t *limits;
+  const unsigned char *debug;
+  long *exec_calls, *cv_calls;
+  void (*prune)(int, const uint8_t *, const struct ries_operand *);
+  void (*visit)(uint8_t *, int16_t, int16_t, const struct ries_operand *, int);
+};
 int16_t ries_refine(const struct ries_machine *, uint8_t *, uint8_t *, struct ries_operand *, int, int,
                     int16_t (*)(const uint8_t *, const union ries_raw *, struct ries_operand *),
                     void (*)(const union ries_raw *, int));
