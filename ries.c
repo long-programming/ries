@@ -3188,16 +3188,9 @@ char * g_argv0;    /* Set to argv[0] by main for use by sudden death errors */
 
 double g_levadj;   /* -l option or default DEFAULT_LEV_ADJ */
 
-struct expr_block {
-  struct expr_block *previous;
-  expr items[];
-};
-static struct expr_block *expr_blocks;
-static size_t block_used;
 static unsigned long long pair_comparisons;
 static struct ries_index *value_index;
 static size_t index_reserved, search_reserved, search_limit = SIZE_MAX;
-static expr *pending_expr;
 
 static struct ries_search search;
 
@@ -3515,8 +3508,6 @@ void ries_spfg_test(char *s1, int length, char sign_flag, int precision,
 void msal_test_spfg(void);
 
 
-const char * err_string(s16 err);
-const char * tagname(int t);
 
 time_flt gettime(void);
 void inittime(void);
@@ -3966,67 +3957,6 @@ void msal_test_spfg(void)
 /* Add any new ones here */
 #define ERR_UNKNOWN -9999
 
-typedef struct err_str {
-  s16 val;
-  const char * str;
-} err_str;
-
-err_str error_strings[] = {
-  {0, "No Error"},
-  {ERR_EXEC_DIV_ZERO, "Divide by zero"},
-  {ERR_EXEC_ROOT_NEG, "Root of a negative value"},
-  {ERR_EXEC_LOG_NEG, "Logarithm of a negative value"},
-  {ERR_EXEC_OVERFLOW, "Overflow"},
-  {ERR_EXEC_TRIG_RANGE, "Trigonometric argument out of range"},
-  {ERR_EXEC_TRIG_LOW_DX, "Trigonometric argument generates near-constant"},
-  {ERR_EXEC_SIG_LOSS, "Loss of significance"},
-  {ERR_EXEC_POW_NEG_BASE, "Power of a negative base"},
-  {ERR_EXEC_LOG_BAD_BASE, "Logarithm to base 1 or negative base"},
-  {ERR_EXEC_ILLEGAL_SYMBOL, "Illegal symbol"},
-  {ERR_NEWTON_ZERO_DX, "Zero derivative in Newton iteration"},
-  {ERR_NEWTON_NO_CONVERGE, "Newton iteration did not converge"},
-  {ERR_EVAL_TOO_LONG, "Expression is too long"},
-  {ERR_EVAL_METASTACK_OVERFLOW, "Metastack overflow"},
-  {ERR_EVAL_UNKNOWN_SEFT, "Symbol of unknown seft"},
-  {ERR_EVAL_STACK_OVERFLOW, "Stack overflow"},
-  {ERR_EVAL_STACK_UNDERFLOW, "Stack underflow"},
-  {ERR_ES_NULL_EXPRESSION, "Null expression"},
-  {ERR_EC_INCOMPLETE_EXPR, "Incomplete expression"},
-  {ERR_EXEC_ILLEGAL_EXPONENT, "Disallowed exponent"},
-  {ERR_EXEC_TRIG_ARGTYPE, "Disallowed trigonometric argument"},
-  {ERR_EXEC_ILLEGAL_DERIV, "Overflow or NaN in derivative"},
-  {ERR_EXEC_ZERO_DERIV, "Underflow in derivative"},
-  /* Add any new ones here */
-  {ERR_UNKNOWN, "Unknown error"},
-};
-
-const size_t g_num_errors = sizeof(error_strings) / sizeof(err_str);
-
-const char * err_string(s16 err)
-{
-  unsigned int j;
-
-  for(j=0; j<g_num_errors; j++) {
-    if (error_strings[j].val == err) {
-      return (error_strings[j].str);
-    }
-  }
-  return(error_strings[g_num_errors-1].str);
-}
-
-const char * tagname(int t)
-{
-  switch(t) {
-    case TYPE_NONE: default: return "none";
-    case TYPE_TRAN: return "tran";
-    case TYPE_TCEL: return "elem";
-    case TYPE_ALG:  return "alg";
-    case TYPE_CONS: return "cons";
-    case TYPE_RAT:  return "rat";
-    case TYPE_INT:  return "int";
-  }
-}
-
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
   Time measurement, memory allocation, and "thrashing" detection
 -----------------------------------------------------------------------------*/
@@ -4258,31 +4188,6 @@ static void record_reservation(size_t bytes)
   search_reserved += bytes;
   mem_used_KiB = (long)(search_reserved / 1024 + (search_reserved % 1024 != 0));
   if (debug_M) { thrash_check((long)bytes); }
-}
-
-static void *search_alloc(size_t bytes)
-{
-  void *p;
-  if (bytes > search_limit - search_reserved) { memory_limit_reached(); }
-  p = malloc(bytes);
-  if (p) { record_reservation(bytes); }
-  return p;
-}
-
-/* Fixed-size blocks keep expression addresses stable across index splits.
-   The flexible array gives each native value its required alignment. */
-static expr *allocate_expr(void)
-{
-  const size_t header = offsetof(struct expr_block, items);
-  const size_t bytes = ALLOC_SIZE > header + sizeof(expr) ? ALLOC_SIZE : header + sizeof(expr);
-  if (!expr_blocks || block_used == (bytes - header) / sizeof(expr)) {
-    struct expr_block *block = search_alloc(bytes);
-    if (!block) { return NULL; }
-    block->previous = expr_blocks;
-    expr_blocks = block;
-    block_used = 0;
-  }
-  return &expr_blocks->items[block_used++];
 }
 
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -5591,24 +5496,14 @@ s16 eval(symbol * expr, ries_val * val, ries_dif * dx, ries_tgs * tags,
         ries_val v;
         ries_dif dv;
         ries_tgs tg;
-        s16 j;
+        char value[100] = {0};
 
         dbg_scratch[i] = s[i];
         dbg_scratch[i+1] = 0;
         format_infix(dbg_scratch, gscratch, sizeof(gscratch));
         v = ms_peek(&ms, &dv, &tg, 0);
-        if (debug_N) { printf("eval "); }
-        for(j=(s16)strlen(gscratch); j<27; j++) {
-          printf(" ");
-        }
-        printf("%s = ", gscratch);
-        spfg(k_nominal_digits, v); /* printf(fmt_g_nom_fixed, v); */
-        if (dv != k_0) {
-          printf(" (d/dx = ");
-          printf(fmt_g_diff, dv);
-          printf(")");
-        }
-        printf(" %s\n", tagname(tg));
+        ries_spfg(value, sizeof(value), 0, k_nominal_digits, v);
+        ries_print_eval_step(gscratch, value, dv, tg, k_usable_digits, debug_N, write_output);
       }
     }
   }
@@ -6144,39 +6039,11 @@ void init_formats(void)
    and therefore this new match is the last useful output we'll get. */
 void check_exit(int is_exact)
 {
-  if (is_exact && (g_restrict_subexpr == TYPE_INT) && g_exact_exit) {
-    printf("  (Stopping now because -ie option was given.)\n");
-  } else if (is_exact && (g_restrict_subexpr == TYPE_RAT) && g_exact_exit) {
-    printf("  (Stopping now because -re option was given.)\n");
-  } else if (is_exact && (g_restrict_subexpr == TYPE_CONS) && g_exact_exit) {
-    printf("  (Stopping now because -ce option was given.)\n");
-  } else if (is_exact && (k_max_match_dist == 0)) {
-    printf("  (Stopping now because an exact match was found.)\n");
-  } else if (is_exact && g_exact_exit) {
-    printf(
-"  (Stopping now because --min-match-distance 0 or --max-match-distance 0\n"
-"  was given.)\n");
-  } else if (g_refinement && !is_exact &&
-             best_match * 0.999 < g_min_matchsize + k_min_best_match) {
-    /* Keep the native search's precision stopping margin, using only the
-       verified incumbent to decide whether the search can stop. */
-    ries_dif t = (ries_dif) best_match;
-    printf(
-      "  (Stopping now because best match is within %7.3g of target value.)\n",
-      t);
-  } else if (g_num_matches >= g_max_matches) {
-    if (g_num_matches == 1) {
-      printf("  (Stopping now because 1 match was found.)\n");
-    } else {
-      printf("  (Stopping now because %ld matches were found.)\n",
-                                                       (long) g_num_matches);
-    }
-  } else {
-    /* No exit condition was matched. */
-    return;
-  }
-
-  print_end(EXIT_SUCCESS);
+  int close = g_refinement && !is_exact &&
+      best_match * 0.999 < g_min_matchsize + k_min_best_match;
+  if (ries_stop_message(is_exact, g_restrict_subexpr, g_exact_exit, k_max_match_dist == 0,
+      close, (double) best_match, g_num_matches >= g_max_matches, (long) g_num_matches, write_output))
+    print_end(EXIT_SUCCESS);
 }
 
 /* Root digits and the ratio use the precision of the native search build. */
@@ -6365,22 +6232,16 @@ static int compare_values(expr *a, expr *b)
 static void free_index(void)
 {
   ries_index_free(value_index);
-  while (expr_blocks) {
-    struct expr_block *prev = expr_blocks->previous;
-    free(expr_blocks);
-    expr_blocks = prev;
-  }
 }
 
 static void init_search_storage(void)
 {
   if (g_max_memory < (time_flt)SIZE_MAX) { search_limit = (size_t)g_max_memory; }
-  value_index = ries_index_new(compare_values, search_limit, &index_reserved);
+  value_index = ries_index_new(compare_values, sizeof(expr), _Alignof(expr), ALLOC_SIZE,
+                               search_limit, &index_reserved);
   if (!value_index) { memory_limit_reached(); }
   record_reservation(index_reserved);
   atexit(free_index);
-
-
 }
 
 static void print_index_value(expr *it, size_t ordinal)
@@ -6461,26 +6322,21 @@ void check_exact_match(expr * it, ries_dif new_dx, pe *ex)
   report_match(lhs, rhs, (ries_dif) k_0, 0);
 }
 
-/* A duplicate leaves the candidate in the reusable pending arena slot. */
 s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 *res1)
 {
   struct ries_neighbors result;
   int i, inserted;
-  expr *it;
+  expr candidate;
   double hint;
 
   *res1 = 0;
   if (isnan(x)) { return 0; }
-  if (!pending_expr) {
-    pending_expr = allocate_expr();
-    if (!pending_expr) { return 1; }
-  }
-  it = pending_expr;
-  it->val = x;
-  it->der = dx;
-  memcpy(it->sym, ex->sym, ex->elen + 1);
+  candidate.val = x;
+  candidate.der = dx;
+  memcpy(candidate.sym, ex->sym, ex->elen + 1);
   hint = x > DBL_MAX ? HUGE_VAL : (x < -DBL_MAX ? -HUGE_VAL : (double)x);
-  inserted = ries_index_insert(value_index, hint, it, search_limit - search_reserved, &result);
+  inserted = ries_index_insert(value_index, hint, &candidate, offsetof(expr, sym) + ex->elen + 1,
+                               search_limit - search_reserved, &result);
   if (result.reserved != index_reserved) {
     record_reservation(result.reserved - index_reserved);
     index_reserved = result.reserved;
@@ -6495,7 +6351,7 @@ s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 *res1)
     return 0;
   }
 
-  pending_expr = NULL;
+  expr *it = result.stored;
   *res1 = 1;
   insert_count++;
   for (i = 0; i < 2 * RIES_INDEX_NEAR; i++) {
@@ -8351,6 +8207,25 @@ ries_tgs guess_valtype(ries_val v)
   return TGMIN(TYPE_RAT, g_restrict_subexpr);
 } /* End of guess.valtype */
 
+/* The caller sets exec_x before evaluating the requested list of expressions. */
+void ries_evaluate_argument(symbol *expr)
+{
+  char value[100] = {0};
+  ries_val v;
+  ries_dif dx = 0;
+  ries_tgs tag = 0;
+  s16 sp = 0, err;
+  int cost = 0;
+  if (symstrsym(expr, 'x')) ries_spfg(value, sizeof(value), 0, k_usable_digits, exec_x);
+  ries_eval_heading(expr, value, k_usable_digits, write_output);
+  err = eval(expr, &v, &dx, &tag, &sp, 1);
+  if (!err && sp == 0) {
+    ries_spfg(value, sizeof(value), 0, k_usable_digits, v);
+    cost = complexity(expr);
+  }
+  ries_eval_result(expr, value, dx, tag, err, sp, cost, k_usable_digits, write_output);
+}
+
 int main(int nargs, char *argv[])
 {
   stats_count genf;
@@ -8421,37 +8296,8 @@ int main(int nargs, char *argv[])
 
   /* Execute the --eval-expression option */
   if (g_eval_expr && g_num_find_expr) {
-    s16 i, err, sp, contains_x;
-    ries_val x; ries_dif dx; ries_tgs tg;
-    symbol * expr;
     exec_x = g_target;
-    for(i=0; i<g_num_find_expr; i++) {
-      expr = g_find_expr[i];
-      printf("Evaluating postfix expression '%s'", expr);
-      contains_x = (symstrsym(expr, 'x') != 0);
-      if (contains_x) {
-        printf(" with x=");
-        spff(k_usable_digits, exec_x); /* printf(fmt_g_usa_fixed, exec_x); */
-      }
-      printf("\n");
-      err = eval(expr, &x, &dx, &tg, &sp, 1); /* In main() */
-      if (err) {
-        printf("Error %d from eval: %s\n", err, err_string(err));
-      } else if (sp > 0) {
-        /* The other clients of eval() always have complete expressions,
-           so eval() does not check for this error */
-        printf("Error: incomplete expression (%d item(s) remain on stack)\n",
-          sp);
-      } else {
-        printf("[%s] = ", expr);
-        spfg(k_usable_digits, x); /* printf(fmt_g_usable, x); */
-        printf("; d/dx = ");
-        printf(fmt_g_diff, dx);
-        printf(" %s", tagname(tg));
-        printf(", complexity = {%d}\n", complexity(expr));
-      }
-      printf("\n");
-    }
+    for (int i = 0; i < g_num_find_expr; i++) ries_evaluate_argument(g_find_expr[i]);
     exit(0);
   }
 
@@ -8623,15 +8469,9 @@ int main(int nargs, char *argv[])
   -------------------------------------------------------------------------- */
 
   if (g_enable_output) {
-    char fmt1[FMT_STR_SIZE];
-    printf("\n");
-    printf("   Your target value: T = ");
-    spff(k_usable_digits, tgt_to_print); /* printf(fmt_g_usa_fixed, tgt_to_print) */
-    /* If robustness were not important we could use the "%*" printf
-       extension to get the variable width */
-    snprintf(fmt1, FMT_STR_SIZE, "%s%d%s", "  %", 44 - k_usable_digits, "s"); /* "  %27s" */
-    printf(fmt1, "mrob.com/ries");
-    printf("%s", "\n\n");
+    char target[100] = {0};
+    ries_spfg(target, sizeof(target), 0, k_usable_digits, tgt_to_print);
+    ries_target_banner(target, k_usable_digits, write_output);
   }
 
   /* printing symbol weight limits for debugging */
@@ -8715,20 +8555,8 @@ int main(int nargs, char *argv[])
          a single result and then triggers this code before the default
          searchlevel is complete. */
       if (g_num_matches == 0) {
-        printf(
-          "Search space exhausted (complexity LHS {%d}, RHS {%d}). Possible causes:\n"
-          "  MAX_ELEN %d too small\n",
-          search.lhs.high, search.rhs.high, MAX_ELEN);
-
-        if (NOS_options) {
-          printf("  too many symbols excluded via -N, -O or -S\n");
-        }
-        if (g_anagram) {
-          printf("  --numeric-anagram too restrictive\n");
-        }
-        if (k_derivative_margin == 0) {
-          printf("  target too big or small for k_vanished_dx (use --derivative-margin)\n");
-        }
+        ries_search_exhausted(search.lhs.high, search.rhs.high, MAX_ELEN, NOS_options,
+                              g_anagram != NULL, k_derivative_margin == 0, write_output);
       }
       g_reported_exhaustion = B_TRUE;
     }
@@ -8755,31 +8583,9 @@ int main(int nargs, char *argv[])
     if (status) break;
   }
 
-  if (debug_y) {
-    printf("Level %.g search complete.\n",
-                                                              g_levadj);
-  }
-
-  /* Given appropriate advice about how to get more results */
-  if (g_enable_output) {
-    if (g_reported_exhaustion) {
-      /* Both sides are exhausted. Raising the search level will not help. */
-    } else if (g_num_matches == 0) {
-      printf("No solution was found (try using -l%d",
-                                                ((int) floor(g_levadj+1.0)));
-      if (g_init_match_dist < (0.001 * g_target)) {
-        printf(" or a larger --max-match-distance");
-      }
-      printf(").  \n");
-    } else if (g_exact_exit) {
-      printf(
-           "               No 'exact' solution was found (try using -l%d).\n",
-                                                ((int) floor(g_levadj+1.0)));
-    } else {
-      printf("                  (for more results, use the option '-l%d')\n",
-                                                ((int) floor(g_levadj+1.0)));
-    }
-  }
+  ries_search_advice(g_levadj, (int) floor(g_levadj + 1.0), debug_y,
+      g_enable_output && !g_reported_exhaustion, g_num_matches != 0, g_exact_exit,
+      g_init_match_dist < 0.001 * g_target, write_output);
 
   print_end(0);
 

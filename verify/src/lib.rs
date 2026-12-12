@@ -7,6 +7,7 @@ mod format;
 mod forms;
 mod history;
 mod index;
+mod messages;
 mod native;
 mod passes;
 mod profile;
