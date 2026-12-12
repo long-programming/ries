@@ -15,7 +15,7 @@ extern "C" {
 }
 
 #[no_mangle]
-static mut ries_inputs: Inputs = Inputs::EMPTY;
+pub(crate) static mut ries_inputs: Inputs = Inputs::EMPTY;
 #[no_mangle]
 static mut g_trig_scale_text: *const c_char = std::ptr::null();
 

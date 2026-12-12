@@ -1,6 +1,6 @@
 //! Arithmetic in the configured C search precision. The host math callback
 //! selects the same transcendental library as the command-line build.
-use crate::stack::{Operand, Raw};
+use crate::stack::Raw;
 use std::{
     cmp::Ordering,
     ops::{Add, Div, Mul, Neg, Sub},
@@ -8,7 +8,6 @@ use std::{
 
 type Math = unsafe extern "C" fn(i32, *const Raw, *const Raw, *mut Raw) -> i32;
 type Angle = unsafe extern "C" fn(*const Raw, *const Raw, f64, f64, *mut f64) -> i32;
-type Trace = unsafe extern "C" fn(u8, i32, *const Operand, *const Operand, *const Operand);
 
 #[repr(C)]
 pub struct Machine {
@@ -23,7 +22,7 @@ pub struct Machine {
     native_bytes: usize,
     math: Option<Math>,
     angle: Option<Angle>,
-    pub trace: Option<Trace>,
+    pub trace: u8,
 }
 
 impl Machine {
