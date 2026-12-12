@@ -21,6 +21,7 @@ mod operations;
 mod passes;
 mod profile;
 mod report;
+mod roots;
 mod rules;
 mod scalar;
 mod select;
