@@ -27,6 +27,14 @@ fn scan(m: &Machine, text: &CStr) -> Option<Raw> {
     (count == 1).then_some(raw)
 }
 
+pub struct Target {
+    pub digits: String,
+    pub value: f64,
+    pub magnitude: i32,
+    pub too_large: bool,
+    pub pi_units: bool,
+}
+
 impl Inputs {
     const ZERO: Raw = Raw([MaybeUninit::new(0); 16]);
     pub const EMPTY: Self = Self {
@@ -79,6 +87,37 @@ impl Inputs {
             } else {
                 0.
             })
+        })
+    }
+
+    // Keep all tests near representable boundaries in the search precision.
+    // The displayed value and -i cutoff use the unshifted target.
+    pub fn shift(&mut self, m: &Machine, half: f64, max_int: f64, precision: i32) -> Target {
+        native_precision!(m, N, {
+            let num = |x| N::new(x, m);
+            let original = N::load(self.target, m);
+            let offset = num(half);
+            let center = original + if original < num(0.) { -offset } else { offset };
+            self.target = center.pack();
+            Target {
+                digits: render(m, original, 100, 0, precision.clamp(1, 35) as usize),
+                value: center.double(),
+                magnitude: i32::from(center.abs() > num(1.)) - i32::from(center.abs() < num(0.25)),
+                too_large: original.abs() > num(max_int),
+                pi_units: N::load(self.scale, m) == N::load(m.constants[2], m),
+            }
+        })
+    }
+
+    pub fn limits(&self, m: &Machine, margin: f64, distance: f64) -> (bool, bool, bool) {
+        native_precision!(m, N, {
+            let num = |x| N::new(x, m);
+            let x = N::load(self.target, m);
+            (
+                num(margin) >= num(1.) / x.abs(),
+                num(x.double().abs()) / num(margin) >= num(1e15),
+                num(distance) < num(0.001) * x,
+            )
         })
     }
 

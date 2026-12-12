@@ -66,22 +66,11 @@ fn finish_pass(
     }
 }
 
-#[repr(C)]
-#[derive(Default)]
-struct Options {
-    max_len: c_int,
-    anagram: c_int,
-    default_margin: c_int,
-    narrow: c_int,
-    trace: c_int,
-    dump: c_int,
-}
-
 extern "C" {
     #[link_name = "search"]
     static mut SNAPSHOT: Search;
     static mut g_num_matches: f64;
-    fn ries_prepare_search(options: &mut Options, budget: f64, target: *const c_char);
+    fn ries_prepare_search();
     fn ries_search_engine() -> Engine<'static>;
     fn bt_stats();
     fn write_output(text: *const u8, size: usize);
@@ -99,12 +88,21 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
     } else {
         2000.0
     };
-    let mut options = Options::default();
-    let Some(digits) = crate::target::prepare(program) else {
+    let Some(narrow) = crate::target::prepare(program) else {
         return 1;
     };
-    ries_prepare_search(&mut options, budget, digits.as_ptr());
     let alphabet = crate::symbols::alphabet();
+    let trace = debug_flags[b'y' as usize] != 0;
+    if debug_flags[b'z' as usize] != 0 {
+        alphabet.print_weights();
+    }
+    if trace {
+        printf(
+            c"Will stop after generating searchmax=%g expressions\n".as_ptr(),
+            budget,
+        );
+    }
+    ries_prepare_search();
     let mut engine = ries_search_engine();
     let mut state = Search::default();
     state.lhs.high = 1;
@@ -115,7 +113,7 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
         // A match or allocation limit can print the partial summary inside this pass.
         SNAPSHOT = state;
         let pass = engine.generate(&alphabet, high, lhs);
-        if options.trace != 0 {
+        if trace {
             let side = if lhs { c"LHS" } else { c"RHS" };
             printf(
                 c"finished %s from {%d} to {%d}: %g forms expanded, %g expressions.\n".as_ptr(),
@@ -142,14 +140,14 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
             search_exhausted(
                 state.lhs.high.into(),
                 state.rhs.high.into(),
-                options.max_len,
+                crate::symbols::ries_max_elen.into(),
                 NOS_options,
-                options.anagram,
-                options.default_margin,
+                g_anagram,
+                (k_derivative_margin == 0.).into(),
                 emit,
             );
         }
-        if options.trace != 0 || options.dump != 0 {
+        if trace || debug_flags[b'0' as usize] != 0 {
             printf(
                 c"gen_total %g (lhs %ld rhs %ld) searchmax %g gnm %ld\n".as_ptr(),
                 state.total,
@@ -162,7 +160,7 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
         }
         if g_num_matches == 0.0 {
             let seconds = ries_elapsed();
-            if options.trace != 0 || (seconds > 2.0 && g_allow_slow_message != 0) {
+            if trace || (seconds > 2.0 && g_allow_slow_message != 0) {
                 print_progress(state.total, seconds, emit);
                 libc::fflush(std::ptr::null_mut());
             }
@@ -173,11 +171,11 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
     };
     search_advice(
         g_levadj,
-        options.trace,
+        trace.into(),
         (g_enable_output != 0 && !exhausted).into(),
         (g_num_matches != 0.0).into(),
         g_exact_exit,
-        options.narrow,
+        narrow.into(),
         emit,
     );
     crate::print_end(0)

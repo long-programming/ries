@@ -104,7 +104,7 @@ struct Registry {
 static REGISTRY: OnceLock<Registry> = OnceLock::new();
 
 extern "C" {
-    static ries_max_elen: i16;
+    pub(crate) static ries_max_elen: i16;
 }
 
 // Profile and argv storage outlive the single-threaded search. Native display
@@ -316,7 +316,6 @@ pub unsafe fn alphabet() -> Alphabet {
     Alphabet::new(&reg.groups, limits, ries_max_elen, &reg.masks)
 }
 
-#[no_mangle]
-unsafe extern "C" fn ries_print_weights() {
-    alphabet().print_weights();
+pub unsafe fn repeated_x() -> bool {
+    sym_attrs[b'x' as usize].allowed > 1
 }

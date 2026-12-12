@@ -140,9 +140,8 @@ pub unsafe extern "C" fn ries_eval_result(
     emit(out.as_ptr(), out.len());
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn ries_target_banner(target: *const c_char, digits: c_int, emit: Output) {
-    let t = CStr::from_ptr(target).to_bytes();
+pub fn target_banner(target: &str, digits: c_int, emit: Output) {
+    let t = target.as_bytes();
     let mut out = b"\n   Your target value: T = ".to_vec();
     out.extend(t);
     let digits = digits as usize;
