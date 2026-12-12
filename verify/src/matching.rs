@@ -7,7 +7,7 @@ use crate::roots::{self, Print};
 use crate::scalar::{native_precision, Real};
 use crate::stack::Raw;
 use crate::Promotion;
-use libc::{c_long, printf, puts};
+use libc::{printf, puts};
 use std::ffi::CStr;
 
 #[repr(C)]
@@ -15,7 +15,6 @@ pub struct Matching<'a> {
     pub(super) eval: Evaluation<'a>,
     pub(super) reports: &'a mut Promotion<'a>,
     comparisons: *mut u64,
-    inserted: *mut c_long,
     derivative: usize,
     symbols: usize,
     pub(super) margin: f64,
@@ -171,9 +170,6 @@ impl Matching<'_> {
             return status;
         }
         self.budget = available - (result.reserved - previous);
-        if status == 1 {
-            *self.inserted += 1;
-        }
         let dx = self.dx(candidate);
         for (i, other) in result.near.into_iter().enumerate() {
             if other.is_null() {

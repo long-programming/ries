@@ -10,7 +10,6 @@ struct ries_matching {
   struct ries_evaluation eval;
   void *reports;
   uint64_t *comparisons;
-  long *inserted;
   size_t derivative, symbols;
   double margin, vanished;
   int simplify;

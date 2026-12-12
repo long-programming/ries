@@ -1,35 +1,28 @@
 //! Enumerate viable postfix stack-effect sequences in registration order.
-use std::ffi::{c_char, c_int, CStr};
+use libc::{c_int, printf};
+use std::ffi::CStr;
 
-#[repr(C)]
-pub struct Config {
-    low: i16,
-    high: i16,
-    using_x: i16,
-    min_symbol: i16,
-    limit: i16,
-    weight: [[i16; 2]; 3],
-    unary: u8,
-    binary: u8,
-    trace: u8,
+pub(super) struct Config {
+    pub weight: [[i16; 2]; 3],
+    pub target: i16,
+    pub min_symbol: i16,
+    pub limit: i16,
+    pub unary: bool,
+    pub binary: bool,
+    pub trace: bool,
 }
 
-type Visit = extern "C" fn(&Config, *const u8, *const i16, i16, i16, i16);
-
-struct Generator<'a> {
+struct Generator<'a, F> {
     cfg: &'a Config,
     symbols: Vec<u8>,
     heights: Vec<i16>,
     arg1: Vec<i16>,
-    visit: Visit,
+    visit: F,
 }
 
-impl Generator<'_> {
+impl<F: FnMut(&[u8], &[i16], i16, i16)> Generator<'_, F> {
     fn trace(&self, message: &CStr, len: usize) {
-        if self.cfg.trace != 0 {
-            unsafe extern "C" {
-                fn printf(format: *const c_char, ...) -> c_int;
-            }
+        if self.cfg.trace {
             // Every caller supplies a literal with one bounded string conversion.
             unsafe { printf(message.as_ptr(), len as c_int, self.symbols.as_ptr()) };
         }
@@ -40,7 +33,7 @@ impl Generator<'_> {
         let mut count = 0.0;
         let len = pos + 1;
         for kind in 0..3 {
-            if (kind == 1 && self.cfg.unary == 0) || (kind == 2 && self.cfg.binary == 0) {
+            if (kind == 1 && !self.cfg.unary) || (kind == 2 && !self.cfg.binary) {
                 continue;
             }
             self.symbols[pos] = b'a' + kind as u8;
@@ -49,7 +42,7 @@ impl Generator<'_> {
             let max = high.wrapping_add(self.cfg.weight[kind][1]);
             let prune = if height < 1 {
                 Some(c"gf_1 prune [%.*s) stack would underflow\n")
-            } else if i32::from(min) + i32::from(self.cfg.min_symbol) > i32::from(self.cfg.high) {
+            } else if i32::from(min) + i32::from(self.cfg.min_symbol) > i32::from(self.cfg.target) {
                 Some(c"gf_1 prune [%.*s) complexity\n")
             } else if len + height as usize > self.cfg.limit as usize + 1 {
                 Some(c"gf_1 prune [%.*s) stack too high\n")
@@ -69,21 +62,13 @@ impl Generator<'_> {
                 -1
             };
             if height == 1 {
-                if min > self.cfg.high {
+                if min > self.cfg.target {
                     self.trace(c"gf_1 [%.*s] min weight too big for expressions\n", len);
-                } else if max < self.cfg.low {
+                } else if max < self.cfg.target {
                     self.trace(c"gf_1 [%.*s] max weight too small for expressions\n", len);
                 } else {
                     self.trace(c"gf_1 generating expressions on form [%.*s]\n", len);
-                    self.symbols[len] = 0;
-                    (self.visit)(
-                        self.cfg,
-                        self.symbols.as_ptr(),
-                        self.arg1.as_ptr(),
-                        len as i16,
-                        min,
-                        max,
-                    );
+                    (self.visit)(&self.symbols[..len], &self.arg1[..len], min, max);
                     count += 1.0;
                 }
             }
@@ -95,15 +80,14 @@ impl Generator<'_> {
     }
 }
 
-#[no_mangle]
-pub extern "C" fn ries_forms(cfg: &Config, visit: Visit) -> f64 {
+pub(super) fn generate(cfg: &Config, visit: impl FnMut(&[u8], &[i16], i16, i16)) -> f64 {
     let limit = cfg.limit.max(0) as usize;
     if limit == 0 {
         return 0.0;
     }
     Generator {
         cfg,
-        symbols: vec![0; limit + 1],
+        symbols: vec![0; limit],
         heights: vec![0; limit],
         arg1: vec![-1; limit],
         visit,
@@ -114,45 +98,25 @@ pub extern "C" fn ries_forms(cfg: &Config, visit: Visit) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
-
-    thread_local! {
-        static FORMS: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
-    }
-
-    extern "C" fn collect(
-        _: &Config,
-        shape: *const u8,
-        arg1: *const i16,
-        len: i16,
-        _: i16,
-        _: i16,
-    ) {
-        // The visitor borrows len symbols and operand indices for this call.
-        let shape = unsafe { std::slice::from_raw_parts(shape, len as usize) };
-        let indices = unsafe { std::slice::from_raw_parts(arg1, len as usize) };
-        if shape == b"aac" {
-            assert_eq!(indices, [-1, -1, 0]);
-        }
-        FORMS.with_borrow_mut(|v| v.push(shape.to_vec()));
-    }
-
     #[test]
     fn zero_cost_unary_stops_at_length_limit_and_keeps_form_order() {
         let cfg = Config {
-            low: 0,
-            high: 100,
-            using_x: 0,
+            target: 1,
             min_symbol: 0,
             limit: 3,
-            weight: [[1, 1], [0, 0], [1, 1]],
-            unary: 1,
-            binary: 1,
-            trace: 0,
+            weight: [[0, 1], [0, 0], [1, 1]],
+            unary: true,
+            binary: true,
+            trace: false,
         };
-        assert_eq!(ries_forms(&cfg, collect), 4.0);
-        FORMS.with_borrow_mut(|v| {
-            assert_eq!(std::mem::take(v), [b"a".as_slice(), b"aac", b"ab", b"abb"])
+        let mut forms = Vec::new();
+        let count = generate(&cfg, |shape, indices, _, _| {
+            if shape == b"aac" {
+                assert_eq!(indices, [-1, -1, 0]);
+            }
+            forms.push(shape.to_vec());
         });
+        assert_eq!(count, 4.);
+        assert_eq!(forms, [b"a".as_slice(), b"aac", b"ab", b"abb"]);
     }
 }

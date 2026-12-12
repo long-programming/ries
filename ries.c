@@ -2626,9 +2626,6 @@ all three have to be within 10^-6 of each other.
 # endif
 #endif
 
-/* %%% Incomplete: We need a three-stage algorithm: detect what is the
-   precision of long double, check to see what they have requested, then
-   decide which type of float to use, then actually declare things. */
 #ifdef RIES_WANT_LDBL
 # define RIES_VAL_LDBL
 #endif
@@ -2646,14 +2643,12 @@ all three have to be within 10^-6 of each other.
   We include <math.h> etc. first, because msal_math64 still uses part of
   the std math library, and its version info uses printf
  */
-#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "verify/display.h"
 #include "verify/report.h"
-#include "verify/select.h"
 #include "verify/forms.h"
 #include <float.h>
 #include <stdint.h>
@@ -2714,37 +2709,9 @@ variants. */
 
 /* -------------- defines ------------------------------------------------- */
 
-#define RIES_VERSION "2026 May 06"
 
 
-/* Maximum number of matches to output. Changed with --max-matches or -n */
-#define DEFAULT_MAX_MATCHES 100
-
-/* Maximum length of a symbolic expression. NOTE: right now it's dimensioned
-   to reflect a normal symbol set. However, in a run with a very limited
-   symbol set the expressions grow in number a lot more slowly as the
-   complexity score and length increase, and therefore a much higher MAX_ELEN
-   would be necessary. The main problem is it affects the size of the
-   list nodes, and therefore the memory footprint of the program. I guess
-   I'll change it later, when I decide how to make the list nodes variable
-   in size.
-
-   %%% It might be possible to fix this by a method similar to that used in
-   rubik2. In the RIES case, we only add an expression to the tree when there
-   is a single item on its FORTH stack, and there is no way to predict if or
-   when a subexpression will ever have a stack depth of 1. However, we could
-   add nodes to an auxiliary list when their MAX_ELEN space is full, then any
-   expressions that come from them would have a predecessor pointer pointing
-   back to the aux. item.
-     For example, suppose ge.2 is at depth 16 and the current partial
-   expression is ep2+3+4+5+6+7+8+. At this point there is no room to add more,
-   and nothing has been put in the tree from this expression yet (except the
-   initial "e"). So, we allocate a node that just contains "ep2+3+4+5+6+7+8+"
-   and start reusing the MAX_ELEN space. Any nodes inserted into the LHS/RHS
-   tree will have their "predecessor" pointer pointing back to the
-   "ep2+3+4+5+6+7+8+" node, so that if they generate a match, the full
-   subexpression can be reconstructed.
-   */
+/* Maximum postfix length, including all operators and operands. */
 #ifdef RIES_MAX_EXPRESSION_LENGTH
 # define MAX_ELEN RIES_MAX_EXPRESSION_LENGTH
 #else
@@ -2810,11 +2777,9 @@ typedef unsigned char symbol;
 #ifdef RIES_VAL_LDBL
   typedef long double ries_val;
 # define RV_SS_FMT "%Lf"
-# define RV_STRTO strtold
 #else
   typedef double ries_val;
 # define RV_SS_FMT "%lf"
-# define RV_STRTO strtod
 #endif
 
 /* A "ries_dif" is the value of a derivative with respect to x (as calculated
@@ -2824,32 +2789,9 @@ typedef unsigned char symbol;
    need not more precise than 3 or 4 decimal digits. */
 typedef double ries_dif;
 
-/* Types of numbers. As the value increases, the labaling is more
-restrictive: TYPE_RAT > TYPE_ALG because the rationals are a subset of
-the algebraic numbers. */
-#define TYPE_NONE 0  /* unknown, i.e. beyond the functions in RIES */
-#define TYPE_TRAN 1  /* "transcendental": includes Gamma[pi], root of x^x=7 */
-#define TYPE_TCEL 2  /* Timothy Chow's "exponential-logarithmic": algebraic
-                        adding the complex exponent and logarithm operations,
-                        equivalently all trig and inverse trig functions, e.g.
-                        pi = -i ln(-1); sin z = (e^(iz)-e^(-iz))/2i; and
-                        arctan(x) = 1/2i ln((x-i)/(x+i) + k */
-#define TYPE_ALG  3  /* Algebraic (roots of any polynomial with algebraic
-                        coefficients), not always constructible */
-#define TYPE_CONS 4  /* Constructible (rationals extended by square root,
-                        nested square roots okay) */
-#define TYPE_RAT  5  /* Rational (integers extended by division) */
-#define TYPE_INT  6  /* Integer (closed under add, subtract, and multiply) */
-typedef s16 ries_tgs; /* tgs-manip */
-#define TAG_RAT_P(tg)  ((tg) >= TYPE_RAT)
-
-/* Other tags that might be useful in the future:
-  - "blessed rational": This number is irrational, but has been tagged as
-    valid for use in integer-only contexts at the expense of a higher
-    complexity score
-  - "blessed irrational": Similar, for irrationals
-*/
-
+/* Numeric classes are assigned in verify/src/operations.rs. */
+typedef s16 ries_tgs;
+#define TYPE_INT 6
 
 /* Payload stored by the ordered index. Its arena address stays stable. */
 typedef struct expr {
@@ -3035,7 +2977,6 @@ typedef struct pe {
 
 
 
-static uint32_t rule_masks[SYMBOL_RANGE];
 
 typedef struct sym_attr_block {
   symbol seft;       /* the symbol's stack effect */
@@ -3055,9 +2996,8 @@ const s16 ries_max_elen = MAX_ELEN;
 
 /* -------------- variables ----------------------------------------------- */
 
-char * g_argv0;    /* Set to argv[0] by main for use by sudden death errors */
+extern const char *g_argv0;
 
-extern double g_levadj;   /* -l adjustment to the default search level */
 
 uint64_t pair_comparisons;
 static struct ries_index *value_index;
@@ -3068,53 +3008,43 @@ struct ries_search search;
 
 
 
-static const char *g_trig_scale_text;
-ries_val g_target = 1.0; /* The value for which we are searching */
+extern const char *g_trig_scale_text;
+
+/* The command-line inputs are initialized by Rust before parsing. */
+extern struct { union ries_raw target, minimum, maximum, scale, cycles; } ries_inputs;
+#define g_target (ries_inputs.target.v)
+#define g_min_equ_val (ries_inputs.minimum.v)
+#define g_max_equ_val (ries_inputs.maximum.v)
+#define k_sincos_arg_scale (ries_inputs.scale.v)
+#define k_sincos_max_arg (ries_inputs.cycles.v)
 extern ries_tgs g_targ_tags;
-extern ries_dif g_mag_ulp;
 
 extern sym_attr_block sym_attrs[SYMBOL_RANGE];
 extern int g_anagram;
 extern b001 g_no_cv_simplify;
 uint8_t used_atan;
 extern b001 S_option;
-extern b001 NOS_options;
-extern b001 g_show_ss;
 
-extern ries_tgs g_restrict_subexpr; /* Set e.g. to TYPE_RAT by -r option */
-extern ries_tgs g_restrict_exponents; /* Set e.g. to TYPE_RAT by -a option */
+extern ries_tgs g_restrict_subexpr;
+extern ries_tgs g_restrict_exponents;
 extern ries_tgs g_restrict_trig_args;
 
 extern b001 g_explicit_multiply; /* Always show '*' symbol for multiplication */
 
-struct symbol_group {
-  symbol ops[32];
-  s16 count, min, max;
-};
-static struct symbol_group groups[3];
-static struct ries_symbol_filter alphabet[3];
-static s16 s_minw;
-s16 g_exhaust_cpx;
-void ries_register_symbols(struct symbol_group groups[3], int pi_units,
-                           s16 *minimum, s16 *maximum);
+int ries_register_symbols(int pi_units, int radians);
+void ries_print_weights(void);
 
-ries_val k_0 = 0.0L;
-ries_val k_1 = 1.0L;
 ries_val k_pi = (ries_val)3.14159265358979323846264338327950288419716L;
 
 /* Constants that parametrize functions */
 
-ries_val k_sincos_arg_scale = 0;
 b001 g_trig_scale_default;
-ries_val k_sincos_max_arg = 1.0;
 
 extern ries_dif k_precision_ulp, k_min_best_match;
 extern ries_dif k_max_match_dist; /* Default is to scale by 0.01 of the target
                                     value */
 extern ries_dif g_init_match_dist, k_vanished_dx, p_ovr;
 extern ries_dif k_sig_loss, k_derivative_margin;
-ries_val g_min_equ_val = -9.9e99;
-ries_val g_max_equ_val = 9.9e99;
 
 /* Rust derives search and display limits from the configured ABI. */
 #ifdef RIES_VAL_LDBL
@@ -3127,9 +3057,6 @@ extern double rv_maxint;
 
 /* Variables used by the search algorithm */
 
-stats_count g_ne;
-long insert_count;
-stats_count prune_count;
 long mem_used_KiB;
 
 /* Counters used by the memory monitor to estimate how long it should have taken
@@ -3160,29 +3087,16 @@ extern unsigned char debug_flags[128];
 #define debug_G debug_flags['G'] /*      insert                          96112     97337 */
 #define debug_0 debug_flags['0'] /*      dump entire database                    1712490 */
              /*    partial expr:                                     */
-#define debug_H debug_flags['H'] /*      rules                          409175    816240 */
-#define debug_I debug_flags['I'] /*      symbols to try                3904331   7759741 */
-#define debug_J debug_flags['J'] /*        prune complexity            2579116   5102516 */
-#define debug_K debug_flags['K'] /*        prune rules                  257302    558199 */
-#define debug_L debug_flags['L'] /*        prune symcount                61994    114453 */
              /*   (use: ries -l2 2.50631415926 '-O-+/^v*qsrlLeEpf' -Dl) */
              /*  ge_1:                                               */
-#define debug_t debug_flags['t'] /*    entry                                    11017    */
-#define debug_u debug_flags['u'] /*    rminw and rmaxw calculation              48895    */
-#define debug_v debug_flags['v'] /*    expressions generated                     5525    */
-#define debug_w debug_flags['w'] /*  gf_1                                       32922    */
-#define debug_x debug_flags['x'] /*  add.rule                                      91    */
 #define debug_y debug_flags['y'] /*  main loop                                    736    */
 #define debug_z debug_flags['z'] /*    init and miscellaneous                      55    */
 #define debug_M debug_flags['M'] /*    memory allocation                           46    */
 
-#define DBG_LHS 2
-#define DBG_RHS 1
 
 /* -------------- variables used for special commands --------------------- */
 
 extern s16 g_enable_output;  /* Enable normal ries output */
-extern s16 g_eval_expr;
 
 /* For the --find.expression command */
 extern s16 g_num_find_expr;
@@ -3191,7 +3105,6 @@ extern symbol *g_find_expr[];
 
 /* -------------- prototypes ---------------------------------------------- */
 
-void show_version(const char *profile);
 void brief_help(void);
 
 void ries_spfg(char *s1, int length, char sign_flag, int precision,
@@ -3234,26 +3147,11 @@ void write_output(const uint8_t *text, size_t size)
   fwrite(text, 1, size, stdout);
 }
 
-void show_version(const char *profile)
-{
-#ifdef RIES_VAL_LDBL
-  const char *precision = "long double";
-#else
-  const char *precision = "double";
-#endif
 #ifdef RIES_USE_SA_M64
-  void (*math_details)(void) = msal_version_info;
+void (*const ries_math_details)(void) = msal_version_info;
 #else
-  void (*math_details)(void) = NULL;
+void (*const ries_math_details)(void) = NULL;
 #endif
-  ries_print_version(RIES_VERSION, precision, k_nominal_digits, k_usable_digits,
-                     MAX_ELEN, profile, math_details, write_output);
-}
-
-void brief_help(void)
-{
-  ries_print_help(write_output);
-}
 
 /* -------------- formatting and conversion ------------------------------- */
 
@@ -3264,7 +3162,7 @@ void brief_help(void)
 # define RIES_NATIVE_X87
 #endif
 
-static struct ries_machine machine;
+extern struct ries_machine machine;
 
 /* Formatting is also used while parsing options, before init_machine. */
 void ries_spfg(char *out, int length, char sign_flag, int precision, ries_val x)
@@ -3384,29 +3282,8 @@ void msal_test_spfg(void)
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
   Error codes and strings
 -----------------------------------------------------------------------------*/
-#define ERR_EXEC_DIV_ZERO -1
-#define ERR_EXEC_ROOT_NEG -2
-#define ERR_EXEC_LOG_NEG -3
-#define ERR_EXEC_OVERFLOW -4
-#define ERR_EXEC_TRIG_RANGE -5
-#define ERR_EXEC_TRIG_LOW_DX -6
-#define ERR_EXEC_SIG_LOSS -7
-#define ERR_EXEC_POW_NEG_BASE -8
-#define ERR_EXEC_LOG_BAD_BASE -9
-#define ERR_EXEC_ILLEGAL_SYMBOL -10
-#define ERR_EVAL_TOO_LONG -13
-#define ERR_EVAL_METASTACK_OVERFLOW -14
-#define ERR_EVAL_UNKNOWN_SEFT -15
-#define ERR_EVAL_STACK_OVERFLOW -16
-#define ERR_EVAL_STACK_UNDERFLOW -17
-#define ERR_ES_NULL_EXPRESSION -18
-#define ERR_EC_INCOMPLETE_EXPR -19
-#define ERR_EXEC_ILLEGAL_EXPONENT -20
-#define ERR_EXEC_TRIG_ARGTYPE -21
 #define ERR_EXEC_ILLEGAL_DERIV -22
 #define ERR_EXEC_ZERO_DERIV -23
-/* Add any new ones here */
-#define ERR_UNKNOWN -9999
 
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
   Time measurement, memory allocation, and "thrashing" detection
@@ -3629,7 +3506,7 @@ static int angle_slope(const union ries_raw *left, const union ries_raw *right,
 
 #endif
 
-static struct ries_machine machine = {
+struct ries_machine machine = {
 #ifdef RIES_PLATFORM_MATH
   .math = native_math, .angle_slope = angle_slope,
 #endif
@@ -3651,7 +3528,7 @@ static void init_machine(void)
   machine.constants[6].v = (ries_val)-0.367879441171442321595523770161460867445811L; /* -1/e */
   machine.x=&g_target; machine.x_tag=&g_targ_tags;
   machine.exp_restrict=g_restrict_exponents; machine.trig_restrict=g_restrict_trig_args;
-  machine.default_scale=!!g_trig_scale_default;
+  machine.default_scale = k_sincos_arg_scale == k_pi;
   machine.trace=!!debug_r;
   g_targ_tags = ries_init_constants(&machine, g_got_target ? &target : NULL,
                                     g_restrict_subexpr, k_sig_loss);
@@ -3785,7 +3662,7 @@ static void init_search_storage(void *reports)
   static metastack scratch;
   size_t index_reserved;
   matching = (struct ries_matching) {
-    evaluation(&scratch, 0), reports, &pair_comparisons, &insert_count,
+    evaluation(&scratch, 0), reports, &pair_comparisons,
     offsetof(expr, der), offsetof(expr, sym), k_min_best_match, k_vanished_dx,
     !g_no_cv_simplify, record_reservation, print_newton_value, trace_eval, memory_limit_reached, 0
   };
@@ -3829,10 +3706,8 @@ s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 *res1)
   return inserted < 0;
 }
 
-s16    g_dbg_side;
 
 extern int g_canon_ops;
-static s16 search_limits[SYMBOL_RANGE];
 
 /* Diagnostic values use the search build's native decimal formatter. */
 static void trace_prune(int reason, const symbol *expr, const struct ries_operand *top)
@@ -3853,11 +3728,11 @@ static void trace_prune(int reason, const symbol *expr, const struct ries_operan
   putchar('\n');
 }
 
-static void visit_value(symbol *expr, s16 len, s16 weight, const struct ries_operand *top, int find)
+static int visit_value(symbol *expr, s16 len, s16 weight, const struct ries_operand *top, int side)
 {
   pe partial = {weight, len, expr};
   s16 inserted;
-  if (find) {
+  if (!side) {
     for (int i = 0; i < g_num_find_expr; i++) {
       if (symstrcmp(expr, g_find_expr[i]) != 0) continue;
       printf(" [%s] = ", expr);
@@ -3865,17 +3740,17 @@ static void visit_value(symbol *expr, s16 len, s16 weight, const struct ries_ope
       if (top->dx != 0) printf(", d/dx = %g", top->dx);
       printf(" %s, complexity = {%d}\n", tagname(top->tag), weight);
     }
-    return;
+    return 0;
   }
   if (bt_insert(top->value.v, top->dx, &partial, &inserted)) {
     fprintf(stderr, "%s: Out of memory\n", g_argv0);
     print_end(1);
   }
-  if (!inserted && (debug_E & g_dbg_side)) {
+  if (!inserted && (debug_E & side)) {
     printf("reject [%s] = ", expr);
     spfg(k_usable_digits, top->value.v);
     printf(" (duplicate value)\n");
-  } else if (inserted && (debug_G & g_dbg_side)) {
+  } else if (inserted && (debug_G & side)) {
     printf("ge_2 inserted ");
     expr_print_infix(expr, 0);
     printf(" = ");
@@ -3886,64 +3761,23 @@ static void visit_value(symbol *expr, s16 len, s16 weight, const struct ries_ope
     }
     printf(" %s {%d}\n", tagname(top->tag), weight);
   }
+  return inserted;
 }
 
-/* Rust owns form enumeration. These views are valid for this callback. */
-static void expand_form(const struct form_search *cfg, const symbol *shape,
-    const s16 *arg1, s16 len, s16 min, s16 max)
+/* Called once by the search driver. Matching has a separate evaluation stack. */
+struct ries_engine ries_search_engine(void)
 {
-  metastack ms;
-  symbol scratch[EXPR_ALLOC] = {0};
-  s16 min_remaining[EXPR_ALLOC], max_remaining[EXPR_ALLOC];
-  if (debug_t) {
-    printf("ge_1 on form {%s}\n", shape);
-    printf("%3d >= %3d <= {%s} <= %3d >= %3d\n", cfg->high, min, shape, max, cfg->low);
-  }
-  if (debug_u) {
-    printf("setting up rminw and rmaxw arrays for form [%s] (length %d):\n", shape, len);
-    printf("  position %d (no sym): rminw[%d] = 0, rmaxw[%d] = 0.\n", len, len, len);
-  }
-  min_remaining[len] = max_remaining[len] = 0;
-  for (int i = len - 1; i >= 0; i--) {
-    const s16 *weight = cfg->weight[shape[i] - 'a'];
-    min_remaining[i] = (s16)(min_remaining[i+1] + weight[0]);
-    max_remaining[i] = (s16)(max_remaining[i+1] + weight[1]);
-    if (debug_u) {
-      printf("  position %d, seft %c:  rminw[%d] = %d, rmaxw[%d] = %d.\n",
-             i, shape[i], i, min_remaining[i], i, max_remaining[i]);
-    }
-  }
+  static metastack ms;
   ms_init(&ms);
-  long start = insert_count;
-  uint8_t trace = !!(debug_H & g_dbg_side) | (!!(debug_I & g_dbg_side) << 1) |
-      (!!(debug_J & g_dbg_side) << 2) | (!!(debug_K & g_dbg_side) << 3) |
-      (!!(debug_L & g_dbg_side) << 4);
-  struct ries_walk plan = {shape, arg1, min_remaining, max_remaining, len,
-                           cfg->low, cfg->high, cfg->using_x, trace};
-  const struct ries_checks checks = {
-    { .v = g_min_equ_val }, { .v = g_max_equ_val }, p_ovr, k_vanished_dx,
-    g_restrict_subexpr, g_canon_ops, g_num_find_expr, g_dbg_side,
-    search_limits, debug_flags, debug_M ? &g_exec_calls : NULL, debug_M ? &g_cv_calls : NULL,
-    trace_prune, visit_value
+  return (struct ries_engine) {
+    {
+      { .v = g_min_equ_val }, { .v = g_max_equ_val }, p_ovr, k_vanished_dx,
+      g_restrict_subexpr, g_canon_ops, g_num_find_expr, 0, debug_flags,
+      debug_M ? &g_exec_calls : NULL, debug_M ? &g_cv_calls : NULL,
+      trace_prune, visit_value
+    },
+    &machine, &ms.state
   };
-  stats_count n = ries_expand(&plan, alphabet, scratch, EXPR_ALLOC, &prune_count,
-                              &checks, &machine, &ms.state);
-  if (debug_v) {
-    printf("form %s generated %ld expressions", shape, (long)n);
-    if (insert_count > start) printf(" and inserted %ld", insert_count - start);
-    printf(".\n");
-  }
-  g_ne += n;
-}
-
-static stats_count gen_forms(s16 low, s16 high, s16 using_x)
-{
-  const struct form_search cfg = {
-    low, high, using_x, s_minw, MAX_ELEN,
-    {{groups[0].min, groups[0].max}, {groups[1].min, groups[1].max}, {groups[2].min, groups[2].max}},
-    groups[1].count != 0, groups[2].count != 0, debug_w != 0
-  };
-  return ries_forms(&cfg, expand_form);
 }
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -3979,7 +3813,6 @@ static void check_constant(const char *name, ries_val value, ries_val reference)
 void init2(void);
 void init2(void)
 {
-  s16 i;
 
   if (debug_z) {
     printf("Struct sizes:\n");
@@ -3988,7 +3821,7 @@ void init2(void)
   printf("  MAX_ELEN == %d, TS_ALLOC_L == %d, TS_ALLOC_R == %d\n",
       ((int) MAX_ELEN), ((int) TS_ALLOC_L), ((int) TS_ALLOC_R));
     printf("  sizeof(sym_attr_block) == %d\n", (int) sizeof(sym_attr_block));
-    printf("  sizeof(struct ries_walk) == %d\n", (int) sizeof(struct ries_walk));
+    printf("  sizeof(struct ries_engine) == %d\n", (int) sizeof(struct ries_engine));
     printf("  sizeof(pe) == %d\n", (int) sizeof(pe));
     printf("  sizeof(metastack) == %d\n", (int) sizeof(metastack));
     printf("  sizeof(expr) == %d\n", (int) sizeof(expr));
@@ -4013,11 +3846,8 @@ void init2(void)
   }
 #endif
 
-  ries_register_symbols(groups, k_sincos_arg_scale == k_pi, &s_minw, &g_exhaust_cpx);
-
-  /* Report error and abort if there is only one type A symbol
-     (namely X, which is always included) */
-  if (groups[0].count < 2) {
+  int registration = ries_register_symbols(k_sincos_arg_scale == k_pi, k_sincos_arg_scale == 1);
+  if (registration == 1) {
     printf("%s: You must allow at least one constant symbol.\n",
       g_argv0);
     if (S_option) {
@@ -4027,15 +3857,12 @@ void init2(void)
     print_end(1);
   }
 
-  if (!groups[1].count && !groups[2].count) {
+  if (registration == 2) {
     printf("%s: You must allow at least one operator symbol.\n", g_argv0);
     brief_help();
     print_end(1);
   }
 
-  s16 allowed[SYMBOL_RANGE];
-  for (i = 0; i < SYMBOL_RANGE; i++) allowed[i] = sym_attrs[i].sa_alwd;
-  ries_pruning_rules(allowed, MAX_ELEN, k_sincos_arg_scale == 1.0, debug_x, rule_masks);
 
   if (g_target == 0) {
     fprintf(stderr, "%s: Target number cannot be zero.\n", g_argv0);
@@ -4044,64 +3871,7 @@ void init2(void)
 } /* End of init.2() */
 
 
-/* The Rust parser supplies a validated, NUL-terminated decimal and the
-   position of its last mantissa digit. Keep both conversions native so
-   --mad can detect a digit that rounds away in this build. */
-int read_native_target(char *text, size_t last)
-{
-  ries_val target, neighbor;
-  errno = 0;
-  target = RV_STRTO(text, NULL);
-  if (!isfinite(target) || (target == 0 && errno == ERANGE)) return 0;
-  text[last] += (text[last] == '0') ? 1 : -1;
-  neighbor = RV_STRTO(text, NULL);
-  g_mag_ulp = isfinite(neighbor) ? (ries_dif) FABS(neighbor - target) : 0;
-  g_target = target;
-  return 1;
-}
-
-void ries_use_pi_units(void)
-{
-  k_sincos_arg_scale = k_pi;
-  g_trig_scale_default = B_TRUE;
-}
-
-/* Native option values are compared and printed at the search precision.
-   Return -1 for a conversion error and 0 for an invalid bound. */
-int ries_equate_value(char *input, int maximum, char *digits)
-{
-  ries_val value;
-  if (!input || sscanf(input, RV_SS_FMT, &value) != 1) return -1;
-  if (maximum) {
-    if (value <= g_min_equ_val) return 0;
-    g_max_equ_val = value;
-  } else {
-    if (value >= g_max_equ_val) return 0;
-    g_min_equ_val = value;
-  }
-  ries_spfg(digits, 100, 0, k_usable_digits, value);
-  return 1;
-}
-
-int ries_trig_value(char *input, int cycles, char *digits)
-{
-  ries_val value;
-  if (!input || sscanf(input, RV_SS_FMT, &value) != 1) return -1;
-  if (cycles) {
-    if (!(value > 0 && value <= 100)) return 0;
-    k_sincos_max_arg = value;
-    value *= 0.5;
-  } else {
-    if (!(value >= 0 && value < 100)) return 0;
-    k_sincos_arg_scale = value;
-    g_trig_scale_text = input;
-    g_trig_scale_default = value == k_pi;
-  }
-  ries_spfg(digits, 100, 0, k_usable_digits, value);
-  return 1;
-}
-
-void ries_engine_begin(char *program)
+void ries_engine_begin(void)
 {
   /* Check the native compiler's arithmetic before any search or parsing. */
 #ifdef __FAST_MATH__
@@ -4126,14 +3896,6 @@ void ries_engine_begin(char *program)
   printf("   fmt_g_usable '%%.%d%s', fmt_g_usa_fixed '%%-%d.%d%s'\n", u, format, u+6, u, format);
   printf("   fmt_g_diff '%%.%dg', fmt_g_dif_fixed '%%-%d.%dg'\n", u-8, u-2, u-8);
 #endif
-  g_argv0 = program;
-}
-
-void ries_missing_target(void)
-{
-  printf("%s: Please specify a target number.\n\n", g_argv0);
-  brief_help();
-  print_end(1);
 }
 
 void ries_show_symbols(void)
@@ -4198,14 +3960,7 @@ void ries_prepare_search(struct search_options *options, double budget, const ch
 {
   if (g_enable_output) ries_target_banner(target, k_usable_digits, write_output);
 
-  /* printing symbol weight limits for debugging */
-  if (debug_z) {
-    printf("Symbol weight ranges:\n");
-    printf(" seft  num  minw  maxw\n");
-    for (int i = 0; i < 3; i++)
-      printf("   %c   %3d   %3d   %3d\n", 'a' + i, groups[i].count, groups[i].min, groups[i].max);
-  }
-
+  if (debug_z) ries_print_weights();
   if (debug_y) {
     printf("Will stop after generating searchmax=%g expressions\n",
       budget);
@@ -4224,35 +3979,11 @@ void ries_prepare_search(struct search_options *options, double budget, const ch
   }
 #endif
 
-  /* generate and print solutions */
-  for (int i = 0; i < SYMBOL_RANGE; i++) search_limits[i] = sym_attrs[i].sa_alwd;
-  for (int kind = 0; kind < 3; kind++) {
-    for (int i = 0; i < groups[kind].count; i++) {
-      symbol op = groups[kind].ops[i];
-      ries_filter_add(&alphabet[kind], UINT32_C(1) << i, op, sym_attrs[op].sa_wgt,
-                      sym_attrs[op].sa_alwd, rule_masks[op]);
-    }
-  }
   init_search_storage(reports);
   *options = (struct search_options) {
     MAX_ELEN, g_anagram, k_derivative_margin == 0,
     g_init_match_dist < 0.001 * g_target, debug_y, debug_0
   };
-}
-
-struct pass_counts {
-  double forms, generated, pruned;
-  long inserted;
-};
-
-struct pass_counts ries_generate_pass(s16 high, s16 lhs)
-{
-  g_ne = 0;
-  insert_count = 0;
-  prune_count = 0;
-  g_dbg_side = lhs ? DBG_LHS : DBG_RHS;
-  double forms = gen_forms(high, high, lhs);
-  return (struct pass_counts) { forms, g_ne, prune_count, insert_count };
 }
 
 /*

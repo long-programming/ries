@@ -625,6 +625,19 @@ fn invalid_output_formats_fail_before_search() {
 }
 
 #[test]
+fn integer_fallback_updates_symbol_limits_before_expanding_forms() {
+    for bin in [binary(), double_binary()] {
+        let trace = |target| run(&bin, &[target, "-i", "-l-3", "-DG"]);
+        let integer = trace("3");
+        assert!(search_text(&integer).unwrap().contains("inserted x^2 = 9,"));
+        let decimal = trace("3.68");
+        let text = search_text(&decimal).unwrap();
+        assert!(text.contains("Replacing -i with -r"));
+        assert!(!text.contains("inserted x^2"));
+    }
+}
+
+#[test]
 fn anagram_search_restores_symbol_allowances_between_branches() {
     for bin in [binary(), double_binary()] {
         let out = run(

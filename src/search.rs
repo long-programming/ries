@@ -5,7 +5,7 @@ use crate::{
     timing::ries_elapsed,
 };
 use libc::{c_char, c_int, c_long, printf};
-use ries_verify::{print_progress, search_advice, search_exhausted};
+use ries_verify::{print_progress, search_advice, search_exhausted, Engine, Pass};
 use ries_verify::{print_summary, Legend, Outcome, Promotion, SearchStats};
 use std::ffi::{c_void, CStr};
 
@@ -43,15 +43,6 @@ fn next_pass(search: &mut Search) -> bool {
     let side = search.side(lhs);
     side.high = side.high.saturating_add(1);
     lhs
-}
-
-#[repr(C)]
-#[derive(Default)]
-struct Pass {
-    forms: f64,
-    generated: f64,
-    pruned: f64,
-    inserted: c_long,
 }
 
 fn finish_pass(
@@ -98,19 +89,18 @@ extern "C" {
     static mut search_reserved: usize;
     static mut pair_comparisons: u64;
     static mut used_atan: u8;
-    static mut g_exhaust_cpx: i16;
     fn ries_prepare_search(
         options: &mut Options,
         budget: f64,
         target: *const c_char,
         reports: *mut c_void,
     );
-    fn ries_generate_pass(weight: i16, lhs: i16) -> Pass;
+    fn ries_search_engine() -> Engine<'static>;
     fn bt_stats();
     fn write_output(text: *const u8, size: usize);
 }
 
-extern "C" fn emit(text: *const u8, size: usize) {
+pub(crate) extern "C" fn emit(text: *const u8, size: usize) {
     unsafe { write_output(text, size) }
 }
 
@@ -217,6 +207,8 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
         digits.as_ptr(),
         (&raw mut reports).cast(),
     );
+    let alphabet = crate::symbols::alphabet();
+    let mut engine = ries_search_engine();
     let mut state = Search::default();
     state.lhs.high = 1;
     state.rhs.high = 1;
@@ -225,7 +217,7 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
         let high = state.side(lhs).high;
         // A match or allocation limit can print the partial summary inside this pass.
         SNAPSHOT = state;
-        let pass = ries_generate_pass(high, lhs.into());
+        let pass = engine.generate(&alphabet, high, lhs);
         if options.trace != 0 {
             let side = if lhs { c"LHS" } else { c"RHS" };
             printf(
@@ -244,7 +236,7 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
             &mut state,
             lhs,
             pass,
-            g_exhaust_cpx,
+            alphabet.max_complexity(),
             g_one_sided != 0,
             budget,
         );
