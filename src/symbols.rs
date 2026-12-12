@@ -6,12 +6,19 @@ use std::ffi::{c_char, c_int, CStr};
 use std::ptr;
 use std::sync::OnceLock;
 
-#[allow(non_upper_case_globals)]
-pub(crate) static mut display_symbols: Symbols = Symbols {
-    effects: [0; 256],
-    infix: [ptr::null(); 256],
-    forth: [ptr::null(); 256],
-};
+// Registration has finished. Renamed symbols borrow argv or a profile
+// buffer owned by this CLI, both of which live through the search.
+pub unsafe fn display(_cli: &crate::cli::Cli) -> Symbols<'_> {
+    let table = &*std::ptr::addr_of!(sym_attrs);
+    Symbols {
+        effects: std::array::from_fn(|i| table[i].effect),
+        infix: std::array::from_fn(|i| CStr::from_ptr(table[i].infix).to_bytes()),
+        forth: std::array::from_fn(|i| {
+            let name = table[i].forth;
+            (!name.is_null()).then(|| CStr::from_ptr(name).to_bytes())
+        }),
+    }
+}
 
 type Text = &'static CStr;
 // Code, stack effect, weight, infix, Forth, description, terse and normal definitions.
@@ -82,8 +89,8 @@ pub(crate) struct Symbol {
     effect: u8,
     pub(crate) weight: i16,
     allowed: i16,
-    pub(crate) definition: *const c_char,
-    description: *const c_char,
+    pub(crate) definition: Option<Text>,
+    description: Text,
     infix: *const c_char,
     forth: *const c_char,
     override_weight: i16,
@@ -93,8 +100,8 @@ const EMPTY: Symbol = Symbol {
     effect: 0,
     weight: 0,
     allowed: 0,
-    definition: ptr::null(),
-    description: ptr::null(),
+    definition: None,
+    description: c"",
     infix: c"".as_ptr(),
     forth: ptr::null(),
     override_weight: -1,
@@ -250,14 +257,6 @@ pub unsafe fn apply(command: &Command) -> bool {
     true
 }
 
-fn optional(text: Text) -> *const c_char {
-    if text.is_empty() {
-        ptr::null()
-    } else {
-        text.as_ptr()
-    }
-}
-
 pub unsafe fn register(pi_units: bool, radians: bool) {
     if sym_attrs[b'x' as usize].allowed != 1 {
         allow(b"x", MAX_ELEN);
@@ -269,8 +268,9 @@ pub unsafe fn register(pi_units: bool, radians: bool) {
     {
         let entry = &mut sym_attrs[code as usize];
         entry.effect = effect;
-        entry.definition = optional(if out_expr_format == 2 { normal } else { terse });
-        entry.description = desc.as_ptr();
+        let definition = if out_expr_format == 2 { normal } else { terse };
+        entry.definition = (!definition.is_empty()).then_some(definition);
+        entry.description = desc;
         if *entry.infix == 0 {
             entry.infix = infix.as_ptr();
             if !forth.is_empty() {
@@ -291,11 +291,6 @@ pub unsafe fn register(pi_units: bool, radians: bool) {
         }
     }
     sym_attrs[b'.' as usize].infix = c" ".as_ptr();
-    for (i, op) in (&*std::ptr::addr_of!(sym_attrs)).iter().enumerate() {
-        display_symbols.effects[i] = op.effect;
-        display_symbols.infix[i] = op.infix;
-        display_symbols.forth[i] = op.forth;
-    }
     if groups[0].len() < 2 {
         libc::printf(
             c"%s: You must allow at least one constant symbol.\n".as_ptr(),
@@ -345,14 +340,8 @@ pub unsafe fn show() {
                 c_int::from(symbol.weight),
                 symbol.infix,
             );
-            let desc = if symbol.definition.is_null() {
-                symbol.description
-            } else {
-                symbol.definition
-            };
-            if !desc.is_null() {
-                printf(c" %s".as_ptr(), desc);
-            }
+            let desc = symbol.definition.unwrap_or(symbol.description);
+            printf(c" %s".as_ptr(), desc.as_ptr());
             libc::putchar(10);
         }
         libc::putchar(10);

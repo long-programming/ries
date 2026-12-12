@@ -38,7 +38,6 @@ impl Checks<'_> {
 
 pub struct Engine<'a> {
     pub checks: Checks<'a>,
-    pub machine: &'a Machine,
     pub stack: Stack<'a>,
     pub index: ExprIndex,
     pub matching: Matching<'a>,
@@ -509,21 +508,16 @@ fn form_trace(message: String) {
 }
 
 impl Engine<'_> {
-    /// # Safety
-    /// Symbol pointers must stay valid, and all native values and the index
-    /// must use this machine's precision. A stop ends the search.
-    pub unsafe fn generate(
-        &mut self,
-        alphabet: &Alphabet,
-        target: i16,
-        lhs: bool,
-    ) -> Result<Pass, Stop> {
+    /// A stop ends the current search without counting the partial pass.
+    pub fn generate(&mut self, alphabet: &Alphabet, target: i16, lhs: bool) -> Result<Pass, Stop> {
+        let machine = self.matching.eval.machine;
+        assert_eq!(machine.value_bytes(), self.index.value_bytes);
         self.checks.side = if lhs { 2 } else { 1 };
-        native_precision!(
-            self.machine,
-            N,
-            self.generate_in::<N>(alphabet, target, lhs)
-        )
+        let pass = native_precision!(machine, N, self.generate_in::<N>(alphabet, target, lhs));
+        if pass.is_err() {
+            self.stack.action_len = 0;
+        }
+        pass
     }
 
     fn generate_in<N: Real>(
@@ -593,7 +587,7 @@ impl Engine<'_> {
                 rejected: 0.,
                 inserted: 0,
                 checks,
-                machine: self.machine,
+                machine: self.matching.eval.machine,
                 stack: &mut self.stack,
                 index: &mut self.index,
                 matching: &mut self.matching,

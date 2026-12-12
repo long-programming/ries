@@ -51,7 +51,7 @@ pub struct Promotion<'a> {
     pub state: &'a Outcome,
     pub memory_limit: usize,
     pub monitor: Option<&'a mut dyn FnMut(usize, usize) -> bool>,
-    pub symbols: &'a display::Symbols,
+    pub symbols: &'a display::Symbols<'a>,
     pub debug: &'a [u8; 128],
     pub weights: [i16; 256],
     pub equals: &'a [u8],
@@ -101,7 +101,7 @@ impl Promotion<'_> {
         self.debug[flag as usize] != 0
     }
 
-    unsafe fn render(&self, input: &[u8], format: i32, side: usize) -> display::Rendered {
+    fn render(&self, input: &[u8], format: i32, side: usize) -> display::Rendered {
         let result = display::render(
             input,
             self.symbols,
@@ -116,7 +116,7 @@ impl Promotion<'_> {
             .set(self.state.atan.get() | result.atan_flags);
         result
     }
-    pub(super) unsafe fn show(&self, input: &[u8]) {
+    pub(super) fn show(&self, input: &[u8]) {
         let text = self.render(input, 2, 0).text;
         (self.emit)(&text);
     }

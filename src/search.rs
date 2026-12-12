@@ -1,14 +1,10 @@
 //! Balance the two sides by retained values, then stop at the configured work budget.
-use crate::{
-    settings::*,
-    symbols::{display_symbols, sym_attrs},
-    timing::ries_elapsed,
-};
+use crate::{settings::*, symbols::sym_attrs, timing::ries_elapsed};
 use libc::{c_char, c_int, c_long, printf};
 use ries_verify::{print_progress, search_advice, search_exhausted, Engine, Pass};
 use ries_verify::{print_summary, Legend, Outcome, Promotion, SearchStats};
 use ries_verify::{Checks, Evaluation, Machine, Matching, Raw, Stack};
-use ries_verify::{Counters, ExprIndex, Stop};
+use ries_verify::{Counters, ExprIndex, Stop, Symbols};
 use std::ffi::CStr;
 
 #[derive(Clone, Copy, Default)]
@@ -87,7 +83,7 @@ unsafe fn complexity(expr: &CStr) -> i16 {
     })
 }
 
-unsafe fn evaluation(show: bool, outcome: &Outcome) -> Evaluation<'_> {
+unsafe fn evaluation<'a>(show: bool, outcome: &'a Outcome, symbols: &'a Symbols) -> Evaluation<'a> {
     // Parsing and any adjustment of the target have finished.
     let machine = &*std::ptr::addr_of!(crate::options::MACHINE);
     let debug = &*std::ptr::addr_of!(debug_flags);
@@ -95,7 +91,7 @@ unsafe fn evaluation(show: bool, outcome: &Outcome) -> Evaluation<'_> {
     Evaluation {
         machine,
         stack: Stack::new(max_length, (debug[b'm' as usize] != 0).then_some(machine)),
-        symbols: &*std::ptr::addr_of!(display_symbols),
+        symbols,
         max_length,
         debug,
         trace: show || debug[b'N' as usize] != 0,
@@ -107,9 +103,9 @@ unsafe fn evaluation(show: bool, outcome: &Outcome) -> Evaluation<'_> {
     }
 }
 
-pub(super) unsafe fn evaluate() {
+pub(super) unsafe fn evaluate(symbols: &Symbols) {
     let outcome = Outcome::empty();
-    let mut eval = evaluation(true, &outcome);
+    let mut eval = evaluation(true, &outcome, symbols);
     for &arg in &g_find_expr[..g_num_find_expr as usize] {
         let expr = CStr::from_ptr(arg.cast());
         eval.argument(expr, complexity(expr));
@@ -149,7 +145,7 @@ unsafe fn summary(outcome: &Outcome, state: Search) {
                 if outcome.needed[i].get() {
                     sym_attrs[i].definition
                 } else {
-                    std::ptr::null()
+                    None
                 }
             }),
             atan1: i32::from(flags & 1),
@@ -179,7 +175,7 @@ unsafe fn summary(outcome: &Outcome, state: Search) {
     );
 }
 
-pub(super) unsafe fn run(program: *const c_char) -> c_int {
+pub(super) unsafe fn run(program: *const c_char, symbols: &Symbols) -> c_int {
     // Each additional search level quadruples the expression budget.
     let level = 2.0 + g_levadj;
     let budget = if level >= -2.0 {
@@ -202,7 +198,6 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
     let mut memory = crate::timing::Monitor::default();
     let mut observe =
         |bytes, total| memory.update(&counters, g_mem_bad_ratio, g_min_memory, bytes, total);
-    let symbols = &*std::ptr::addr_of!(display_symbols);
     let mut reports = Promotion {
         state: &outcome,
         memory_limit,
@@ -210,7 +205,7 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
         symbols,
         debug: &*std::ptr::addr_of!(debug_flags),
         weights: std::array::from_fn(|i| sym_attrs[i].weight),
-        equals: CStr::from_ptr(symbols.infix[b'=' as usize]).to_bytes(),
+        equals: symbols.infix[b'=' as usize],
         minimum: g_min_matchsize,
         maximum: g_init_match_dist,
         best: g_init_match_dist,
@@ -248,7 +243,7 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
             budget,
         );
     }
-    let eval = evaluation(false, &outcome);
+    let eval = evaluation(false, &outcome, symbols);
     let machine = eval.machine;
     let debug = eval.debug;
     let (min, max) = (*std::ptr::addr_of!(crate::options::INPUTS)).bounds();
@@ -287,7 +282,6 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
         reports.reserve(index.reserved())?;
         let mut engine = Engine {
             checks,
-            machine,
             stack,
             index,
             matching: Matching::new(

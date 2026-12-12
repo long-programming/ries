@@ -38,13 +38,13 @@ unsafe fn run(args: &[*mut c_char]) -> c_int {
         return 0;
     }
     if settings::g_eval_expr != 0 && settings::g_num_find_expr > 0 {
-        search::evaluate();
+        search::evaluate(&symbols::display(&cli));
         return 0;
     }
     if settings::g_got_target == 0 {
         options::missing_target(args[0]);
     }
-    search::run(args[0])
+    search::run(args[0], &symbols::display(&cli))
 }
 
 #[cfg(unix)]
