@@ -1,15 +1,16 @@
 //! Apply options that emit diagnostics or need the native search precision.
+#![forbid(unsafe_code)]
 use crate::cli::{enable_debug, Command, OptionId::*};
 use crate::search::emit;
 use crate::settings::*;
 use crate::symbols::MAX_NAME;
-use libc::{c_int, printf};
+use ries_verify::{diag, short};
 use ries_verify::{Bound, Decimal, InputError};
 use std::ffi::CStr;
 use std::io::{self, Write};
 
 impl Settings {
-    pub unsafe fn finish(&mut self) -> crate::symbols::Registry {
+    pub fn finish(&mut self) -> crate::symbols::Registry {
         self.machine.configure(
             &mut self.inputs,
             [
@@ -40,15 +41,14 @@ impl Settings {
                 (max + 1) * 4
             );
             emit(sizes.as_bytes());
-            printf(
-                c"init_num: nominal %d digits, usable %d\ninit_num: ulps are %g, %g ; kmbm=%g\n"
-                    .as_ptr(),
+            diag(format!(
+                "init_num: nominal {} digits, usable {}\ninit_num: ulps are {}, {} ; kmbm={}\n",
                 self.nominal_digits,
                 self.usable_digits,
-                self.precision_ulp,
-                self.precision_ulp * 0.5,
-                self.min_best_match,
-            );
+                short(self.precision_ulp),
+                short(self.precision_ulp * 0.5),
+                short(self.min_best_match)
+            ));
             self.machine
                 .print_constants(self.nominal_digits as usize, emit);
         }
@@ -63,9 +63,9 @@ impl Settings {
         registry
     }
 
-    pub unsafe fn missing_target(&self) -> ! {
-        let program = self.program.as_ptr();
-        printf(c"%s: Please specify a target number.\n\n".as_ptr(), program);
+    pub fn missing_target(&self) -> ! {
+        diag(self.program.as_bytes());
+        diag(": Please specify a target number.\n\n");
         self.usage(1);
     }
 
@@ -86,21 +86,22 @@ impl Settings {
     }
 
     // Preserve argv bytes, including filenames outside UTF-8, on both streams.
-    pub unsafe fn apply_option(&mut self, cmd: &Command) {
-        let program = self.program.as_ptr();
-        let spelling = cmd.spelling.as_ptr();
+    pub fn apply_option(&mut self, cmd: &Command) {
+        let spelling = cmd.spelling.as_bytes();
         let value = cmd.value.as_deref();
         let n = cmd.number;
         macro_rules! invalid {
-            ($format:expr $(, $arg:expr)*) => {{
-                printf($format.as_ptr(), program $(, $arg)*);
-                self.usage(-1);
+            ($($part:expr),+) => {{
+                diag(self.program.as_bytes());
+                diag(": ");
+                $(diag($part);)+
+                self.usage(-1)
             }};
         }
         match cmd.option {
             Target => {
                 if !self.read_target(&cmd.spelling) {
-                    invalid!(c"%s: Invalid decimal target or unknown option '%s'\n\n", spelling);
+                    invalid!("Invalid decimal target or unknown option '", spelling, "'\n\n");
                 }
                 self.target = Some(cmd.spelling.clone());
             }
@@ -116,10 +117,10 @@ impl Settings {
             }
             FindExpression | EvalExpression => {
                 if cmd.words.is_empty() {
-                    invalid!(c"%s: %s should be followed by compact postfix expression(s).\n\n", spelling);
+                    invalid!(spelling, " should be followed by compact postfix expression(s).\n\n");
                 }
                 if cmd.words.len() > MAX_FIND_EXPR - self.expressions.len() {
-                    invalid!(c"%s: %s takes at most %d arguments.\n", spelling, MAX_FIND_EXPR as c_int);
+                    invalid!(spelling, format!(" takes at most {MAX_FIND_EXPR} arguments.\n"));
                 }
                 self.expressions.extend_from_slice(&cmd.words);
                 self.enable_output = false;
@@ -128,87 +129,86 @@ impl Settings {
             MaxEquateValue | MinEquateValue | MaxTrigCycles | TrigArgumentScale => {
                 let (bound, success, error) = match cmd.option {
                     MaxEquateValue => (Bound::Maximum,
-                        c"Equations will have both sides at most %s\n",
-                        c"%s: --max-equate-value argument must be greater than --min-equate-value argument.\n"),
+                        "Equations will have both sides at most %s\n",
+                        "--max-equate-value argument must be greater than --min-equate-value argument.\n"),
                     MinEquateValue => (Bound::Minimum,
-                        c"Equations will have both sides at least %s\n",
-                        c"%s: --min-equate-value argument must be less than --max-equate-value argument.\n"),
+                        "Equations will have both sides at least %s\n",
+                        "--min-equate-value argument must be less than --max-equate-value argument.\n"),
                     MaxTrigCycles => (Bound::Cycles,
-                        c"Arguments of trig functions will be restricted to %s cycles on either side of zero.\n",
-                        c"%s: --max-trig-cycles must be between 0.0 and 100.0\n\n"),
+                        "Arguments of trig functions will be restricted to %s cycles on either side of zero.\n",
+                        "--max-trig-cycles must be between 0.0 and 100.0\n\n"),
                     _ => (Bound::Scale,
-                        c"Argument of trig functions will be scaled by %s\n",
-                        c"%s: --trig-argument-scale must be between 0.0 and 100.0\n\n"),
+                        "Argument of trig functions will be scaled by %s\n",
+                        "--trig-argument-scale must be between 0.0 and 100.0\n\n"),
                 };
                 let Some(value) = value else {
-                    invalid!(c"%s: %s should be followed by a numeric argument.\n\n", spelling);
+                    invalid!(spelling, " should be followed by a numeric argument.\n\n");
                 };
                 match self.inputs.set(&self.machine, bound, value, self.usable_digits) {
-                    Err(InputError::Number) => invalid!(c"%s: %s should be followed by a numeric argument.\n\n", spelling),
+                    Err(InputError::Number) => invalid!(spelling, " should be followed by a numeric argument.\n\n"),
                     Err(InputError::Range) => invalid!(error),
-                    Ok(mut text) => {
+                    Ok(text) => {
                         if matches!(cmd.option, TrigArgumentScale) {
                             self.trig_scale = Some(value.to_owned());
                         }
-                        text.push('\0');
-                        printf(success.as_ptr(), text.as_ptr());
+                        diag(success.replace("%s", &text));
                     }
                 };
             }
             DerivativeMargin => {
                 if n < 0.0 {
-                    invalid!(c"%s: --derivative-margin must be positive (I got %g).\n\n", n);
+                    invalid!(format!("--derivative-margin must be positive (I got {}).\n\n",short(n)));
                 } else if n > 1e-4 {
-                    invalid!(c"%s: --derivative-margin value should be at most 1.0e-4.\n\n");
+                    invalid!("--derivative-margin value should be at most 1.0e-4.\n\n");
                 }
                 self.derivative_margin = n;
-                printf(c"Allowing d/dx to be as small as value times %g.\n".as_ptr(), n);
+                diag(format!("Allowing d/dx to be as small as value times {}.\n",short(n)));
             }
             MaxMatchDistance => {
                 self.max_match_distance = n;
                 self.match_all_digits = false;
                 if n < 0.0 {
-                    printf(c"First match must be closer than %g times your target value.\n".as_ptr(), -n);
+                    diag(format!("First match must be closer than {} times your target value.\n",short(-n)));
                 } else if n == 0.0 {
-                    printf(c"Only give an 'exact' match (if any) then exit.\n".as_ptr());
+                    diag("Only give an 'exact' match (if any) then exit.\n");
                 } else {
-                    printf(c"First match must be closer than %g.\n".as_ptr(), n);
+                    diag(format!("First match must be closer than {}.\n",short(n)));
                 }
             }
             MinMatchDistance => {
                 self.min_match_distance = n;
                 if n == 0.0 {
-                    printf(c"Will exit if an 'exact' match is found.\n".as_ptr());
+                    diag("Will exit if an 'exact' match is found.\n");
                     self.exact_exit = true;
                 } else if n < -0.1 {
-                    invalid!(c"%s: --min-match-distance argument can be negative but not less than -0.1\n\n");
+                    invalid!("--min-match-distance argument can be negative but not less than -0.1\n\n");
                 } else if n < 0.0 {
-                    printf(c"Using a minimum match distance of %g times your target value.\n".as_ptr(), n);
+                    diag(format!("Using a minimum match distance of {} times your target value.\n",short(n)));
                 } else {
-                    printf(c"Using minimum match distance: %g\n".as_ptr(), n);
+                    diag(format!("Using minimum match distance: {}\n",short(n)));
                 }
             }
             MaxMemory => {
                 self.max_memory = n.abs();
-                printf(c"Will not use more than %g bytes of memory.\n".as_ptr(), self.max_memory);
+                diag(format!("Will not use more than {} bytes of memory.\n",short(self.max_memory)));
             }
             MinMemory => {
                 self.min_memory = n.abs();
-                printf(c"Memory-hogging safeguard disabled for the first %g bytes.\n".as_ptr(), self.min_memory);
+                diag(format!("Memory-hogging safeguard disabled for the first {} bytes.\n",short(self.min_memory)));
             }
             MemoryAbortThreshold if n > 1.0 => {
                 self.slowdown_ratio = n;
-                printf(c"Memory slowness abort ratio: %g.\n".as_ptr(), n);
+                diag(format!("Memory slowness abort ratio: {}.\n",short(n)));
             }
             SignificanceLossMargin if (0.0..100.0).contains(&n) => {
                 self.significance_loss = 10f64.powf(-n);
-                printf(c"Using significance loss margin: %g\n".as_ptr(), self.significance_loss);
+                diag(format!("Using significance loss margin: {}\n",short(self.significance_loss)));
             }
             RelativeRoots if self.match_all_digits => {
-                printf(c"Note: Ignoring '%s' because '--match-all-digits' is set.\n".as_ptr(), spelling);
+                diag("Note: Ignoring '"); diag(spelling); diag("' because '--match-all-digits' is set.\n");
             }
             AbsoluteRoots if self.wide_output => {
-                printf(c"Note: '%s' option with '--wide' is redundant.\n".as_ptr(), spelling);
+                diag("Note: '"); diag(spelling); diag("' option with '--wide' is redundant.\n");
             }
             RelativeRoots | AbsoluteRoots => self.relative_x = matches!(cmd.option, RelativeRoots),
             ProfileOpen | ProfileRead => {
@@ -225,30 +225,44 @@ impl Settings {
                 self.usage(-1);
             }
             RenameSymbol | ReweightSymbol | InvalidSymbolName | InvalidSymbolWeight | SymbolNames | SymbolWeights => {
+                diag(self.program.as_bytes());
+                diag(": ");
                 match cmd.option {
-                    RenameSymbol => printf(c"%s: Symbol name can be at most %d characters\n(I got '%s')\n".as_ptr(), program, MAX_NAME as c_int, value.unwrap().as_ptr()),
-                    ReweightSymbol => printf(c"%s: Symbol weight may not be %f or less.\n".as_ptr(), program, 0.0f64),
-                    InvalidSymbolName => printf(c"%s: --symbol-names argument syntax is :<sym>:name, for example\n  :-:deme   to set name of '-' to 'deme'\n  Instead I got '%s'\n".as_ptr(), program, spelling),
-                    InvalidSymbolWeight => printf(c"%s: --symbol-weights argument syntax is NUMBER:<sym>, for example\n  12:^   to set weight of '^' to 12\n  Instead I got '%s'\n".as_ptr(), program, spelling),
-                    SymbolNames => printf(c"%s: --symbol-names should be followed by one or more tuples\n  of the form <sym>:name, for example:\n  :-:deme   to set name of '-' to 'deme'\n".as_ptr(),program),
-                    _ => printf(c"%s: --symbol-weights should be followed by one or more tuples\n  of the form NUMBER:<sym>, for example 12:^   to set weight of '^' to 12\n".as_ptr(),program),
+                    RenameSymbol => {
+                        diag(format!("Symbol name can be at most {MAX_NAME} characters\n(I got '"));
+                        diag(value.unwrap().to_bytes());
+                        diag("')\n");
+                    }
+                    ReweightSymbol => diag("Symbol weight may not be 0.000000 or less.\n"),
+                    InvalidSymbolName | InvalidSymbolWeight => {
+                        if matches!(cmd.option, InvalidSymbolName) {
+                            diag("--symbol-names argument syntax is :<sym>:name, for example\n  :-:deme   to set name of '-' to 'deme'\n");
+                        } else {
+                            diag("--symbol-weights argument syntax is NUMBER:<sym>, for example\n  12:^   to set weight of '^' to 12\n");
+                        }
+                        diag("  Instead I got '");
+                        diag(spelling);
+                        diag("'\n");
+                    }
+                    SymbolNames => diag("--symbol-names should be followed by one or more tuples\n  of the form <sym>:name, for example:\n  :-:deme   to set name of '-' to 'deme'\n"),
+                    _ => diag("--symbol-weights should be followed by one or more tuples\n  of the form NUMBER:<sym>, for example 12:^   to set weight of '^' to 12\n"),
                 };
                 self.print_end(-1);
             }
-            Format => invalid!(c"%s: -F requires an output format from 0 to 3.\n\n"),
-            CanonReduction => invalid!(c"%s: --canon-reduction requires a set of reduction types, e.g. 'nr25'\n\n"),
-            NumericAnagram => invalid!(c"%s: --numeric-anagram should be followed by a string of digits.\n\n"),
-            MemoryAbortThreshold => invalid!(c"%s: --memory-abort-threshold should be at least 1.0, and values less than about 1.5 are unlikely to be of much use.\n\n"),
-            SignificanceLossMargin => invalid!(c"%s: --significance-loss-margin must be between 0.0 and 100.0\n\n"),
-            InvalidNumber => invalid!(c"%s: %s should be followed by a numeric argument.\n\n", spelling),
-            InvalidMaxMatches => invalid!(c"%s: --max-matches should be followed by a numeric argument.\nexamples:  -n7  or  --max-matches 7\n\n"),
-            InsufficientMatches => invalid!(c"%s: -n or --max-matches argument should be 1 or more.\nexamples:  -n7  or  --max-matches 7\n\n"),
-            InvalidMemoryThreshold => invalid!(c"%s: --memory-abort-threshold should be followed by a numeric\nargument larger than 1.0 (larger than 1.5 is recommended).\n\n"),
-            InvalidLevel => invalid!(c"%s: -l parameter requires a number, e.g. '-l3'\n\n"),
-            MissingDefault => invalid!(c"%s: got -p option, but could not find .ries_profile or ries_profile.txt\nin home directory.\n"),
-            MissingInclude => invalid!(c"%s: --include requires a filename, e.g. '--include trig.ries'\n\n"),
-            EmptyInclude => invalid!(c"%s: -p parameter requires a filename, e.g. '-ptrig.ries'\n\n"),
-            ProfileDepth => invalid!(c"%s: -p parameters nested too deep (max %d levels).\n\n", cmd.modifier),
+            Format => invalid!("-F requires an output format from 0 to 3.\n\n"),
+            CanonReduction => invalid!("--canon-reduction requires a set of reduction types, e.g. 'nr25'\n\n"),
+            NumericAnagram => invalid!("--numeric-anagram should be followed by a string of digits.\n\n"),
+            MemoryAbortThreshold => invalid!("--memory-abort-threshold should be at least 1.0, and values less than about 1.5 are unlikely to be of much use.\n\n"),
+            SignificanceLossMargin => invalid!("--significance-loss-margin must be between 0.0 and 100.0\n\n"),
+            InvalidNumber => invalid!(spelling, " should be followed by a numeric argument.\n\n"),
+            InvalidMaxMatches => invalid!("--max-matches should be followed by a numeric argument.\nexamples:  -n7  or  --max-matches 7\n\n"),
+            InsufficientMatches => invalid!("-n or --max-matches argument should be 1 or more.\nexamples:  -n7  or  --max-matches 7\n\n"),
+            InvalidMemoryThreshold => invalid!("--memory-abort-threshold should be followed by a numeric\nargument larger than 1.0 (larger than 1.5 is recommended).\n\n"),
+            InvalidLevel => invalid!("-l parameter requires a number, e.g. '-l3'\n\n"),
+            MissingDefault => invalid!("got -p option, but could not find .ries_profile or ries_profile.txt\nin home directory.\n"),
+            MissingInclude => invalid!("--include requires a filename, e.g. '--include trig.ries'\n\n"),
+            EmptyInclude => invalid!("-p parameter requires a filename, e.g. '-ptrig.ries'\n\n"),
+            ProfileDepth => invalid!(format!("-p parameters nested too deep (max {} levels).\n\n", cmd.modifier)),
             _ => unreachable!("settings and symbols handle other commands"),
         }
     }

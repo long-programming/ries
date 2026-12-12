@@ -1,6 +1,8 @@
 //! Search center, pruning limits and high-precision verifier ownership.
+#![forbid(unsafe_code)]
 use crate::{settings::*, symbols};
-use libc::printf;
+use ries_verify::{diag, short};
+
 use ries_verify::{Target, Verifier};
 use std::io::Write;
 
@@ -19,33 +21,32 @@ fn margin(magnitude: f64, requested: f64) -> (f64, bool) {
 }
 
 impl Settings {
-    unsafe fn thresholds(&mut self, target: &Target) -> bool {
-        let program = self.program.as_ptr();
+    fn thresholds(&mut self, target: &Target) -> bool {
         let value = target.value;
         let magnitude = value.abs();
         let debug = self.debug[b'z' as usize] != 0;
         let (dx, automatic) = margin(magnitude, self.derivative_margin);
         self.vanished_dx = dx;
         if automatic {
-            printf(c"Auto-setting --derivative-margin %g\n".as_ptr(), dx);
+            diag(format!("Auto-setting --derivative-margin {}\n", short(dx)));
         }
         let prune = dx / 1e4;
         self.overflow = magnitude / prune;
         if debug {
-            printf(
-                c"fabs(g_target) == %g; k_vanished_dx == %g;\n".as_ptr(),
-                magnitude,
-                dx,
-            );
-            printf(
-                c"fabs(g_target) * k_vanished_dx == %g\n".as_ptr(),
-                magnitude * dx,
-            );
-            printf(
-                c"k_prune_deriv == %g; p_ovr == %g\n".as_ptr(),
-                prune,
-                self.overflow,
-            );
+            diag(format!(
+                "fabs(g_target) == {}; k_vanished_dx == {};\n",
+                short(magnitude),
+                short(dx)
+            ));
+            diag(format!(
+                "fabs(g_target) * k_vanished_dx == {}\n",
+                short(magnitude * dx)
+            ));
+            diag(format!(
+                "k_prune_deriv == {}; p_ovr == {}\n",
+                short(prune),
+                short(self.overflow)
+            ));
         }
         // Negative option values are fractions of the shifted center.
         let distance = |d: f64| if d < 0.0 { magnitude * -d } else { d };
@@ -53,42 +54,43 @@ impl Settings {
         self.initial_distance = distance(self.max_match_distance);
         let (invalid, risk, narrow) = self.inputs.limits(&self.machine, dx, self.initial_distance);
         if invalid {
-            printf(c"%s: With this --derivative-margin option (%g) and\n  target value (%g), I cannot compute any expressions.  Either\n  use a smaller target value, or a derivative margin below %g\n\n".as_ptr(), program, dx, value, 1.0 / magnitude);
+            diag(self.program.as_bytes());
+            diag(format!(": With this --derivative-margin option ({}) and\n  target value ({}), I cannot compute any expressions.  Either\n  use a smaller target value, or a derivative margin below {}\n\n",short(dx),short(value),short(1.0 / magnitude)));
             self.print_end(-1);
         }
         if risk && self.repeated_x() {
             let safe_target = 10.0 / DEFAULT_MARGIN;
             if self.derivative_margin > 0.0 {
-                printf(c"WARNING: Your --derivative-margin option (%g)\n  is so small that RIES might report tautologies like x/x = 1. To avoid\n  this warning, use the option -Ox or give a target value smaller than\n  %g.\n\n".as_ptr(), dx, safe_target);
+                diag(format!("WARNING: Your --derivative-margin option ({})\n  is so small that RIES might report tautologies like x/x = 1. To avoid\n  this warning, use the option -Ox or give a target value smaller than\n  {}.\n\n",short(dx),short(safe_target)));
             } else {
-                printf(c"WARNING: Your target value is so large that RIES might report tautologies\n  like x/(x/3) = 3. To avoid this warning, use the option -Ox or give a\n  target value smaller than %g.\n\n".as_ptr(), safe_target);
+                diag(format!("WARNING: Your target value is so large that RIES might report tautologies\n  like x/(x/3) = 3. To avoid this warning, use the option -Ox or give a\n  target value smaller than {}.\n\n",short(safe_target)));
             }
         }
         if self.debug[b'q' as usize] != 0 {
-            printf(
-                c"Initial match threshold = %g\n".as_ptr(),
-                self.initial_distance,
-            );
+            diag(format!(
+                "Initial match threshold = {}\n",
+                short(self.initial_distance)
+            ));
         }
         if target.magnitude != 0 {
             self.min_best_match = magnitude * 8.0 * self.precision_ulp;
             if debug {
                 let size = if target.magnitude > 0 {
-                    c"Large"
+                    "Large"
                 } else {
-                    c"Small"
+                    "Small"
                 };
-                printf(
-                    c"%s target, setting kmbm=%g\n".as_ptr(),
-                    size.as_ptr(),
-                    self.min_best_match,
-                );
+                diag(format!(
+                    "{} target, setting kmbm={}\n",
+                    size,
+                    short(self.min_best_match)
+                ));
             }
         }
         narrow
     }
 
-    pub unsafe fn prepare(&mut self) -> Option<(bool, Verifier)> {
+    pub fn prepare(&mut self) -> Option<(bool, Verifier)> {
         let shifted = self.match_all_digits && self.mag_ulp > 0.0;
         // The banner and integer fallback use the original target. The search
         // uses its native center, while MPFR reads the user's decimal spelling.
@@ -107,7 +109,7 @@ impl Settings {
                 self.relative_x = false;
             }
         } else if self.match_all_digits {
-            printf(c"Ignoring --match-all-digits option because I could not determine\nthe magnitude of the ULP (unit in the last place).\n".as_ptr());
+            diag("Ignoring --match-all-digits option because I could not determine\nthe magnitude of the ULP (unit in the last place).\n");
         }
         let narrow = self.thresholds(&target);
         let text = self.target.as_deref()?;

@@ -4,25 +4,21 @@ use std::io::Write;
 
 pub(super) type Output = fn(&[u8]);
 
-// Keep byte-oriented symbol names on the same buffered stream as printf.
+// Symbol names and profile paths need not be UTF-8.
 pub fn emit(text: &[u8]) {
-    for chunk in text.chunks(c_int::MAX as usize) {
-        unsafe {
-            libc::printf(c"%.*s".as_ptr(), chunk.len() as c_int, chunk.as_ptr());
-        }
-    }
+    let _ = std::io::stdout().lock().write_all(text);
 }
 
-pub(super) fn diag(text: impl AsRef<[u8]>) {
+pub fn diag(text: impl AsRef<[u8]>) {
     emit(text.as_ref());
 }
 
-pub(super) fn short(x: f64) -> String {
+pub fn short(x: f64) -> String {
     number(x, 6)
 }
 
 // Match the native printf rules for significant digits, exponent signs and rounding.
-pub(super) fn number(x: f64, precision: c_int) -> String {
+pub fn number(x: f64, precision: c_int) -> String {
     formatted(x, c"%.*g", precision)
 }
 

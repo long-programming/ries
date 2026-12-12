@@ -43,7 +43,8 @@ pub use matching::Matching;
 pub use messages::{search_advice, search_exhausted, target_banner};
 pub use promote::{Outcome, Promotion, Stop};
 pub use report::{
-    emit, print_help, print_progress, print_summary, print_version, Legend, SearchStats,
+    diag, emit, number, print_help, print_progress, print_summary, print_version, short, Legend,
+    SearchStats,
 };
 use rug::Float;
 pub use rules::pruning_rules;

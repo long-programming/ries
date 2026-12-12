@@ -1,6 +1,8 @@
 //! Balance the two sides by retained values, then stop at the configured work budget.
+#![forbid(unsafe_code)]
 use crate::{settings::*, symbols::Registry};
-use libc::{c_int, c_long, printf};
+use libc::{c_int, c_long};
+use ries_verify::{diag, number, short};
 use ries_verify::{print_progress, search_advice, search_exhausted, Engine, Pass};
 use ries_verify::{print_summary, Legend, Outcome, Promotion, SearchStats};
 use ries_verify::{Checks, Evaluation, Machine, Matching, Raw, Stack};
@@ -111,25 +113,17 @@ impl Settings {
         }
     }
 
-    unsafe fn print_index_value(
-        &self,
-        machine: &Machine,
-        value: Raw,
-        dx: f64,
-        expr: &CStr,
-        n: usize,
-    ) {
-        printf(
-            c"%8zu %10s {%3d} = ".as_ptr(),
-            n,
-            expr.as_ptr(),
-            i32::from(self.complexity(expr)),
-        );
+    fn print_index_value(&self, machine: &Machine, value: Raw, dx: f64, expr: &CStr, n: usize) {
+        diag(format!(
+            "{n:8} {:>10} {{{:3}}} = ",
+            expr.to_string_lossy(),
+            self.complexity(expr)
+        ));
         machine.print_value(value, self.nominal_digits, true);
         if dx != 0. {
-            printf(c", dx = %.*g".as_ptr(), self.usable_digits - 8, dx);
+            diag(format!(", dx = {}", number(dx, self.usable_digits - 8)));
         }
-        libc::putchar(10);
+        diag("\n");
     }
 
     // Option errors occur before a search has been constructed.
@@ -182,7 +176,7 @@ impl Settings {
     }
 
     pub(super) fn search(&mut self, registry: &Registry) -> c_int {
-        let Some((narrow, verifier)) = (unsafe { self.prepare() }) else {
+        let Some((narrow, verifier)) = self.prepare() else {
             return 1;
         };
         let outcome = Outcome::empty();
@@ -286,12 +280,10 @@ impl Settings {
             alphabet.print_weights();
         }
         if trace {
-            unsafe {
-                printf(
-                    c"Will stop after generating searchmax=%g expressions\n".as_ptr(),
-                    budget,
-                );
-            }
+            diag(format!(
+                "Will stop after generating searchmax={} expressions\n",
+                short(budget)
+            ));
         }
         let eval = self.evaluation(false, outcome, symbols);
         let machine = eval.machine;
@@ -347,20 +339,10 @@ impl Settings {
             // Only completed passes contribute to the final totals.
             let pass = engine.generate(&alphabet, high, lhs)?;
             if trace {
-                unsafe {
-                    let side = if lhs { c"LHS" } else { c"RHS" };
-                    printf(
-                        c"finished %s from {%d} to {%d}: %g forms expanded, %g expressions.\n"
-                            .as_ptr(),
-                        side.as_ptr(),
-                        i32::from(high),
-                        i32::from(high),
-                        pass.forms,
-                        pass.generated,
-                    );
-                    if lhs {
-                        libc::putchar(10);
-                    }
+                let side = if lhs { "LHS" } else { "RHS" };
+                diag(format!("finished {side} from {{{high}}} to {{{high}}}: {} forms expanded, {} expressions.\n",short(pass.forms),short(pass.generated)));
+                if lhs {
+                    diag("\n");
                 }
             }
             let status = finish_pass(
@@ -383,36 +365,32 @@ impl Settings {
                 );
             }
             if trace || self.debug[b'0' as usize] != 0 {
-                unsafe {
-                    printf(
-                        c"gen_total %g (lhs %ld rhs %ld) searchmax %g gnm %ld\n".as_ptr(),
-                        state.total,
-                        state.lhs.inserted,
-                        state.rhs.inserted,
-                        budget,
-                        outcome.count.get() as c_long,
-                    );
-                    let depth = engine
-                        .index
-                        .visit((self.debug[b'0' as usize] != 0).then_some(
-                            |value, dx, expr: &CStr, n| {
-                                self.print_index_value(machine, value, dx, expr, n)
-                            },
-                        ));
-                    printf(
-                        c"Current tree stats:\n       Nodes: %ld\n  Page depth: %u\n".as_ptr(),
-                        state.lhs.inserted + state.rhs.inserted,
-                        depth,
-                    );
-                }
+                diag(format!(
+                    "gen_total {} (lhs {} rhs {}) searchmax {} gnm {}\n",
+                    short(state.total),
+                    state.lhs.inserted,
+                    state.rhs.inserted,
+                    short(budget),
+                    outcome.count.get() as c_long
+                ));
+                let depth = engine
+                    .index
+                    .visit((self.debug[b'0' as usize] != 0).then_some(
+                        |value, dx, expr: &CStr, n| {
+                            self.print_index_value(machine, value, dx, expr, n)
+                        },
+                    ));
+                diag(format!(
+                    "Current tree stats:\n       Nodes: {}\n  Page depth: {depth}\n",
+                    state.lhs.inserted + state.rhs.inserted
+                ));
             }
             if outcome.count.get() == 0 {
                 let seconds = self.start.elapsed().as_secs_f64();
                 if trace || (seconds > 2.0 && self.allow_slow_message) {
                     print_progress(state.total, seconds, emit);
-                    unsafe {
-                        libc::fflush(std::ptr::null_mut());
-                    }
+                    use std::io::Write;
+                    let _ = std::io::stdout().flush();
                 }
             }
             if status != 0 {
@@ -455,10 +433,10 @@ mod tests {
         ]);
         let regular = parsed(&["ries", "-p", "3.688", "-l-3"]);
         for (mut settings, name, matches) in [(restricted, b"t", 0), (regular, b"x", 5)] {
-            let registry = unsafe { settings.finish() };
+            let registry = settings.finish();
             assert_eq!(settings.display().infix[b'x' as usize], name);
             settings.enable_output = false;
-            let (narrow, verifier) = unsafe { settings.prepare() }.unwrap();
+            let (narrow, verifier) = settings.prepare().unwrap();
             let outcome = Outcome::empty();
             let mut state = Search::default();
             settings

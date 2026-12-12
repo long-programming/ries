@@ -22,11 +22,11 @@ fn parse(mut args: impl Iterator<Item = CString> + 'static) -> Settings {
     let mut settings = Settings::new(&program);
     let mut args = args.peekable();
     if args.peek().is_none() {
-        unsafe { settings.missing_target() };
+        settings.missing_target();
     }
     for command in Cli::new(args) {
         if !settings.apply(&command) && !settings.apply_symbol(&command) {
-            unsafe { settings.apply_option(&command) };
+            settings.apply_option(&command);
         }
     }
     settings
@@ -34,9 +34,9 @@ fn parse(mut args: impl Iterator<Item = CString> + 'static) -> Settings {
 
 fn run(args: impl Iterator<Item = CString> + 'static) -> c_int {
     let mut settings = parse(args);
-    let registry = unsafe { settings.finish() };
+    let registry = settings.finish();
     if settings.show_symbols {
-        unsafe { settings.show() };
+        settings.show();
         return 0;
     }
     if settings.eval_expr && !settings.expressions.is_empty() {
@@ -44,7 +44,7 @@ fn run(args: impl Iterator<Item = CString> + 'static) -> c_int {
         return 0;
     }
     if settings.target.is_none() {
-        unsafe { settings.missing_target() };
+        settings.missing_target();
     }
     settings.search(&registry)
 }

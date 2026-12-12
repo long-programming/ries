@@ -1,8 +1,10 @@
 //! Command-ordered symbol restrictions and the postfix search alphabet.
+#![forbid(unsafe_code)]
 use crate::cli::{Command, OptionId::*};
 use crate::settings::*;
+use ries_verify::diag;
 use ries_verify::{Alphabet, Symbols};
-use std::ffi::{c_int, CStr, CString};
+use std::ffi::{CStr, CString};
 
 type Text = &'static CStr;
 // Code, stack effect, weight, infix, Forth, description, terse and normal definitions.
@@ -133,18 +135,17 @@ impl Settings {
             entry.allowed = count;
         }
     }
-    pub unsafe fn check_integer_mode(&mut self, too_large: bool) {
+    pub fn check_integer_mode(&mut self, too_large: bool) {
         if self.restrict_subexpr == INTEGER && (self.target_tag != INTEGER || too_large) {
             if self.enable_output {
                 let why = if self.target_tag != INTEGER {
-                    c"isn't an integer"
+                    "isn't an integer"
                 } else {
-                    c"is too large"
+                    "is too large"
                 };
-                libc::printf(
-                    c"ries: Replacing -i with -r because target %s.\n".as_ptr(),
-                    why.as_ptr(),
-                );
+                diag(format!(
+                    "ries: Replacing -i with -r because target {why}.\n"
+                ));
             }
             self.set_restrict_rat();
         }
@@ -244,7 +245,7 @@ impl Settings {
         true
     }
 
-    pub unsafe fn register(&mut self, pi_units: bool, radians: bool) -> Registry {
+    pub fn register(&mut self, pi_units: bool, radians: bool) -> Registry {
         if self.symbols[b'x' as usize].allowed != 1 {
             self.allow(b"x", MAX_ELEN);
         }
@@ -280,20 +281,16 @@ impl Settings {
         self.symbols[b'.' as usize].infix = c" ";
         self.symbols[b'.' as usize].alias = None;
         if groups[0].len() < 2 {
-            libc::printf(
-                c"%s: You must allow at least one constant symbol.\n".as_ptr(),
-                self.program.as_ptr(),
-            );
+            diag(self.program.as_bytes());
+            diag(": You must allow at least one constant symbol.\n");
             if self.only_symbols {
-                libc::printf(c"  (Note that the -S option disables all other symbols)\n".as_ptr());
+                diag("  (Note that the -S option disables all other symbols)\n");
             }
             self.usage(1);
         }
         if groups[1].is_empty() && groups[2].is_empty() {
-            libc::printf(
-                c"%s: You must allow at least one operator symbol.\n".as_ptr(),
-                self.program.as_ptr(),
-            );
+            diag(self.program.as_bytes());
+            diag(": You must allow at least one operator symbol.\n");
             self.usage(1);
         }
         let limits = std::array::from_fn(|i| self.symbols[i].allowed);
@@ -302,35 +299,33 @@ impl Settings {
         Registry { groups, masks }
     }
 
-    pub unsafe fn show(&self) {
-        use libc::printf;
+    pub fn show(&self) {
         for (effect, title) in [
-            (b'a', c"Explicit values"),
-            (b'b', c"Functions of one argument"),
-            (b'c', c"Functions of two arguments"),
+            (b'a', "Explicit values"),
+            (b'b', "Functions of one argument"),
+            (b'c', "Functions of two arguments"),
         ] {
-            printf(
-                c"%s:\n sym seft wght name description\n".as_ptr(),
-                title.as_ptr(),
-            );
+            diag(format!("{title}:\n sym seft wght name description\n"));
             for (op, symbol) in self.symbols.iter().enumerate().skip(10) {
                 if symbol.allowed == 0 || symbol.effect != effect {
                     continue;
                 }
-                printf(
-                    c"  %c    %c   %2d   %-4s".as_ptr(),
-                    op as c_int,
-                    c_int::from(effect),
-                    c_int::from(symbol.weight),
-                    symbol.name().as_ptr(),
-                );
-                let desc = symbol.definition.unwrap_or(symbol.description);
-                printf(c" %s".as_ptr(), desc.as_ptr());
-                libc::putchar(10);
+                diag(format!(
+                    "  {}    {}   {:2}   ",
+                    char::from(op as u8),
+                    char::from(effect),
+                    symbol.weight
+                ));
+                let name = symbol.name().to_bytes();
+                diag(name);
+                diag(&b"     "[name.len().min(4)..]);
+                diag(symbol.definition.unwrap_or(symbol.description).to_bytes());
+                diag("\n");
             }
-            libc::putchar(10);
+            diag("\n");
         }
-        printf(c"%s: Exiting now (to do an equation search, omit '-S' or include\n  symbol names, for example: 'ries 3.14159 -S123456789+/')\n".as_ptr(),self.program.as_ptr());
+        diag(self.program.as_bytes());
+        diag(": Exiting now (to do an equation search, omit '-S' or include\n  symbol names, for example: 'ries 3.14159 -S123456789+/')\n");
     }
 
     // Integer mode can fall back to rational after registration. Preserve the
