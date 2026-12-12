@@ -1,7 +1,7 @@
 //! Depth-first traversal of the eligible symbols of a postfix form.
-use crate::operations::ries_step;
+use crate::operations::step;
 use crate::rules::prefix_attrs;
-use crate::scalar::{Machine, Portable, Real};
+use crate::scalar::{native_precision, Machine, Real};
 use crate::select::{select, Op, Selection, SymbolFilter};
 use crate::stack::{Operand, Raw, Stack};
 use std::ffi::{c_char, c_int, c_long};
@@ -122,12 +122,11 @@ impl Walker<'_> {
                 self.exhausted[kind] |= bit;
             }
             let start = self.stack.action_len;
-            let error =
-                unsafe { ries_step(self.machine, self.stack, op.sym, self.plan.lhs.into()) };
+            let error = step::<N>(self.machine, self.stack, op.sym, self.plan.lhs != 0, None);
             if !self.checks.exec_calls.is_null() {
                 unsafe { *self.checks.exec_calls += 1 };
             }
-            if error != 0 {
+            if let Err(error) = error {
                 if self.checks.tracing(b'A') {
                     self.expr[pos + 1] = 0;
                     unsafe {
@@ -269,10 +268,7 @@ impl Walker<'_> {
                 continue;
             }
             for &op in ops {
-                let err = unsafe { ries_step(self.machine, self.stack, op, self.plan.lhs.into()) };
-                if err != 0 {
-                    return Err(err);
-                }
+                step::<N>(self.machine, self.stack, op, self.plan.lhs != 0, None)?;
                 self.expr[end] = op;
                 end += 1;
             }
@@ -403,17 +399,7 @@ pub unsafe extern "C" fn ries_expand(
         machine,
         stack,
     };
-    let count = match machine.format {
-        1 => walker.children::<f64>(0, 0),
-        #[cfg(all(
-            target_arch = "x86_64",
-            target_os = "linux",
-            target_env = "gnu",
-            target_pointer_width = "64"
-        ))]
-        2 => walker.children::<crate::extended::Extended>(0, 0),
-        _ => walker.children::<Portable>(0, 0),
-    };
+    let count = native_precision!(machine, N, walker.children::<N>(0, 0));
     *pruned += walker.rejected;
     count
 }
