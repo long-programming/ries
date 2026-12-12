@@ -137,14 +137,14 @@ Six alternating pairs of the standard harness workloads checked the other search
 
 The two affected production Rust files grew from 329 to 377 lines and from 10,773 to 12,216 bytes. Total production source grew from 12,944 to 12,992 lines (+0.37%) and from 475,061 to 476,504 bytes (+0.30%). The original C source was 12,589 lines. These counts exclude the test module, timing wrapper, and benchmark data.
 
-To reproduce the boundary timing on Linux, build each revision and link the timing wrapper from this change against that build's verifier. Run the ordinary executable separately for wall time. The wrapper prints `verifier_cpu_ns` on standard error for a search that performs verification.
+To reproduce the historical boundary timing on Linux, use the wrapper and build at the measured revision. The current wrapper times the entire promotion step, including solving and rendering. Run the ordinary executable separately for wall time. The wrapper prints `verifier_cpu_ns` on standard error for a search that performs verification.
 
 ```sh
-make
-cc -O2 -DRIES_WANT_LDBL -I. ries.c harness/profile-verifier.c \
-    -Wl,--wrap=ries_verify_candidate target/release/libries_verify.a \
-    -ldl -lpthread -lm -o /tmp/ries-profile-verifier
-taskset -c 8 /tmp/ries-profile-verifier -p -F0 1.25331413731550025 -s -l1
+mkdir -p target/profile
+cc -O2 -I. -c harness/profile-verifier.c -o target/profile/verifier.o
+cargo rustc --locked --release -p ries --bin ries --target-dir target/profile -- \
+    -C link-arg=-Wl,--wrap=ries_promote -C link-arg=target/profile/verifier.o
+taskset -c 8 target/profile/release/ries -p -F0 1.25331413731550025 -s -l1
 ```
 
 ## Profiling the C expression search

@@ -9,7 +9,6 @@ use std::io::{self, Write};
 
 extern "C" {
     fn brief_help();
-    fn print_end(code: c_int) -> !;
     fn show_version(profile: *mut c_char);
     fn read_native_target(text: *mut c_char, last_digit: usize) -> c_int;
     fn ries_equate_value(input: *mut c_char, maximum: c_int, digits: *mut c_char) -> c_int;
@@ -31,7 +30,7 @@ unsafe fn target(spelling: *mut c_char) -> bool {
 
 unsafe fn usage() -> ! {
     brief_help();
-    print_end(-1);
+    crate::print_end(-1);
 }
 
 // Preserve argv bytes, including filenames outside UTF-8, on both streams.
@@ -177,7 +176,7 @@ pub unsafe fn apply(cmd: &Command, program: *mut c_char) {
                 SymbolNames => printf(c"%s: --symbol-names should be followed by one or more tuples\n  of the form <sym>:name, for example:\n  :-:deme   to set name of '-' to 'deme'\n".as_ptr(),program),
                 _ => printf(c"%s: --symbol-weights should be followed by one or more tuples\n  of the form NUMBER:<sym>, for example 12:^   to set weight of '^' to 12\n".as_ptr(),program),
             };
-            print_end(-1);
+            crate::print_end(-1);
         }
         Format => invalid!(c"%s: -F requires an output format from 0 to 3.\n\n"),
         CanonReduction => invalid!(c"%s: --canon-reduction requires a set of reduction types, e.g. 'nr25'\n\n"),
