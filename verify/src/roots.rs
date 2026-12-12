@@ -1,14 +1,14 @@
 //! Cancel postfix operations added by canonicalization, then refine the root
 //! in the search precision. Derivatives remain double in both modes.
 use crate::{
-    scalar::{Machine, Portable, Real},
+    interpreter::Evaluation,
+    scalar::{native_precision, Real},
     stack::{Operand, Raw},
 };
 use libc::{printf, puts};
 use std::ffi::CStr;
 
-type Eval = unsafe extern "C" fn(*const u8, &Raw, &mut Operand) -> i16;
-type Print = unsafe extern "C" fn(&Raw, i32);
+pub(crate) type Print = unsafe extern "C" fn(&Raw, i32);
 type Rewrite = (
     &'static [u8],
     &'static [u8],
@@ -67,29 +67,43 @@ fn slope(left: f64, right: f64) -> Result<f64, i16> {
     }
 }
 
-fn newton<N: Real>(
-    m: &Machine,
-    lhs: &CStr,
-    rhs: &CStr,
-    eval: Eval,
+pub(crate) fn refine<N: Real>(
+    eval: &mut Evaluation,
+    lhs: &mut [u8],
+    rhs: &mut [u8],
+    reduce: bool,
+    trace: bool,
     print: Option<Print>,
+    do_newton: bool,
 ) -> Result<Operand, i16> {
-    let target = N::load(m.variable(), m);
-    let evaluate = |expr: &CStr, x: N| {
-        let value = x.pack();
-        let mut out = Operand {
-            value,
-            dx: 0.,
-            tag: 0,
-        };
-        let err = unsafe { eval(expr.as_ptr().cast(), &value, &mut out) };
-        if err != 0 {
-            Err(err)
-        } else {
-            Ok(out)
+    if !lhs.ends_with(&[0]) || !rhs.ends_with(&[0]) {
+        return Err(-13);
+    }
+    if trace {
+        unsafe {
+            printf(
+                c"cv.simplify: [%s]=[%s]\n".as_ptr(),
+                lhs.as_ptr(),
+                rhs.as_ptr(),
+            );
         }
+    }
+    if reduce {
+        simplify(lhs, rhs, trace);
+    }
+    let lhs = CStr::from_bytes_until_nul(lhs).map_err(|_| -13_i16)?;
+    let rhs = CStr::from_bytes_until_nul(rhs).map_err(|_| -13_i16)?;
+    let m = eval.machine;
+    let target = N::load(m.variable(), m);
+    let mut evaluate = |expr: &CStr, x: N| {
+        eval.evaluate::<N>(expr, Some(&x.pack()))
+            .map(|(out, _)| out)
     };
     let mut right = evaluate(rhs, target)?;
+    if !do_newton {
+        right.value = target.pack();
+        return Ok(right);
+    }
     let variable = rhs.to_bytes().contains(&b'x');
     if let Some(show) = print {
         unsafe {
@@ -109,7 +123,7 @@ fn newton<N: Real>(
     for i in 0..12 {
         let two_ago = prev;
         prev = curr;
-        let step = |side: &CStr, expr: &CStr| {
+        let mut step = |side: &CStr, expr: &CStr| {
             evaluate(expr, curr).inspect_err(|_| {
                 if print.is_some() {
                     unsafe {
@@ -212,46 +226,37 @@ fn newton<N: Real>(
 }
 
 /// # Safety
-/// The caller supplies distinct writable, NUL-terminated expressions and
-/// callbacks for the same stack evaluator and precision as the search.
-/// The result starts zeroed. On failure the caller gets the original target.
+/// The caller supplies distinct writable, NUL-terminated expressions, an
+/// exclusive scratch stack and zeroed result. On failure return the target.
 #[no_mangle]
 pub unsafe extern "C" fn ries_refine(
-    m: &Machine,
+    eval: &mut Evaluation,
     lhs: *mut u8,
     rhs: *mut u8,
     result: &mut Operand,
     reduce: i32,
     trace: i32,
-    eval: Option<Eval>,
+    do_newton: i32,
     print: Option<Print>,
 ) -> i16 {
-    if trace != 0 {
-        printf(c"cv.simplify: [%s]=[%s]\n".as_ptr(), lhs, rhs);
-    }
-    if reduce != 0 {
-        let buffer = |p: *mut u8| {
-            let n = CStr::from_ptr(p.cast()).to_bytes_with_nul().len();
-            std::slice::from_raw_parts_mut(p, n)
-        };
-        simplify(buffer(lhs), buffer(rhs), trace != 0);
-    }
-    result.value = m.variable();
-    let Some(eval) = eval else {
-        return 0;
+    let buffer = |p: *mut u8| {
+        let n = CStr::from_ptr(p.cast()).to_bytes_with_nul().len();
+        std::slice::from_raw_parts_mut(p, n)
     };
-    let (lhs, rhs) = (CStr::from_ptr(lhs.cast()), CStr::from_ptr(rhs.cast()));
-    let root = match m.format {
-        1 => newton::<f64>(m, lhs, rhs, eval, print),
-        #[cfg(all(
-            target_arch = "x86_64",
-            target_os = "linux",
-            target_env = "gnu",
-            target_pointer_width = "64"
-        ))]
-        2 => newton::<crate::extended::Extended>(m, lhs, rhs, eval, print),
-        _ => newton::<Portable>(m, lhs, rhs, eval, print),
-    };
+    result.value = eval.machine.variable();
+    let root = native_precision!(
+        eval.machine,
+        N,
+        refine::<N>(
+            eval,
+            buffer(lhs),
+            buffer(rhs),
+            reduce != 0,
+            trace != 0,
+            print,
+            do_newton != 0
+        )
+    );
     match root {
         Ok(out) => {
             *result = out;

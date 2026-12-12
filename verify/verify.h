@@ -35,7 +35,5 @@ struct ries_promotion {
 /* 1 = new record, 0 = no new record, -1 = insufficient history budget. */
 int ries_promote(struct ries_verifier *, const uint8_t *, const uint8_t *, struct ries_promotion *);
 
-short ries_eval(const char *expr, const unsigned char effects[256], size_t max_length,
-                void *context, short (*step)(void *, unsigned char, size_t, int));
 
 #endif

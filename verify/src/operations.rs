@@ -526,14 +526,3 @@ pub(crate) fn step<N: Real>(
     }
     operator::<N>(m, s, op, dx)
 }
-
-/// # Safety
-/// The initialized machine, its callbacks and the caller's exclusive stack
-/// storage remain valid for the duration of the call.
-#[no_mangle]
-pub unsafe extern "C" fn ries_step(m: *const Machine, s: *mut Stack, op: u8, dx: i32) -> i16 {
-    let (m, s) = (&*m, &mut *s);
-    native_precision!(m, N, step::<N>(m, s, op, dx != 0, None))
-        .err()
-        .unwrap_or(0)
-}
