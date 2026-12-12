@@ -225,10 +225,9 @@ impl Walker<'_, '_> {
                 }
             }
         };
-        let inserted = unsafe {
-            self.matching
-                .insert::<N>(self.index, &value, &self.expr[..=end])?
-        };
+        let inserted = self
+            .matching
+            .insert::<N>(self.index, &value, &self.expr[..=end])?;
         self.inserted += c_long::from(inserted);
         if checks.tracing(if inserted { b'G' } else { b'E' }) {
             self.trace_insert::<N>(end, weight, &value, inserted);

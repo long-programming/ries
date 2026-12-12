@@ -32,7 +32,7 @@ const ERRORS: [&CStr; 25] = [
     c"Lambert W outside its real domain",
 ];
 
-fn error(code: i16) -> &'static CStr {
+pub(super) fn error(code: i16) -> &'static CStr {
     ERRORS
         .get((-i32::from(code)) as usize)
         .copied()
@@ -44,10 +44,6 @@ fn tag(code: c_int) -> &'static CStr {
         .get(code as usize)
         .copied()
         .unwrap_or(c"none")
-}
-
-pub fn err_string(code: i16) -> *const c_char {
-    error(code).as_ptr()
 }
 
 pub fn tagname(code: c_int) -> *const c_char {

@@ -1,14 +1,14 @@
 //! Paged ordered index and address-stable storage for native-precision expressions.
-use crate::stack::Raw;
+use crate::stack::{Operand, Raw};
 use std::{
     cmp::Ordering,
-    ffi::c_void,
+    ffi::{c_void, CStr},
     mem::size_of,
     ops::{Index, IndexMut},
     ptr,
 };
 
-pub(super) type Expr = *mut c_void;
+type Expr = *mut c_void;
 type Id = u32;
 const NONE: Id = Id::MAX;
 const WIDTH: usize = 32;
@@ -185,7 +185,34 @@ pub struct ExprIndex {
     pub(super) value_bytes: usize,
 }
 
-pub(super) struct Neighbors {
+// Only the index can create these views. Each one borrows the arena that
+// owns its packed value, binary64 slope and NUL-terminated symbol sequence.
+#[derive(Clone, Copy)]
+pub(super) struct Record<'a> {
+    index: &'a ExprIndex,
+    ptr: Expr,
+}
+
+impl Record<'_> {
+    pub fn value(self) -> Raw {
+        // Even the shortest binary64 record holds 16 bytes including its slope.
+        unsafe { self.ptr.cast::<Raw>().read_unaligned() }
+    }
+    pub fn slope(self) -> f64 {
+        unsafe {
+            self.ptr
+                .byte_add(self.index.value_bytes)
+                .cast::<f64>()
+                .read_unaligned()
+        }
+    }
+    pub fn symbols(&self) -> &CStr {
+        let offset = self.index.value_bytes + size_of::<f64>();
+        unsafe { CStr::from_ptr(self.ptr.byte_add(offset).cast()) }
+    }
+}
+
+struct Neighbors {
     pub near: [Expr; NEAR * 2],
     pub stored: Expr,
     pub reserved: usize,
@@ -454,7 +481,7 @@ impl ExprIndex {
 
     // Compare against the candidate in place. Only a unique key needs
     // storage. Its writer must initialize the record within `used` bytes.
-    pub(super) unsafe fn probe(
+    unsafe fn probe(
         &mut self,
         hint: f64,
         write: impl FnOnce(Expr),
@@ -483,6 +510,50 @@ impl ExprIndex {
         )
     }
 
+    #[inline]
+    pub(super) fn store(
+        &mut self,
+        hint: f64,
+        top: &Operand,
+        expr: &[u8],
+        available: usize,
+        compare: impl Fn(Raw) -> Ordering,
+    ) -> (i32, usize, [Option<Record<'_>>; NEAR * 2]) {
+        let width = self.value_bytes;
+        let offset = width + size_of::<f64>();
+        let previous = self.reserved();
+        if expr.last() != Some(&0) {
+            return (-1, 0, [None; NEAR * 2]);
+        }
+        // probe reserves offset + len bytes before the write. The slope
+        // overlaps the unused upper half of Raw in binary64 mode.
+        let (status, result) = unsafe {
+            self.probe(
+                hint,
+                |dst| {
+                    dst.cast::<Raw>().write_unaligned(top.value);
+                    dst.byte_add(width).cast::<f64>().write_unaligned(top.dx);
+                    ptr::copy_nonoverlapping(
+                        expr.as_ptr(),
+                        dst.byte_add(offset).cast(),
+                        expr.len(),
+                    );
+                },
+                offset + expr.len(),
+                available,
+                |a| compare(a.cast::<Raw>().read_unaligned()),
+            )
+        };
+        #[cfg(feature = "bench-index")]
+        if status >= 0 {
+            self.timings.queries.push(top.value);
+        }
+        let near = result
+            .near
+            .map(|ptr| (!ptr.is_null()).then_some(Record { index: self, ptr }));
+        (status, result.reserved - previous, near)
+    }
+
     pub fn visit(&self, visit: Option<impl FnMut(Raw, f64, &std::ffi::CStr, usize)>) -> u32 {
         if let Some(mut visit) = visit {
             // The original root leaf remains the leftmost leaf across all splits.
@@ -492,18 +563,11 @@ impl ExprIndex {
                 while id != NONE {
                     let p = &self.pages[id];
                     for &expr in &p.exprs[..p.len] {
-                        // Only probe writes records. They stay allocated for
-                        // this borrow and contain Raw, a slope and a NUL terminator.
-                        unsafe {
-                            let v = expr.cast::<Raw>().read_unaligned();
-                            let dx = expr.byte_add(self.value_bytes).cast::<f64>();
-                            visit(
-                                v,
-                                dx.read_unaligned(),
-                                std::ffi::CStr::from_ptr(dx.add(1).cast()),
-                                n,
-                            );
-                        }
+                        let record = Record {
+                            index: self,
+                            ptr: expr,
+                        };
+                        visit(record.value(), record.slope(), record.symbols(), n);
                         n += 1;
                     }
                     id = p.next;
