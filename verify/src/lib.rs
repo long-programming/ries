@@ -36,6 +36,7 @@ pub use decimal::Decimal;
 pub use display::Symbols;
 pub use eval::eval;
 use eval::{eval_with_angles, Angles};
+pub use index::{ries_index_free, ries_index_new, ries_index_visit, ExprIndex};
 pub use input::{Bound, InputError, Inputs, Target};
 pub use messages::{search_advice, search_exhausted, target_banner};
 pub use promote::{Outcome, Promotion};

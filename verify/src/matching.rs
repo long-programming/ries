@@ -14,17 +14,13 @@ use std::ffi::CStr;
 pub struct Matching<'a> {
     pub(super) eval: Evaluation<'a>,
     pub(super) reports: &'a mut Promotion<'a>,
-    comparisons: *mut u64,
     derivative: usize,
     symbols: usize,
     pub(super) margin: f64,
     vanished: f64,
     simplify: i32,
-    pub(super) reserve: extern "C" fn(usize),
     print: Print,
     pub(super) trace_eval: crate::interpreter::Trace,
-    pub(super) full: extern "C" fn() -> !,
-    pub(super) budget: usize,
 }
 
 impl Matching<'_> {
@@ -153,7 +149,6 @@ impl Matching<'_> {
         index: *mut ExprIndex,
         candidate: Expr,
         len: usize,
-        available: usize,
     ) -> i32 {
         let m = self.eval.machine;
         let value: N = self.value(candidate);
@@ -162,14 +157,21 @@ impl Matching<'_> {
             return 0;
         }
         let previous = (*index).reserved();
-        let (status, result) = (*index).probe(hint, candidate, self.symbols + len, available);
+        let (status, result) = (*index).probe(
+            hint,
+            candidate,
+            self.symbols + len,
+            self.reports.remaining(),
+        );
         if result.reserved > previous {
-            (self.reserve)(result.reserved - previous);
+            self.reports.reserve(result.reserved - previous);
+        }
+        if status == -2 {
+            self.reports.full();
         }
         if status < 0 {
             return status;
         }
-        self.budget = available - (result.reserved - previous);
         let dx = self.dx(candidate);
         for (i, other) in result.near.into_iter().enumerate() {
             if other.is_null() {
@@ -179,7 +181,8 @@ impl Matching<'_> {
             if (dx == 0.) == (other_dx == 0.) {
                 continue;
             }
-            *self.comparisons += 1;
+            let comparisons = &self.reports.state.comparisons;
+            comparisons.set(comparisons.get() + 1);
             // A constant's derivative is zero, so the slope of the difference
             // is exactly the derivative on the variable side.
             let (left, right, slope) = if dx == 0. {
@@ -236,11 +239,10 @@ pub unsafe extern "C" fn ries_match_insert(
     matching: &mut Matching<'_>,
     candidate: Expr,
     len: usize,
-    available: usize,
 ) -> i32 {
     native_precision!(
         matching.eval.machine,
         N,
-        matching.insert::<N>(index, candidate, len, available)
+        matching.insert::<N>(index, candidate, len)
     )
 }
