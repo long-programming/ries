@@ -28,6 +28,7 @@ The last match gives the closest solution found at this level.
 | `-p` | Skip your profile. Put this first for reproducible examples. |
 | `-s` | Try to isolate `x` in each equation. |
 | `-l1`, `-l2`, `-l3` | Set the search level. The default is 2. Each extra level quadruples the work budget. |
+| `--threads 4` | Use up to four threads, including the thread that checks matches. The default is one. |
 | `-n1` | Stop after the first verified match. |
 | `-S` | List the available symbols. |
 | `-EW` | Include the principal real branch of Lambert W in the search. |
@@ -40,6 +41,16 @@ To search using just `x`, `2` and Lambert W, run the first command below. It fin
 ```
 
 For more search options, see the [upstream manual](https://www.mrob.com/pub/ries/index.html).
+
+## Parallel search
+
+For a deeper search, start with four threads.
+
+```sh
+./ries -p --threads 4 -l4 2.50631415926535897932
+```
+
+RIES generates expressions in parallel and processes them in the same order as a single-threaded run. This preserves the sequence of matches, including ties and early stops. Short searches, debug traces and `--find-expression` run serially. The thread budget is 1–64. The memory limit covers the index and equation history. Worker stacks, arithmetic caches and bounded queues use additional memory.
 
 ## Use RIES from Rust
 
@@ -58,6 +69,7 @@ use ries::{SearchError, SearchOptions};
 fn main() -> Result<(), SearchError> {
     let options = SearchOptions {
         level: 1,
+        threads: 4,
         solve_for_x: true,
         ..Default::default()
     };
@@ -69,7 +81,7 @@ fn main() -> Result<(), SearchError> {
 }
 ```
 
-Each call runs independently, without reading profiles or printing output. Set `precision` to `ries::Precision::Double` or `ries::Precision::Extended` per call. The result includes the stop reason, search statistics and an ordered list of matches. Each match includes both sides in postfix notation, a readable equation, its complexity, and the MPFR root and signed offset. A search can finish with no matches or return partial results at a memory limit.
+Each call runs independently, without reading profiles or printing output. Set `precision` to `ries::Precision::Double` or `ries::Precision::Extended` per call. The result includes the stop reason, search statistics and an ordered list of matches. Check `result.stats.threads_used` for the peak thread count. Each match includes both sides in postfix notation, a readable equation, its complexity, and the MPFR root and signed offset. A search can finish with no matches or return partial results at a memory limit.
 
 Run `cargo doc -p ries --no-deps --open` in this checkout for the API reference.
 

@@ -1,5 +1,6 @@
 //! Depth-first traversal of the eligible symbols of a postfix form.
 #![forbid(unsafe_code)]
+mod parallel;
 use crate::forms::{self, Config};
 use crate::operations::step;
 use crate::report::diag;
@@ -28,7 +29,6 @@ pub struct Checks<'a> {
     pub canon: i16,
     pub side: i16,
     pub debug: &'a [u8; 128],
-    pub counters: Option<&'a Counters>,
     pub names: &'a [&'a CStr],
     pub nominal: i32,
 }
@@ -41,6 +41,7 @@ impl Checks<'_> {
 
 pub struct Engine<'a> {
     pub checks: Checks<'a>,
+    pub counters: Option<&'a Counters>,
     pub stack: Stack<'a>,
     pub index: ExprIndex,
     pub matching: Matching<'a>,
@@ -54,7 +55,22 @@ pub struct Pass {
     pub inserted: c_long,
 }
 
-struct Walker<'a, 'm> {
+// Generation reads immutable search inputs. Only the caller owns the index,
+// candidate verification and the choice of the next side to expand.
+struct Task<'a> {
+    cfg: Config,
+    lhs: bool,
+    alphabet: &'a Alphabet,
+    checks: &'a Checks<'a>,
+    machine: &'a Machine,
+}
+
+enum Sink<'a, 'm> {
+    Direct(&'a mut ExprIndex, &'a mut Matching<'m>),
+    Worker(&'a mut parallel::Worker),
+}
+
+struct Walker<'a, 'm, 's> {
     target: i16,
     lhs: bool,
     trace: u8,
@@ -71,11 +87,19 @@ struct Walker<'a, 'm> {
     checks: &'a Checks<'a>,
     machine: &'a Machine,
     stack: &'a mut Stack<'m>,
-    index: &'a mut ExprIndex,
-    matching: &'a mut Matching<'m>,
+    counters: Option<&'a Counters>,
+    sink: &'a mut Sink<'s, 'm>,
 }
 
-impl Walker<'_, '_> {
+impl<'m> Walker<'_, 'm, '_> {
+    #[cold]
+    fn reports(&self) -> &crate::Promotion<'m> {
+        match self.sink {
+            Sink::Direct(_, ref matching) => &matching.reports,
+            Sink::Worker(_) => unreachable!("traces run serially"),
+        }
+    }
+
     fn children<N: Real>(&mut self, pos: usize, weight: i16) -> Result<f64, Stop> {
         let kind = (self.shape[pos] - b'a') as usize;
         let min = self.min_remaining[pos + 1];
@@ -129,7 +153,7 @@ impl Walker<'_, '_> {
             }
             let start = self.stack.action_len;
             let error = step::<N>(self.machine, self.stack, op.sym, self.lhs, None);
-            if let Some(calls) = self.checks.counters {
+            if let Some(calls) = self.counters {
                 calls.exec.set(calls.exec.get() + 1);
             }
             if let Err(error) = error {
@@ -192,7 +216,7 @@ impl Walker<'_, '_> {
         if x > N::load(checks.max, self.machine) {
             return self.reject::<N>(len, &top, b'B', 8);
         }
-        if let Some(calls) = checks.counters {
+        if let Some(calls) = self.counters {
             calls.cv.set(calls.cv.get() + 1);
         }
         let (end, value) = if checks.canon == 0 {
@@ -211,9 +235,14 @@ impl Walker<'_, '_> {
                 }
             }
         };
-        let inserted = self
-            .matching
-            .insert::<N>(self.index, &value, &self.expr[..=end])?;
+        let expr = &self.expr[..=end];
+        let inserted = match self.sink {
+            Sink::Direct(index, matching) => matching.insert::<N>(index, &value, expr)?,
+            Sink::Worker(worker) => {
+                worker.push(value, expr)?;
+                return Ok(1.);
+            }
+        };
         self.inserted += c_long::from(inserted);
         if checks.tracing(if inserted { b'G' } else { b'E' }) {
             self.trace_insert::<N>(end, weight, &value, inserted);
@@ -226,7 +255,7 @@ impl Walker<'_, '_> {
         let digits = if nominal {
             self.checks.nominal as usize
         } else {
-            self.matching.reports.digits
+            self.reports().digits
         };
         let text = render(
             self.machine,
@@ -235,7 +264,7 @@ impl Walker<'_, '_> {
             0,
             digits,
         );
-        (self.matching.reports.emit)(text.as_bytes());
+        (self.reports().emit)(text.as_bytes());
     }
 
     #[cold]
@@ -260,7 +289,7 @@ impl Walker<'_, '_> {
     fn derivative(&self, dx: f64) {
         diag(format!(
             ", d/dx = {}",
-            number(dx, self.matching.reports.digits as i32 - 8)
+            number(dx, self.reports().digits as i32 - 8)
         ));
     }
 
@@ -276,7 +305,7 @@ impl Walker<'_, '_> {
             return;
         }
         diag("ge_2 inserted ");
-        self.matching.reports.show(&self.expr[..len]);
+        self.reports().show(&self.expr[..len]);
         diag(" = ");
         self.print_value::<N>(top, false);
         if top.dx != 0. {
@@ -439,30 +468,16 @@ impl Walker<'_, '_> {
 }
 
 impl Engine<'_> {
-    /// A stop ends the current search without counting the partial pass.
-    pub fn generate(&mut self, alphabet: &Alphabet, target: i16, lhs: bool) -> Result<Pass, Stop> {
-        let machine = self.matching.eval.machine;
-        assert_eq!(machine.value_bytes(), self.index.value_bytes);
-        self.checks.side = if lhs { 2 } else { 1 };
-        let pass = native_precision!(machine, N, self.generate_in::<N>(alphabet, target, lhs));
-        if pass.is_err() {
-            self.stack.action_len = 0;
-        }
-        pass
-    }
-
-    fn generate_in<N: Real>(
+    pub(crate) fn generate(
         &mut self,
         alphabet: &Alphabet,
         target: i16,
         lhs: bool,
+        threads: usize,
     ) -> Result<Pass, Stop> {
-        let limit = alphabet.limit;
-        let checks = &self.checks;
-        let debug = |flag: u8| checks.debug[flag as usize] != 0;
-        let trace = (b'H'..=b'L').fold(0, |bits, flag| {
-            bits | (u8::from(checks.tracing(flag)) << (flag - b'H'))
-        });
+        let machine = self.matching.eval.machine;
+        assert_eq!(machine.value_bytes(), self.index.value_bytes);
+        self.checks.side = if lhs { 2 } else { 1 };
         let cfg = Config {
             // A left-hand form must start with x. Using the full constant
             // range charges impossible forms against the dead-end budget.
@@ -472,20 +487,70 @@ impl Engine<'_> {
                 alphabet.weight[0]
             },
             target,
-            limit,
+            limit: alphabet.limit,
             min_symbol: alphabet.weight.iter().map(|w| w[0]).min().unwrap(),
             weight: alphabet.weight,
             unary: alphabet.filters[1].all != 0,
             binary: alphabet.filters[2].all != 0,
-            trace: debug(b'w'),
+            trace: self.checks.debug[b'w' as usize] != 0,
         };
+        let task = Task {
+            cfg,
+            lhs,
+            alphabet,
+            checks: &self.checks,
+            machine,
+        };
+        let pass = native_precision!(machine, N, {
+            if threads > 1 {
+                task.parallel::<N>(threads - 1, &mut self.index, &mut self.matching)
+            } else {
+                task.walk::<N>(
+                    &mut self.stack,
+                    self.counters,
+                    Sink::Direct(&mut self.index, &mut self.matching),
+                )
+            }
+        });
+        if pass.is_err() {
+            self.stack.action_len = 0;
+        }
+        pass
+    }
+}
+
+impl Task<'_> {
+    fn walk<'m, N: Real>(
+        &self,
+        stack: &mut Stack<'m>,
+        counters: Option<&Counters>,
+        mut sink: Sink<'_, 'm>,
+    ) -> Result<Pass, Stop> {
+        let Self {
+            ref cfg,
+            lhs,
+            alphabet,
+            checks,
+            machine,
+        } = *self;
+        let target = cfg.target;
+        let limit = cfg.limit;
+        let debug = |flag: u8| checks.debug[flag as usize] != 0;
+        let trace = (b'H'..=b'L').fold(0, |bits, flag| {
+            bits | (u8::from(checks.tracing(flag)) << (flag - b'H'))
+        });
         let mut pass = Pass::default();
         // Each recursive walk restores its stack before the next form.
         let capacity = limit.max(0) as usize + 1;
         let mut scratch = vec![0; capacity];
         let mut min_remaining = vec![0i16; capacity];
         let mut max_remaining = vec![0i16; capacity];
-        pass.forms = forms::generate(&cfg, |shape, arg1, min, max| {
+        pass.forms = forms::generate(cfg, |shape, arg1, min, max| {
+            if let Sink::Worker(worker) = &mut sink {
+                if !worker.assigned() {
+                    return Ok(());
+                }
+            }
             let len = shape.len();
             let name = || std::str::from_utf8(shape).expect("forms contain only a, b and c");
             if debug(b't') {
@@ -525,15 +590,18 @@ impl Engine<'_> {
                 rejected: 0.,
                 inserted: 0,
                 checks,
-                machine: self.matching.eval.machine,
-                stack: &mut self.stack,
-                index: &mut self.index,
-                matching: &mut self.matching,
+                machine,
+                stack,
+                counters,
+                sink: &mut sink,
             };
             let generated = walker.children::<N>(0, 0)?;
             pass.generated += generated;
             pass.pruned += walker.rejected;
             pass.inserted += walker.inserted;
+            if let Sink::Worker(worker) = walker.sink {
+                worker.flush(Some(walker.rejected))?;
+            }
             if debug(b'v') {
                 let inserted = match walker.inserted {
                     0 => String::new(),

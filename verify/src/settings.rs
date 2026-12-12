@@ -14,6 +14,8 @@ pub const MAX_ELEN: i16 = match option_env!("RIES_MAX_EXPRESSION_LENGTH") {
     },
 };
 
+/// Maximum thread budget for one search, including the index owner.
+pub const MAX_THREADS: usize = 64;
 pub const MAX_FIND_EXPR: usize = 16;
 
 pub struct Settings {
@@ -56,6 +58,7 @@ pub struct Settings {
     pub max_integer: f64,
     pub precision_ulp: f64,
     pub min_best_match: f64,
+    pub threads: usize,
     pub level: f64,
     pub max_matches: f64,
     pub max_match_distance: f64,
@@ -127,6 +130,7 @@ impl Settings {
             max_integer,
             precision_ulp,
             min_best_match: 9.0072 * precision_ulp,
+            threads: 1,
             level: 2.0,
             max_matches: 100.0,
             max_match_distance: -0.01,

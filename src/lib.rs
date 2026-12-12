@@ -21,7 +21,7 @@ use std::{ffi::CString, time::Duration};
 
 pub use ries_verify::Float;
 #[doc(inline)]
-pub use ries_verify::{Match, MatchKind, Restriction, SearchError, StopReason};
+pub use ries_verify::{Match, MatchKind, Restriction, SearchError, StopReason, MAX_THREADS};
 
 /// Arithmetic for candidate generation. Both modes verify with at least 256 bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +37,9 @@ pub enum Precision {
 pub struct SearchOptions {
     /// Work level, starting at -4. Each increment quadruples the budget.
     pub level: i32,
+    /// Total thread budget, including the index owner (1..=[`MAX_THREADS`]).
+    /// Defaults to one. Small passes always run serially.
+    pub threads: usize,
     /// Candidate arithmetic for this call.
     pub precision: Precision,
     /// Attempt to isolate x before verifying an equation.
@@ -60,6 +63,7 @@ impl Default for SearchOptions {
     fn default() -> Self {
         Self {
             level: 2,
+            threads: 1,
             precision: if cfg!(feature = "double") {
                 Precision::Double
             } else {
@@ -109,6 +113,8 @@ pub struct SearchStats {
     pub verifications: u64,
     /// Bytes reserved for the index and history.
     pub memory_bytes: u64,
+    /// Peak number of threads used for a pass, including the index owner.
+    pub threads_used: usize,
     /// Wall time including setup.
     pub elapsed: Duration,
 }
@@ -124,6 +130,10 @@ impl SearchOptions {
     /// memory limit returns partial results with [`StopReason::MemoryLimit`].
     pub fn search(&self, target: &str) -> Result<SearchResult, SearchError> {
         let mut settings = Settings::new(self.precision == Precision::Double);
+        if !(1..=MAX_THREADS).contains(&self.threads) {
+            return Err(SearchError::InvalidThreads);
+        }
+        settings.threads = self.threads;
         settings.level = self.level.into();
         if self.level < -4 || !(15.0 * settings.budget()).is_finite() {
             return Err(SearchError::InvalidLevel);
@@ -161,6 +171,7 @@ impl SearchOptions {
                 comparisons: s.comparisons,
                 verifications: s.verifications,
                 memory_bytes: s.memory_bytes,
+                threads_used: s.threads_used,
                 elapsed: Duration::from_secs_f64(s.seconds),
             },
         })

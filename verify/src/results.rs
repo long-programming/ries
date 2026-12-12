@@ -59,6 +59,8 @@ pub enum SearchError {
     TargetOutOfRange,
     InvalidLevel,
     InvalidMatchLimit,
+    InvalidThreads,
+    WorkerUnavailable,
     UnknownSymbol(char),
     MissingConstant,
     MissingOperator,
@@ -68,6 +70,14 @@ pub enum SearchError {
 impl fmt::Display for SearchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::InvalidThreads => {
+                return write!(
+                    f,
+                    "Thread count must be between 1 and {}.",
+                    crate::MAX_THREADS
+                )
+            }
+            Self::WorkerUnavailable => "Could not start a generation worker.",
             Self::InvalidTarget => "Expected a decimal target.",
             Self::ZeroTarget => "Target number cannot be zero.",
             Self::TargetOutOfRange => "Target is outside the usable search range.",

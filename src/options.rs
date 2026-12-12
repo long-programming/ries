@@ -188,6 +188,13 @@ impl Options {
             }};
         }
         match cmd.option {
+            Threads => {
+                let count = value.and_then(|s| s.to_str().ok()?.parse::<usize>().ok());
+                let Some(n) = count.filter(|n| (1..=ries_verify::MAX_THREADS).contains(n)) else {
+                    invalid!(format!("--threads requires an integer from 1 to {}.\n", ries_verify::MAX_THREADS));
+                };
+                self.settings.threads = n;
+            }
             Target => {
                 if self.settings.read_target(&cmd.spelling).is_err() {
                     invalid!("Invalid decimal target or unknown option '", spelling, "'\n\n");

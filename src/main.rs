@@ -53,6 +53,10 @@ fn run(args: impl Iterator<Item = CString> + 'static) -> c_int {
     ) {
         Ok(_) => 0,
         Err(SearchError::TargetOutOfRange) => options.print_end(-1),
+        Err(e @ SearchError::WorkerUnavailable) => {
+            eprintln!("{}: {e}", options.program.to_string_lossy());
+            1
+        }
         Err(SearchError::Allocation) => {
             eprintln!("{}: Out of memory", options.program.to_string_lossy());
             1

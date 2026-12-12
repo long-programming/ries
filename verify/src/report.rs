@@ -168,6 +168,7 @@ impl Legend {
 }
 
 pub struct SearchStats {
+    pub threads_used: usize,
     pub complexity: [c_int; 2],
     pub pruned: [f64; 2],
     pub generated: [f64; 3],
@@ -281,6 +282,7 @@ pub fn print_help(emit: Output) {
 
 Target value is required and may be any number. Options include:
   -l3   Search further (``level-3 search'')
+  --threads N   Use up to N threads for expression generation (default 1)
   -x    Show matched values as ``x = value'' rather than ``x = T + epsilon''
   -s    (Sort of) solve by transforming to ``x = ...'' form
   -N+-/ Do not use symbols +, - or /

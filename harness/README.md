@@ -377,6 +377,29 @@ Both search modes use binary64 derivatives. The default expression length limit 
 
 Double deep took 2.2% longer by the median paired ratio and was slower in five of eight pairs. The small sample leaves this change uncertain. These timings measure the CLI only.
 
+### Deterministic parallel generation
+
+`--threads N` and `SearchOptions.threads` bound the total number of threads per search. After each 4,096 expressions from completed passes, the next pass can use one more thread up to this limit. In a parallel pass, each worker expands every nth form in the original order on a private stack. The caller drains a bounded queue per worker, finishing one form before advancing to the next. Index insertion, tie breaking, verification, reporting and the decision to change sides stay on the caller. Dropping the queues on a stop releases blocked producers before joining them. Only completed passes contribute expression counts.
+
+The original matrix and both seeds above passed `--strict` against `23e6575` at one and four threads in both precisions (17,408 comparisons). Some shallow searches finish before any workers start. Another 888 comparisons covered levels 0 and 1 at two, four and seven threads, including canonical reduction and early stops. The integration tests check that parallel passes actually ran and compare the ordered MPFR results, counters, index memory and stop reasons.
+
+[Raw release measurements](baselines/2026-12-12-parallel.csv) use a Ryzen 9 5950X on logical CPUs 9–11 and 13–15. Each trial ran one process at a time with `-p -F0`, alternating the order of the four builds or configurations. The table gives median wall time in milliseconds, including startup, over eight trials per case and four for deep. The last column is the median of the paired one-thread to four-thread time ratios on `9cee4c5`. The previous serial build was `23e6575`. All runs of each case and precision produced identical output after removing elapsed time.
+
+| Precision | Case | Previous | 1 thread | 2 threads | 4 threads | Paired speedup |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Extended | Default | 213.07 | 209.07 | 183.38 | 114.97 | 1.84× |
+| Extended | Gaussian | 92.34 | 87.46 | 83.34 | 63.04 | 1.39× |
+| Extended | Deep | 5,979.57 | 5,044.45 | 3,210.61 | 2,958.58 | 1.73× |
+| Extended | Neighbors | 2.495 | 2.659 | 2.436 | 2.369 | 1.13× |
+| Double | Default | 142.31 | 145.87 | 118.83 | 83.97 | 1.72× |
+| Double | Gaussian | 2.277 | 2.095 | 2.087 | 2.086 | 1.00× |
+| Double | Deep | 3,425.68 | 3,607.80 | 2,710.27 | 2,503.03 | 1.46× |
+| Double | Neighbors | 2.296 | 2.254 | 2.266 | 2.288 | 0.98× |
+
+Four threads were faster in every default and deep pair in both precision modes. On deep, median peak RSS rose by 1,118 KiB in extended and 612 KiB in double compared with one thread. The neighbors and double Gaussian cases stop before the first parallel pass, so timing differences there reflect noise. Background load varied, particularly during the deep runs.
+
+The new single-thread double build took longer on deep than the previous build in all four pairs. A [follow-up on logical CPU 11](baselines/2026-12-12-parallel-serial-check.csv) found it slower in three of four deep pairs, with median times of 4.57 s before and 4.83 s after. Single-thread double default medians were 135.42 and 136.74 ms in ten pairs. These small samples suggest a possible serial cost, with considerable variation in the deep timings.
+
 ### Production source measurements
 
 | Revision | Physical lines | Bytes | Lines excluding comments and blanks |
@@ -387,5 +410,6 @@ Double deep took 2.2% longer by the median paired ratio and was slower in five o
 | Rust with tighter form bounds and residual retries (`2437ac5`) | 8,188 | 273,477 | 7,627 |
 | Rust with borrowed records and owned commands (`7819e96`) | 8,037 | 268,200 | 7,488 |
 | Rust with the shared engine and public API (`3732293`) | 8,466 | 283,309 | 7,822 |
+| Rust with deterministic parallel generation (`9cee4c5`) | 8,699 | 291,448 | 8,031 |
 
 The C count includes the historical header. Rust counts include the build scripts, verifier and both extended arithmetic backends. All counts exclude tests, the benchmark harness and third-party code.

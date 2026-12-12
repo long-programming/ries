@@ -58,7 +58,7 @@ pub use rules::pruning_rules;
 pub use scalar::Machine;
 pub use search::{Destination, Run};
 pub use select::Alphabet;
-pub use settings::{Settings, BLOCK_BYTES, MAX_ELEN, MAX_FIND_EXPR};
+pub use settings::{Settings, BLOCK_BYTES, MAX_ELEN, MAX_FIND_EXPR, MAX_THREADS};
 pub use stack::{Raw, Stack};
 pub use symbols::{Registry, Restriction, Symbol, MAX_NAME, MAX_WEIGHT};
 pub use walk::{Checks, Counters, Engine, Pass};
