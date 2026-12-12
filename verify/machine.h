@@ -27,6 +27,8 @@ struct ries_machine {
   void (*trace)(unsigned char, int, const struct ries_operand *, const struct ries_operand *, const struct ries_operand *);
 };
 void ries_format_native(const struct ries_machine *, char *, int, unsigned char, int, const union ries_raw *);
+/* Before initialization, constants[3..6] hold scale, cycles, sin clip and -1/e. */
+int16_t ries_init_constants(struct ries_machine *, const union ries_raw *, int16_t, double);
 int16_t ries_step(const struct ries_machine *, struct ries_stack *, unsigned char, int);
 struct ries_checks {
   union ries_raw min, max;
