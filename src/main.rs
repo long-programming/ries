@@ -28,6 +28,7 @@ extern "C" fn close_cli() {
 }
 
 unsafe fn run(args: &[*mut c_char]) -> c_int {
+    settings::initialize_precision();
     ries_engine_begin(args[0]);
     if args.len() < 2 {
         ries_missing_target();
