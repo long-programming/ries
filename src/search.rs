@@ -1,7 +1,7 @@
 //! Balance the two sides by retained values, then stop at the configured work budget.
 use crate::{
     settings::*,
-    symbols::{display_symbols, ries_max_elen, sym_attrs},
+    symbols::{display_symbols, sym_attrs},
     timing::ries_elapsed,
 };
 use libc::{c_char, c_int, c_long, printf};
@@ -74,7 +74,6 @@ fn finish_pass(
 
 extern "C" {
     static ries_value_bytes: usize;
-    static ries_block_bytes: usize;
     static machine: Machine;
 }
 
@@ -94,7 +93,7 @@ unsafe fn complexity(expr: &CStr) -> i16 {
 
 unsafe fn evaluation(show: bool) -> Evaluation<'static> {
     let debug = &*std::ptr::addr_of!(debug_flags);
-    let max_length = ries_max_elen as usize;
+    let max_length = MAX_ELEN as usize;
     Evaluation {
         machine: &machine,
         stack: Stack::new(max_length, (debug[b'm' as usize] != 0).then_some(&machine)),
@@ -157,7 +156,7 @@ unsafe fn init_index(reports: &Promotion) {
     value_index = ries_index_new(
         ries_value_bytes,
         reports.max_len,
-        ries_block_bytes,
+        BLOCK_BYTES,
         reports.remaining(),
         &mut bytes,
     );
@@ -246,7 +245,7 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
         restriction: g_restrict_subexpr.into(),
         exact_exit: g_exact_exit != 0,
         zero_distance: k_max_match_dist == 0.,
-        max_len: ries_max_elen as usize,
+        max_len: MAX_ELEN as usize,
         digits: k_usable_digits as usize,
         width: if g_relative_x != 0 {
             44
@@ -281,7 +280,7 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
     let eval = evaluation(false);
     let debug = eval.debug;
     let monitor = debug[b'M' as usize] != 0;
-    let (min, max) = (*std::ptr::addr_of!(crate::options::ries_inputs)).bounds();
+    let (min, max) = (*std::ptr::addr_of!(crate::options::INPUTS)).bounds();
     let checks = Checks {
         min,
         max,
@@ -357,7 +356,7 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
             search_exhausted(
                 state.lhs.high.into(),
                 state.rhs.high.into(),
-                crate::symbols::ries_max_elen.into(),
+                MAX_ELEN.into(),
                 NOS_options,
                 g_anagram,
                 (k_derivative_margin == 0.).into(),
