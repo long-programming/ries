@@ -33,11 +33,5 @@ struct ries_promotion {
 /* 1 = new record, 0 = no new record, -1 = insufficient history budget. */
 int ries_promote(struct ries_verifier *, const uint8_t *, const uint8_t *, struct ries_promotion *);
 
-void ries_format_digits(char *out, size_t length, unsigned char sign, int exponent,
-                        const char *digits, size_t precision);
-double ries_powi64(double base, int exponent);
-/* On x86-64 glibc Linux only. Exchange the ten x87 value bytes by address so
-   padding and the ABI for long-double arguments never cross this boundary. */
-void ries_powi80(const void *base, int exponent, void *result);
 
 #endif
