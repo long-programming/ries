@@ -403,6 +403,101 @@ fn output_formats_render_the_same_equation() {
 }
 
 #[test]
+fn wide_output_aligns_exact_and_approximate_matches() {
+    for bin in [binary(), double_binary()] {
+        for (target, value, ratio) in [
+            ("2", "('exact' match)", "infinity"),
+            ("1.57", "= T + 0.000796327", "1972"),
+        ] {
+            let out = run(&bin, &["--wide-output", "-Sx2p*", "-l-2", target]);
+            let text = search_text(&out).unwrap();
+            let row = text
+                .lines()
+                .find(|l| l.contains("(1 part in "))
+                .expect(text);
+            assert_eq!(row.rfind("x = "), Some(49), "{row}");
+            assert_eq!(row.find(value), Some(75), "{row}");
+            assert_eq!(row.find(&format!("(1 part in {ratio})")), Some(98), "{row}");
+        }
+    }
+}
+
+#[test]
+fn symbol_list_reports_custom_names_and_weights() {
+    let out = run(
+        &binary(),
+        &[
+            "-S",
+            "--symbol-names",
+            ":x:quantity",
+            "--symbol-weights",
+            "97:x",
+        ],
+    );
+    let text = search_text(&out).unwrap();
+    let row = "  x    a   97   quantity the variable of the equation";
+    assert!(text.lines().any(|line| line == row), "{text}");
+    assert!(
+        text.find(row) < text.find("Functions of one argument:"),
+        "{text}"
+    );
+}
+
+#[test]
+fn infix_rendering_preserves_operand_order_and_names() {
+    let out = run(
+        &binary(),
+        &[
+            "1.2",
+            "--explicit-multiply",
+            "--symbol-names",
+            ":x:t",
+            "--eval-expression",
+            "xn2+",
+            "x2/r",
+            "x1A",
+            "x2A",
+            "x2L",
+            "x23+*",
+        ],
+    );
+    let text = search_text(&out).unwrap();
+    for expected in [
+        "2-t",
+        "2/t",
+        "atan2(t)",
+        "atan2(t,2)",
+        "log_2(t)",
+        "(3+2)*t",
+    ] {
+        assert!(
+            text.lines()
+                .any(|line| line.trim_start().starts_with(&format!("{expected} = "))),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn long_custom_names_render_the_complete_nested_expression() {
+    let name = "abcdefghijklmnopqrstuvwx";
+    let expr = format!("x{}", "q".repeat(20));
+    let out = run(
+        &binary(),
+        &[
+            "1.2",
+            "--symbol-names",
+            &format!(":q:{name}"),
+            "--eval-expression",
+            &expr,
+        ],
+    );
+    let text = search_text(&out).unwrap();
+    let printed = format!("{}x{} = ", format!("{name}(").repeat(20), ")".repeat(20));
+    assert!(text.contains(&printed), "{text}");
+}
+
+#[test]
 fn invalid_output_formats_fail_before_search() {
     for option in [
         "-F9",
@@ -432,5 +527,30 @@ fn anagram_search_restores_symbol_allowances_between_branches() {
             line.trim_start().starts_with("x = 44*44/+ ") && line.contains("('exact' match)")
         }));
         assert_eq!(generated(text).unwrap(), 188);
+    }
+}
+
+#[test]
+fn nested_profiles_keep_arguments_alive_after_returning_to_the_cli() {
+    let out = command(&binary())
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"))
+        .args(["--include", "nested-profile"])
+        .output()
+        .unwrap();
+    let text = search_text(&out).unwrap();
+    assert!(text.contains("2 x = circle pi"), "{text}");
+}
+
+#[test]
+fn solved_equation_can_repeat_its_own_input_without_refinement() {
+    for bin in [binary(), double_binary()] {
+        for fmt in ["-F0", "-F1", "-F2", "-F3"] {
+            let out = run(
+                &bin,
+                &["0.5", "--one-sided", "-Sx2r", "--no-refinement", "-s", fmt],
+            );
+            let text = search_text(&out).unwrap();
+            assert_eq!(text.matches("('exact' match)").count(), 1, "{text}");
+        }
     }
 }

@@ -1,5 +1,7 @@
 //! High-precision verification at the C search engine's promotion boundary.
+mod cli;
 mod decimal;
+mod display;
 mod eval;
 #[cfg(all(
     target_arch = "x86_64",
@@ -9,13 +11,22 @@ mod eval;
 ))]
 mod extended;
 mod format;
+mod forms;
+mod history;
 mod index;
 mod interpreter;
 mod native;
 mod operations;
+mod passes;
+mod profile;
+mod report;
+mod rules;
 mod scalar;
 mod select;
+mod solve;
 mod stack;
+mod structure;
+mod walk;
 use decimal::Decimal;
 pub use eval::eval;
 use eval::{eval_with_angles, Angles};
@@ -26,6 +37,7 @@ use std::{
 };
 
 pub struct Verifier {
+    history: history::History,
     target: Float,
     angles: Angles,
     trig_scale: Option<Float>,
@@ -74,6 +86,7 @@ impl Verifier {
             angles: Angles::default(),
             trig_scale,
             match_radius,
+            history: history::History::default(),
             best: None,
         })
     }
