@@ -9,9 +9,9 @@ pub(super) type Trace = extern "C" fn(*const u8, usize);
 
 #[repr(C)]
 pub struct Symbols {
-    pub(super) effects: [u8; 256],
-    infix: [*const c_char; 256],
-    forth: [*const c_char; 256],
+    pub effects: [u8; 256],
+    pub infix: [*const c_char; 256],
+    pub forth: [*const c_char; 256],
 }
 
 fn preprocess(
