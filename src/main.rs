@@ -16,7 +16,6 @@ extern "C" {
     fn ries_missing_target();
     fn init2();
     fn ries_show_symbols();
-    fn ries_prepare_target_tags();
     fn ries_evaluate_argument(expression: *mut u8);
 }
 
@@ -50,7 +49,6 @@ unsafe fn run(args: &[*mut c_char]) -> c_int {
         ries_show_symbols();
         return 0;
     }
-    ries_prepare_target_tags();
     if settings::g_eval_expr != 0 && settings::g_num_find_expr > 0 {
         for i in 0..settings::g_num_find_expr as usize {
             ries_evaluate_argument(settings::g_find_expr[i]);

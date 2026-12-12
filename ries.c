@@ -2842,7 +2842,6 @@ the algebraic numbers. */
                         nested square roots okay) */
 #define TYPE_RAT  5  /* Rational (integers extended by division) */
 #define TYPE_INT  6  /* Integer (closed under add, subtract, and multiply) */
-#define TGMIN(a,b) (((a)<(b)) ? a : b)
 typedef s16 ries_tgs; /* tgs-manip */
 #define TAG_INT_P(tg)  ((tg) == TYPE_INT)
 #define TAG_RAT_P(tg)  ((tg) >= TYPE_RAT)
@@ -3124,36 +3123,15 @@ s16 g_exhaust_cpx;
 void ries_register_symbols(struct symbol_group groups[3], int pi_units,
                            s16 *minimum, s16 *maximum);
 
-/* Irrational constants have lots-o-digits just in case this program ever
-   gets ported to a C compiler that offers quad-precision floating point. */
-ries_val   k_0 = 0.0L;
-ries_val k_ern = (ries_val)-0.367879441171442321595523770161460867445811L; /* -1/e */
-ries_val   k_1 = 1.0L;
-ries_val k_phi = (ries_val)1.61803398874989484820458683436563811772030L;
-ries_tgs tg_phi = TYPE_CONS;
-ries_val   k_2 = 2.0L;
-ries_val   k_e = (ries_val)2.71828182845904523536028747135266249775724L;
-ries_tgs tg_e = TYPE_TCEL;
-ries_val   k_3 = 3.0L;
-ries_val  k_pi = (ries_val)3.14159265358979323846264338327950288419716L;
-ries_tgs tg_pi = TYPE_TCEL;
-ries_val   k_4 = 4.0L;
-ries_val   k_5 = 5.0L;
-ries_val   k_6 = 6.0L;
-ries_val   k_7 = 7.0L;
-ries_val   k_8 = 8.0L;
-ries_val   k_9 = 9.0L;
+ries_val k_0 = 0.0L;
+ries_val k_1 = 1.0L;
+ries_val k_pi = (ries_val)3.14159265358979323846264338327950288419716L;
 
 /* Constants that parametrize functions */
 
 ries_val k_sincos_arg_scale = 0;
 b001 g_trig_scale_default;
 ries_val k_sincos_max_arg = 1.0;
-
-/* These constants are used to set legal limits in various functions */
-ries_val k_sin_clip = (ries_val)0.99999L;
-ries_val k_2pi = (ries_val)6.28318530717958647692528676655900576839433L;
-ries_dif k_eXlim = 690.0;
 
 extern ries_dif k_precision_ulp, k_min_best_match;
 extern ries_dif k_max_match_dist; /* Default is to scale by 0.01 of the target
@@ -3313,10 +3291,8 @@ int check_match(expr * lhs, expr * rhs);
 void check_exact_match(expr * it, ries_dif new_dx, pe *ex);
 s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 * res1);
 void show_symset(void);
-void init_numerics(void);
 void init2(void);
 void set_restrict_rat(void);
-ries_tgs guess_valtype(ries_val v);
 
 /* -------------- functions ----------------------------------------------- */
 
@@ -4006,13 +3982,16 @@ static void trace_exec(unsigned char op, int do_dx, const struct ries_operand *l
 }
 
 static struct ries_machine machine;
+extern int g_got_target;
+
 static void init_machine(void)
 {
-  machine.constants[0].v=k_phi; machine.constants[1].v=k_e; machine.constants[2].v=k_pi;
-  machine.constants[3].v=k_sincos_arg_scale; machine.constants[4].v=k_pi*k_sincos_max_arg;
-  machine.constants[5].v=k_sin_clip; machine.constants[6].v=k_ern;
+  union ries_raw target = {.v = g_target};
+  machine.constants[3].v = k_sincos_arg_scale;
+  machine.constants[4].v = k_sincos_max_arg;
+  machine.constants[5].v = (ries_val)0.99999L;
+  machine.constants[6].v = (ries_val)-0.367879441171442321595523770161460867445811L; /* -1/e */
   machine.x=&g_target; machine.x_tag=&g_targ_tags;
-  machine.tags[0]=tg_phi; machine.tags[1]=tg_e; machine.tags[2]=tg_pi;
   machine.exp_restrict=g_restrict_exponents; machine.trig_restrict=g_restrict_trig_args;
   machine.default_scale=!!g_trig_scale_default;
 #if defined(RIES_NATIVE_F64)
@@ -4021,11 +4000,13 @@ static void init_machine(void)
   machine.format=2;
 #endif
   machine.native_bytes=sizeof(ries_val);
-  for (int i=0; i<9; i++) { machine.constants[7+i].v=i+1; }
-  machine.constants[16].v=k_sig_loss; machine.constants[17].v=1.0/k_sig_loss;
-  machine.constants[18].v=k_eXlim;
   machine.math=native_math; machine.angle_slope=angle_slope;
   machine.trace=debug_r ? trace_exec : NULL;
+  g_targ_tags = ries_init_constants(&machine, g_got_target ? &target : NULL,
+                                    g_restrict_subexpr, k_sig_loss);
+  k_pi = machine.constants[2].v;
+  k_sincos_arg_scale = machine.constants[3].v;
+  g_trig_scale_default = machine.default_scale;
 }
 
 
@@ -4718,104 +4699,14 @@ void show_symset(void)
   ries_print_symbols(symbols, write_output);
 }
 
-/* Initialize transcendental constants. */
-void init_numerics(void)
+static void check_constant(const char *name, ries_val value, ries_val reference)
 {
-  if (debug_z) {
-    printf("init_num: nominal %d digits, usable %d\n",
-      k_nominal_digits, k_usable_digits);
-    printf("init_num: ulps are %g, %g ; kmbm=%g\n",
-           k_precision_ulp, k_precision_ulp * 0.5, k_min_best_match);
-  }
-
-  /* Initialize the transcendental constants */
-
-  {
-    ries_val check_phi
-                  = (ries_val) 1.61803398874989484820458683436563811772030L;
-
-    k_phi = (SQRT(5.0) + 1.0) / 2.0;
-    if (debug_z) {
-      printf("init_num: k_phi ");
-      spfg(k_nominal_digits, k_phi);
-      printf(" chk ");
-      spfg(k_nominal_digits, check_phi);
-      printf(" diff %g\n", dbl(check_phi - k_phi));
-    }
-  }
-
-  {
-    ries_val check_e
-                  = (ries_val) 2.71828182845904523536028747135266249775724L;
-    ries_val i;
-    /* This is just the Taylor series for e^1:
-
-         e = SIGMA_(k=0..inf) [ 1 / k! ]
-           = 1 + 1 + 1/2 + 1/3*2 + 1/4*3*2 + 1/5+4+3+2 + ...
-           = 1 + 1/1 * (1 + 1/2 * (1 + 1/3 * (1 + 1/4 * (1 + ...))))
-           = 1 + (1 + (1 + (1 + (1 + ... )/4 )/3 )/2 )/1
-
-       which can be readily unrolled into the loop shown here.
-    */
-    i = 31.0; /* 19 for IEEE binary64; 23 For 64-bit mantissa;
-                 31 for PowerPC long double  */
-    k_e = 1.0 / i;
-    while(i > 1.0) {
-      i -= 1.0;
-         /* 1.0 + 1/i * (k_e) */
-      k_e = 1.0 + k_e / i;
-    }
-    if (debug_z) {
-      printf("init_num: k_e ");
-      spfg(k_nominal_digits, k_e);
-      printf(" chk ");
-      spfg(k_nominal_digits, check_e);
-      printf(" diff %g\n", dbl(check_e - k_e));
-    }
-  }
-
-  {
-    ries_val check_pi
-                  = (ries_val) 3.14159265358979323846264338327950288419716L;
-    ries_val i;
-
-    /* This pi algorithm is based on the infinite sum attributed to
-       Isaac Newton:
-
-         pi/2 = SIGMA_(k=0..inf) [ k! / (2k+1)!! ]
-              = 1 + 1/3 + 2/5*3 + 3*2/7*5*3 + 4*3*2/9*7*5*3 + ...
-              = 1 + 1/3 * (1 + 2/5 * (1 + 3/7 * (1 + 4/9 * (1 + ...))))
-
-       which can be readily unrolled into the loop shown here. It is slow
-       (requiring lots of divisions by distinct primes) but surpasses
-       faster-converging methods like Gauss-Legendre and Borwein-Borwein
-       in that it produces the most precise possible answer in IEEE binary64.
-    */
-    i = 103.0; /* 50 for IEEE binary64; 61 for long double;
-                  103 for PowerPC long double */
-    k_pi = 1.57;
-    while(i > 1.0) {
-      i -= 1.0;
-      k_pi = 1.0 + (i / (1.0 + (2.0 * i))) * k_pi;
-    }
-    k_pi = 2.0 * k_pi;
-    if (debug_z) {
-      printf("init_num: k_pi ");
-      spfg(k_nominal_digits, k_pi);
-      printf(" chk ");
-      spfg(k_nominal_digits, check_pi);
-      printf(" diff %g\n", dbl(check_pi - k_pi));
-    }
-
-    /* If the trig scale hasn't been set, use the default value */
-    if (k_sincos_arg_scale <= 0) {
-      k_sincos_arg_scale = k_pi;
-      g_trig_scale_default = B_TRUE;
-    }
-
-    k_2pi = 2.0 * k_pi;
-  }
-} /* End of init.numerics */
+  printf("init_num: %s ", name);
+  spfg(k_nominal_digits, value);
+  printf(" chk ");
+  spfg(k_nominal_digits, reference);
+  printf(" diff %g\n", dbl(reference - value));
+}
 
 /* Post-arguments initialization: All the command-line arguments have been
    detected; now we proceed to initialize globals that depend on arguments */
@@ -4837,7 +4728,15 @@ void init2(void)
     printf("  sizeof(expr) == %d\n", (int) sizeof(expr));
   }
 
-  init_numerics();
+  init_machine();
+  if (debug_z) {
+    printf("init_num: nominal %d digits, usable %d\n", k_nominal_digits, k_usable_digits);
+    printf("init_num: ulps are %g, %g ; kmbm=%g\n",
+           k_precision_ulp, k_precision_ulp * 0.5, k_min_best_match);
+    check_constant("k_phi", machine.constants[0].v, (ries_val)1.61803398874989484820458683436563811772030L);
+    check_constant("k_e", machine.constants[1].v, (ries_val)2.71828182845904523536028747135266249775724L);
+    check_constant("k_pi", k_pi, (ries_val)3.14159265358979323846264338327950288419716L);
+  }
 
 #ifdef DUMMY_LAMBERT
   if (sym_attrs['W'].sa_alwd) {
@@ -4888,7 +4787,6 @@ void init2(void)
   }
 } /* End of init.2() */
 
-extern int g_got_target;
 
 /* The Rust parser supplies a validated, NUL-terminated decimal and the
    position of its last mantissa digit. Keep both conversions native so
@@ -4947,35 +4845,6 @@ int ries_trig_value(char *input, int cycles, char *digits)
   return 1;
 }
 
-/* Try to make a guess as to whether a value is integer or rational.
-   Due to the main purpose of the rational tags (filtering the types of
-   arguments to transcendental functions) we only count it as rational
-   if it's a half or quarter-integer.
-       %%% tgs-manip: We could really go nuts and run a continued
-   fraction series calculation, but that's second-guessing the user. I'd
-   rather add a syntax allowing the user to explicitly give a fraction as
-   the target number, and that's sort of counter to the purpose of RIES.
-   Note that if the user knows what type the target is, she can use an
-   option like -a or -c to specify it as such. */
-ries_tgs guess_valtype(ries_val v)
-{
-  if (v == FLOOR(v)) {
-    return TYPE_INT;
-  } else if (FLOOR(v*4.0) == (v*4.0)) {
-    /* Target is a half-integer or quarter-integer */
-    return TYPE_RAT;
-  }
-  /* Set target class based on selected restriction, but not better than
-     rational since we know it's not an integer. We are giving it
-     the benefit of the doubt: in fact, *every* target value is
-     rational because it is specified in terms of a finite number of
-     decimal digits.
-       If they set --rational-exponents (including the -a option),
-     g_restrict_exponents will be set to TYPE_RAT and if this target
-     type is also lower than RAT, we'll prohibit x in the exponent. */
-  return TGMIN(TYPE_RAT, g_restrict_subexpr);
-} /* End of guess.valtype */
-
 void ries_engine_begin(char *program)
 {
   /* Check the native compiler's arithmetic before any search or parsing. */
@@ -5022,36 +4891,6 @@ void ries_show_symbols(void)
 #ifdef _WIN32
 void ries_windows_arguments(int *count, char ***args) { *count = __argc; *args = __argv; }
 #endif
-
-void ries_prepare_target_tags(void)
-{
-  if (g_got_target) {
-    g_targ_tags = guess_valtype(g_target);
-  }
-
-  /* printf("g_restrict_subexpr is %s\n", tagname(g_restrict_subexpr)); */
-
-  /* Here we tag the non-integer constants as being whatever type
-     is set as the subexpressions restriction. This would allow the
-     constants to be used as subexpressions, but the symbols are
-     also excluded via e.g sym_attrs['p'].sa_alwd, so %%% I don't
-     know why we even bother to do this */
-  /* printf("valtype of pi is %s", tagname(tg_pi)); */
-  if (g_restrict_subexpr > tg_pi) {
-    tg_pi = TGMIN(TYPE_RAT, g_restrict_subexpr);
-  }
-  /* printf(" -> %s\n", tagname(tg_pi)); */
-  if (g_restrict_subexpr > tg_phi) {
-    tg_phi = TGMIN(TYPE_RAT, g_restrict_subexpr);
-  }
-  if (g_restrict_subexpr > tg_e) {
-    tg_e = TGMIN(TYPE_RAT, g_restrict_subexpr);
-  }
-
-  /* printf("sym_attrs['p'].sa_alwd == %d\n", sym_attrs['p'].sa_alwd); */
-
-  if (g_eval_expr && g_num_find_expr) init_machine();
-}
 
 void ries_evaluate_argument(symbol *expr)
 {
@@ -5271,7 +5110,6 @@ int ries_prepare_search(struct search_options *options, double budget)
 #endif
 
   /* generate and print solutions */
-  init_machine();
   for (int i = 0; i < SYMBOL_RANGE; i++) search_limits[i] = sym_attrs[i].sa_alwd;
   for (int kind = 0; kind < 3; kind++) {
     for (int i = 0; i < groups[kind].count; i++) {
