@@ -9,6 +9,3 @@ crate-type = ["rlib", "staticlib"]
 
 [dependencies]
 rug.workspace = true
-
-[target.'cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu", target_pointer_width = "64"))'.dependencies]
-x87 = "0.3.0"

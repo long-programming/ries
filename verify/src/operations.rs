@@ -74,34 +74,7 @@ fn step<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(), i16
         tag: NONE,
     };
     let (mut left, mut right) = (blank, blank);
-    let literal = match op {
-        b'1'..=b'9' => Some(Term {
-            v: num(f64::from(op - b'0')),
-            d: 0.0,
-            tag: INT,
-        }),
-        b'x' => Some(Term {
-            v: N::load(m.variable(), m),
-            d: 1.0,
-            tag: unsafe { *m.x_tag },
-        }),
-        b'f' | b'e' | b'p' => {
-            let i = match op {
-                b'f' => 0,
-                b'e' => 1,
-                _ => 2,
-            };
-            Some(Term {
-                v: cfg(i),
-                d: 0.0,
-                tag: m.tags[i],
-            })
-        }
-        _ => None,
-    };
-    let result = if let Some(v) = literal {
-        v
-    } else if op == b' ' {
+    let result = if op == b' ' {
         blank
     } else {
         let binary = matches!(op, b'+' | b'-' | b'*' | b'/' | b'^' | b'v' | b'L' | b'A');
@@ -114,9 +87,9 @@ fn step<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(), i16
             match op {
                 b'/' if b == zero => return Err(DIV_ZERO),
                 b'v' if b == zero => return Err(OVERFLOW),
-                b'v' if b.abs() > num(1.0 / m.sig_loss) => return Err(LOSS),
+                b'v' if b.abs() > cfg(17) => return Err(LOSS),
                 b'L' if b <= zero || b == num(1.0) => return Err(BAD_BASE),
-                b'L' if (num(1.0) - b).abs() < num(m.sig_loss) => return Err(LOSS),
+                b'L' if (num(1.0) - b).abs() < cfg(16) => return Err(LOSS),
                 _ => {}
             }
         } else if !matches!(
@@ -161,11 +134,11 @@ fn step<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(), i16
                 if a < zero {
                     return Err(ROOT_NEG);
                 }
-                let v = a.math(b'q', a, m);
+                let v = a.sqrt(m);
                 if dx {
                     d = (num(da) / (num(2.0) * v)).double();
                 }
-                if ta != INT || v >= num(1e6) || v != v.math(b'F', v, m) {
+                if ta != INT || v >= num(1e6) || !v.integral(m) {
                     tag = ta.min(CONS);
                 }
                 v
@@ -179,7 +152,7 @@ fn step<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(), i16
                     if a <= zero {
                         return Err(LOG_NEG);
                     }
-                    if (a - num(1.)).abs() <= num(m.sig_loss) {
+                    if (a - num(1.)).abs() <= cfg(16) {
                         return Err(LOSS);
                     }
                     if dx {
@@ -187,10 +160,10 @@ fn step<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(), i16
                     }
                     a.math(b'l', a, m)
                 } else {
-                    if a > num(m.exp_limit) {
+                    if a > cfg(18) {
                         return Err(OVERFLOW);
                     }
-                    if a.abs() < num(m.sig_loss) {
+                    if a.abs() < cfg(16) {
                         return Err(LOSS);
                     }
                     let v = a.math(b'E', a, m);
@@ -221,9 +194,9 @@ fn step<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(), i16
                     }
                     _ => (a.math(op, a, m), zero),
                 };
-                let loss = num(m.sig_loss);
+                let loss = cfg(16);
                 if op == b'T' {
-                    if v.abs() > num(1. / m.sig_loss) || (a != zero && (v / a).abs() < loss) {
+                    if v.abs() > cfg(17) || (a != zero && (v / a).abs() < loss) {
                         return Err(LOSS);
                     }
                     if dx {
@@ -294,8 +267,8 @@ fn step<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(), i16
                     right.d = db;
                 }
                 let v = a + b;
-                let low_a = a.abs() * num(m.sig_loss);
-                let low_b = b.abs() * num(m.sig_loss);
+                let low_a = a.abs() * cfg(16);
+                let low_b = b.abs() * cfg(16);
                 if (a.abs() < low_b || b.abs() < low_a || v.abs() < low_a || v.abs() < low_b)
                     && (v - b != a || v - a != b)
                 {
@@ -320,7 +293,7 @@ fn step<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(), i16
                 }
                 let v = a / b;
                 tag = if ta.min(tb) >= RAT {
-                    if v == v.math(b'F', v, m) {
+                    if v.integral(m) {
                         INT
                     } else {
                         RAT
@@ -334,7 +307,7 @@ fn step<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(), i16
                 if a <= zero {
                     return Err(POW_NEG);
                 }
-                if b.abs() < num(m.sig_loss) {
+                if b.abs() < cfg(16) {
                     return Err(LOSS);
                 }
                 let v = a.math(b'^', b, m);
@@ -401,7 +374,7 @@ fn step<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(), i16
                 if a <= zero {
                     return Err(LOG_NEG);
                 }
-                if (a - num(1.)).abs() <= num(m.sig_loss) {
+                if (a - num(1.)).abs() <= cfg(16) {
                     return Err(LOSS);
                 }
                 let lb = b.math(b'l', b, m);
@@ -436,10 +409,7 @@ fn step<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(), i16
         s.push(result.pack())?;
     }
     if let Some(trace) = m.trace {
-        let mut out = result.pack();
-        if literal.is_some() {
-            out.tag = NONE;
-        }
+        let out = result.pack();
         unsafe {
             trace(op, i32::from(dx), &left.pack(), &right.pack(), &out);
         }
@@ -453,6 +423,41 @@ fn step<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(), i16
 #[no_mangle]
 pub unsafe extern "C" fn ries_step(m: *const Machine, s: *mut Stack, op: u8, dx: i32) -> i16 {
     let (m, s) = (&*m, &mut *s);
+    let literal = match op {
+        b'1'..=b'9' => Some((m.constants[7 + usize::from(op - b'1')], 0., INT)),
+        b'x' => Some((m.variable(), 1., *m.x_tag)),
+        b'f' | b'e' | b'p' => {
+            let i = if op == b'f' {
+                0
+            } else if op == b'e' {
+                1
+            } else {
+                2
+            };
+            Some((m.constants[i], 0., m.tags[i]))
+        }
+        _ => None,
+    };
+    if let Some((value, dx_value, tag)) = literal {
+        let mut result = Operand {
+            value,
+            dx: dx_value,
+            tag,
+        };
+        if let Err(err) = s.push(result) {
+            return err;
+        }
+        if let Some(trace) = m.trace {
+            let blank = Operand {
+                value: crate::stack::Raw::new(0u128),
+                dx: 0.,
+                tag: NONE,
+            };
+            result.tag = NONE;
+            trace(op, dx, &blank, &blank, &result);
+        }
+        return 0;
+    }
     match m.format {
         1 => step::<f64>(m, s, op, dx != 0),
         #[cfg(all(
@@ -461,7 +466,7 @@ pub unsafe extern "C" fn ries_step(m: *const Machine, s: *mut Stack, op: u8, dx:
             target_env = "gnu",
             target_pointer_width = "64"
         ))]
-        2 => step::<x87::f80>(m, s, op, dx != 0),
+        2 => step::<crate::extended::Extended>(m, s, op, dx != 0),
         _ => step::<Portable>(m, s, op, dx != 0),
     }
     .err()

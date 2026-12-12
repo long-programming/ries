@@ -1,6 +1,13 @@
 //! High-precision verification at the C search engine's promotion boundary.
 mod decimal;
 mod eval;
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "linux",
+    target_env = "gnu",
+    target_pointer_width = "64"
+))]
+mod extended;
 mod format;
 mod index;
 mod interpreter;

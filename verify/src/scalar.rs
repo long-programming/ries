@@ -12,7 +12,7 @@ type Trace = unsafe extern "C" fn(u8, i32, *const Operand, *const Operand, *cons
 
 #[repr(C)]
 pub struct Machine {
-    pub constants: [Raw; 7],
+    pub constants: [Raw; 19],
     x: *const u8,
     pub x_tag: *const i16,
     pub tags: [i16; 3],
@@ -21,8 +21,6 @@ pub struct Machine {
     pub default_scale: u8,
     pub format: u8,
     native_bytes: usize,
-    pub sig_loss: f64,
-    pub exp_limit: f64,
     math: Math,
     pub angle: Angle,
     pub trace: Option<Trace>,
@@ -53,6 +51,12 @@ pub trait Real:
     fn new(v: f64, m: &Machine) -> Self;
     fn double(self) -> f64;
     fn abs(self) -> Self;
+    fn integral(self, m: &Machine) -> bool {
+        self == self.math(b'F', self, m)
+    }
+    fn sqrt(self, m: &Machine) -> Self {
+        self.math(b'q', self, m)
+    }
     fn sin_cos(self, m: &Machine) -> (Self, Self) {
         let a = self.pack();
         let mut pair = [Raw::new(0_u128); 2];
@@ -84,6 +88,12 @@ impl Real for f64 {
     fn double(self) -> f64 {
         self
     }
+    fn sqrt(self, _: &Machine) -> Self {
+        f64::sqrt(self)
+    }
+    fn integral(self, _: &Machine) -> bool {
+        self == self.floor()
+    }
     fn abs(self) -> Self {
         self.abs()
     }
@@ -95,7 +105,7 @@ impl Real for f64 {
     target_env = "gnu",
     target_pointer_width = "64"
 ))]
-impl Real for x87::f80 {
+impl Real for crate::extended::Extended {
     fn load(raw: Raw, _: &Machine) -> Self {
         unsafe { raw.read() }
     }
@@ -104,27 +114,19 @@ impl Real for x87::f80 {
     }
     #[inline]
     fn new(v: f64, _: &Machine) -> Self {
-        // Widen finite normals exactly. Literal operands then fold at compile time.
-        let bits = v.to_bits();
-        let e = (bits >> 52) & 0x7ff;
-        if bits << 1 == 0 {
-            return if bits == 0 {
-                Self::ZERO
-            } else {
-                Self::NEG_ZERO
-            };
-        }
-        if e == 0 || e == 0x7ff {
-            return Self::from(v);
-        }
-        let sign_exp = ((bits >> 63) << 15) | (e + 16383 - 1023);
-        Self::from_bits((u128::from(sign_exp) << 64) | u128::from((bits << 11) | (1 << 63)))
+        Self::widen(v)
     }
     fn double(self) -> f64 {
-        self.to_f64()
+        self.narrow()
+    }
+    fn sqrt(self, _: &Machine) -> Self {
+        self.square_root()
+    }
+    fn integral(self, _: &Machine) -> bool {
+        self.is_integral()
     }
     fn abs(self) -> Self {
-        self.abs()
+        self.magnitude()
     }
 }
 

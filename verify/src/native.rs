@@ -41,17 +41,16 @@ pub extern "C" fn ries_powi64(base: f64, exponent: i32) -> f64 {
 ))]
 mod x87 {
     use super::powi;
-    use ::x87::f80;
+    use crate::{extended::Extended, stack::Raw};
     type Value = [u8; 10];
     /// # Safety
     /// base and out point to native x87 values, and may alias.
     #[no_mangle]
     pub unsafe extern "C" fn ries_powi80(base: *const Value, exponent: i32, out: *mut Value) {
-        let mut bits = [0u8; 16];
-        bits[..10].copy_from_slice(&base.read());
-        let value = f80::from_bits(u128::from_le_bytes(bits));
-        let one = f80::from(1.0);
-        out.write(powi(value, exponent, one, |a, b| a * b, |v| one / v).to_le_bytes());
+        let value = Raw::new(base.read()).read::<Extended>();
+        let one = Extended::ONE;
+        let result = powi(value, exponent, one, |a, b| a * b, |v| one / v);
+        out.write(Raw::new(result).read());
     }
 }
 

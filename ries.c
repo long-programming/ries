@@ -4961,7 +4961,9 @@ static void init_machine(void)
   machine.format=2;
 #endif
   machine.native_bytes=sizeof(ries_val);
-  machine.sig_loss=k_sig_loss; machine.exp_limit=k_eXlim;
+  for (int i=0; i<9; i++) { machine.constants[7+i].v=i+1; }
+  machine.constants[16].v=k_sig_loss; machine.constants[17].v=1.0/k_sig_loss;
+  machine.constants[18].v=k_eXlim;
   machine.math=native_math; machine.angle_slope=angle_slope;
   machine.trace=debug_r ? trace_exec : NULL;
 }

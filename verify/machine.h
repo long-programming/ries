@@ -15,15 +15,14 @@ struct ries_stack {
   void (*trace)(unsigned char, size_t, size_t, size_t, const struct ries_operand *);
 };
 void ries_undo(struct ries_stack *, size_t);
-/* Constants are phi, e, pi, trig scale, trig magnitude limit, sin clip, -1/e. */
+/* Constants are phi, e, pi, trig scale, trig magnitude limit, sin clip, -1/e, digits 1..9, significance threshold, its inverse, exp limit. */
 struct ries_machine {
-  union ries_raw constants[7];
+  union ries_raw constants[19];
   const void *x;
   const int16_t *x_tag;
   int16_t tags[3], exp_restrict, trig_restrict;
   uint8_t default_scale, format;
   size_t native_bytes;
-  double sig_loss, exp_limit;
   int (*math)(int, const union ries_raw *, const union ries_raw *, union ries_raw *);
   int (*angle_slope)(const union ries_raw *, const union ries_raw *, double, double, double *);
   void (*trace)(unsigned char, int, const struct ries_operand *, const struct ries_operand *, const struct ries_operand *);
