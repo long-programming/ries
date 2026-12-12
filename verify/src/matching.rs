@@ -186,6 +186,22 @@ impl<'a> Matching<'a> {
             return Err(Stop::Allocation);
         }
         let dx = top.dx;
+        if status == 0 {
+            // Duplicates have just one neighbor and never require a Newton estimate.
+            let other = near[0].expect("an equal key is present");
+            let other_dx = other.slope();
+            if (dx == 0.) != (other_dx == 0.) {
+                let comparisons = &self.reports.state.comparisons;
+                comparisons.set(comparisons.get() + 1);
+                let current = CStr::from_bytes_until_nul(expr).unwrap();
+                if dx == 0. {
+                    self.exact::<N>(other.symbols(), current, other_dx, true)?;
+                } else {
+                    self.exact::<N>(current, other.symbols(), dx, false)?;
+                }
+            }
+            return Ok(false);
+        }
         // Issue the independent slope loads together. Process the matches
         // in order because each can improve the incumbent.
         let slopes = near.map(|p| p.map(|r| r.slope()));
@@ -211,11 +227,6 @@ impl<'a> Matching<'a> {
                     (current, neighbor)
                 }
             };
-            if status == 0 {
-                let (lhs, rhs) = equation();
-                self.exact::<N>(lhs, rhs, slope, dx == 0.)?;
-                break;
-            }
             let v = N::load(other.value(), m);
             let score = if dx == 0. {
                 v.correction(value, slope, m)
@@ -249,6 +260,6 @@ impl<'a> Matching<'a> {
                 emit(format!("Matched neighbor {} on the {side}\n", i % NEAR + 1).as_bytes());
             }
         }
-        Ok(status != 0)
+        Ok(true)
     }
 }

@@ -54,6 +54,7 @@ pub(crate) mod software {
     const INF: u128 = 0x7fff * ONE;
 
     impl Extended {
+        pub const STORED_BYTES: usize = size_of::<Self>();
         pub const BITS: u32 = if cfg!(all(
             target_os = "linux",
             any(

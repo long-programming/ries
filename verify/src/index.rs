@@ -44,7 +44,7 @@ struct Slot {
 struct Page {
     len: usize,
     hints: [f32; WIDTH],
-    children: [Id; WIDTH + 1],
+    children: Vec<Id>,
     prev: Id,
     exprs: [Expr; WIDTH],
     next: Id,
@@ -65,7 +65,7 @@ impl Page {
             hints: [f32::INFINITY; WIDTH],
             exprs: [ptr::null_mut(); WIDTH],
             len: 0,
-            children: [NONE; WIDTH + 1],
+            children: Vec::new(),
             prev: NONE,
             next: NONE,
             parent: NONE,
@@ -90,8 +90,17 @@ impl Pages {
         }
     }
 
-    fn push(&mut self, remaining: &mut Option<usize>) -> Option<Id> {
+    fn push(&mut self, branch: bool, remaining: &mut Option<usize>) -> Option<Id> {
         let id = Id::try_from(self.len).ok().filter(|&i| i != NONE)?;
+        // Only internal pages need a child directory.
+        let mut page = Page::empty();
+        if branch {
+            let bytes = (WIDTH + 1) * size_of::<Id>();
+            *remaining = remaining.as_ref()?.checked_sub(bytes);
+            (*remaining)?;
+            page.children.try_reserve_exact(WIDTH + 1).ok()?;
+            page.children.resize(WIDTH + 1, NONE);
+        }
         if self.blocks.last().is_none_or(|b| b.len() == CHUNK) {
             let cap = self.blocks.capacity();
             let extra = if self.blocks.len() == cap {
@@ -108,7 +117,8 @@ impl Pages {
             self.reserved += growth;
             self.blocks.push(block);
         }
-        self.blocks.last_mut()?.push(Page::empty());
+        self.reserved += page.children.len() * size_of::<Id>();
+        self.blocks.last_mut()?.push(page);
         self.len += 1;
         Some(id)
     }
@@ -126,13 +136,12 @@ impl IndexMut<Id> for Pages {
     }
 }
 
-// A block starts with a link to its predecessor, followed by aligned native
+// A block starts with a link to its predecessor, followed by packed native
 // records. Only unique values consume a slot, and records never move.
 struct Arena {
     block: *mut u8,
     offset: usize,
     stride: usize,
-    alignment: usize,
     bytes: usize,
     reserved: usize,
 }
@@ -142,8 +151,7 @@ impl Arena {
         if used == 0 || used > self.stride {
             return None;
         }
-        let size = used.next_multiple_of(self.alignment);
-        if self.offset > self.bytes - size {
+        if self.offset > self.bytes - used {
             *budget = budget.as_ref()?.checked_sub(self.bytes);
             (*budget)?;
             let block = libc::malloc(self.bytes).cast::<u8>();
@@ -152,11 +160,11 @@ impl Arena {
             }
             block.cast::<*mut u8>().write(self.block);
             self.block = block;
-            self.offset = size_of::<Expr>().next_multiple_of(self.alignment);
+            self.offset = size_of::<Expr>();
             self.reserved += self.bytes;
         }
         let dst = self.block.add(self.offset);
-        self.offset += size;
+        self.offset += used;
         Some(dst.cast())
     }
 }
@@ -226,7 +234,7 @@ impl ExprIndex {
         let mut parent = self.pages[left].parent;
         let root = parent == NONE;
         let pos = if root {
-            parent = self.pages.push(remaining)?;
+            parent = self.pages.push(true, remaining)?;
             self.pages[parent].children[0] = left;
             0
         } else {
@@ -240,10 +248,11 @@ impl ExprIndex {
                 .position(|&id| id == left)
                 .unwrap()
         };
-        let internal = self.pages[left].children[0] != NONE;
-        let Some(right) = self.pages.push(remaining) else {
+        let internal = !self.pages[left].children.is_empty();
+        let Some(right) = self.pages.push(internal, remaining) else {
             if root {
-                self.pages.blocks.last_mut()?.pop();
+                let unused = self.pages.blocks.last_mut()?.pop()?;
+                self.pages.reserved -= unused.children.len() * size_of::<Id>();
                 self.pages.len -= 1;
             }
             return None;
@@ -273,7 +282,7 @@ impl ExprIndex {
         }
         if !self.routes.is_empty()
             && internal
-            && self.pages[self.pages[left].children[0]].children[0] == NONE
+            && self.pages[self.pages[left].children[0]].children.is_empty()
         {
             // A bin containing a separator must start at the root, even
             // for an exact hit. Only the contiguous bins owned by the
@@ -317,7 +326,16 @@ impl ExprIndex {
         Some(right)
     }
 
+    #[inline(always)]
     fn adjacent(&self, page: Id, pos: usize, out: &mut [Expr; NEAR * 2]) {
+        // Most neighborhoods fit in one leaf.
+        let p = &self.pages[page];
+        if pos >= NEAR && pos + NEAR <= p.len {
+            out[..NEAR].copy_from_slice(&p.exprs[pos - NEAR..pos]);
+            out[..NEAR].reverse();
+            out[NEAR..].copy_from_slice(&p.exprs[pos..pos + NEAR]);
+            return;
+        }
         let mut left = page;
         let mut slot = pos;
         for p in &mut out[..NEAR] {
@@ -365,7 +383,7 @@ impl ExprIndex {
                     Ordering::Equal => return Ok(p.exprs[pos]),
                 }
             }
-            if p.children[0] != NONE {
+            if !p.children.is_empty() {
                 id = p.children[pos];
                 continue;
             }
@@ -383,7 +401,7 @@ impl ExprIndex {
         compare: impl Fn(Expr) -> Ordering,
     ) -> Option<i32> {
         if self.root == NONE {
-            self.root = self.pages.push(remaining)?;
+            self.root = self.pages.push(false, remaining)?;
             self.depth = 1;
         }
         #[cfg(feature = "bench-index")]
@@ -416,15 +434,6 @@ impl ExprIndex {
     }
 }
 
-// Retain the native value, a binary64 slope, then NUL-terminated symbols.
-// The maximum stride bounds one allocation. Shorter records only need
-// padding up to the next native alignment boundary.
-fn layout(value_bytes: usize, max_len: usize) -> (usize, usize) {
-    let alignment = (1usize << value_bytes.trailing_zeros()).max(align_of::<f64>());
-    let stride = (value_bytes + size_of::<f64>() + max_len + 1).next_multiple_of(alignment);
-    (stride, alignment)
-}
-
 impl ExprIndex {
     pub fn new(
         value_bytes: usize,
@@ -433,33 +442,26 @@ impl ExprIndex {
         limit: usize,
     ) -> Option<Self> {
         // Raw holds at most 16 bytes, and expression lengths use signed 16-bit
-        // offsets. Validate both before computing the aligned allocation size.
+        // offsets. Validate both before computing the maximum packed record size.
         if !(size_of::<f64>()..=size_of::<Raw>()).contains(&value_bytes)
             || max_len > i16::MAX as usize
             || block_bytes > isize::MAX as usize
         {
             return None;
         }
-        let (stride, alignment) = layout(value_bytes, max_len);
+        let stride = value_bytes + size_of::<f64>() + max_len + 1;
         (limit >= size_of::<Self>())
-            .then(|| Self::allocate(value_bytes, stride, alignment, block_bytes, limit))
+            .then(|| Self::allocate(value_bytes, stride, block_bytes, limit))
     }
 
-    fn allocate(
-        value_bytes: usize,
-        stride: usize,
-        alignment: usize,
-        block_bytes: usize,
-        limit: usize,
-    ) -> Self {
-        let header = size_of::<Expr>().next_multiple_of(alignment);
+    fn allocate(value_bytes: usize, stride: usize, block_bytes: usize, limit: usize) -> Self {
+        let header = size_of::<Expr>();
         let block_bytes = block_bytes.max(header + stride);
         Self {
             arena: Arena {
                 block: ptr::null_mut(),
                 offset: block_bytes,
                 stride,
-                alignment,
                 bytes: block_bytes,
                 reserved: 0,
             },
@@ -528,7 +530,7 @@ impl ExprIndex {
             return (-1, 0, [None; NEAR * 2]);
         }
         // probe reserves offset + len bytes before the write. The slope
-        // overlaps the unused upper half of Raw in binary64 mode.
+        // overlaps only unused bytes of Raw. All accesses are unaligned.
         let (status, result) = unsafe {
             self.probe(
                 hint,
@@ -605,7 +607,7 @@ mod tests {
 
     #[test]
     fn duplicate_in_full_root_needs_no_split_or_budget() {
-        let mut index = ExprIndex::allocate(4, 4, 4, 1024, usize::MAX);
+        let mut index = ExprIndex::allocate(4, 4, 1024, usize::MAX);
         for key in 0..WIDTH as i32 {
             assert_eq!(probe(&mut index, key, f64::from(key), usize::MAX).0, 1);
         }
@@ -617,8 +619,22 @@ mod tests {
     }
 
     #[test]
+    fn failed_root_split_preserves_contents_and_budget() {
+        let mut index = ExprIndex::allocate(4, 4, 1024, usize::MAX);
+        for key in 0..WIDTH as i32 {
+            assert_eq!(probe(&mut index, key, f64::from(key), usize::MAX).0, 1);
+        }
+        let before = index.reserved();
+        assert_eq!(probe(&mut index, 100, 100., 0).0, -2);
+        assert_eq!(index.reserved(), before);
+        assert_eq!(probe(&mut index, 4, 4., 0).0, 0);
+        assert_eq!(probe(&mut index, 100, 100., usize::MAX).0, 1);
+        assert_eq!(index.depth, 2);
+    }
+
+    #[test]
     fn short_records_share_blocks_without_overlapping() {
-        for (width, size, used) in [(8, 64, 19), (16, 80, 31)] {
+        for (width, size, used) in [(8, 48, 19), (10, 56, 23), (16, 72, 31)] {
             unsafe {
                 let mut index = ExprIndex::new(width, 21, size, usize::MAX).unwrap();
                 let mut budget = Some(size);
@@ -626,7 +642,7 @@ mod tests {
                 first.write_bytes(1, used);
                 let second = index.arena.reserve(used, &mut budget).unwrap().cast::<u8>();
                 second.write_bytes(2, used);
-                assert_eq!(second.addr() % width, 0);
+                assert_eq!(second.addr() - first.addr(), used);
                 assert_eq!(first.add(used - 1).read(), 1);
                 assert_eq!(budget, Some(0));
                 assert!(index.arena.reserve(used, &mut budget).is_none());
@@ -635,10 +651,34 @@ mod tests {
     }
 
     #[test]
-    fn precision_specific_records_include_terminator_and_padding() {
-        assert_eq!(layout(8, 21), (40, 8));
-        assert_eq!(layout(16, 21), (48, 16));
-        assert_eq!(layout(16, 24), (64, 16));
+    fn packed_records_preserve_native_keys_slopes_and_terminators() {
+        for double in [true, false] {
+            use crate::scalar::{native_precision, Machine, Real};
+            let machine = Machine::new(double);
+            let width = machine.value_bytes();
+            let mut index = ExprIndex::new(width, 21, 128, usize::MAX).unwrap();
+            native_precision!(machine, N, {
+                for i in 1..100 {
+                    let value = N::new(i as f64, &machine);
+                    let top = Operand {
+                        value: value.pack(),
+                        dx: 0.5 * i as f64,
+                        tag: 0,
+                    };
+                    let (status, _, near) =
+                        index.store(i as f64, &top, b"xq\0", usize::MAX, |raw| {
+                            N::load(raw, &machine).partial_cmp(&value).unwrap()
+                        });
+                    assert_eq!(status, 1);
+                    if i > 1 {
+                        let prior = near[0].unwrap();
+                        assert_eq!(N::load(prior.value(), &machine).double(), (i - 1) as f64);
+                        assert_eq!(prior.slope(), 0.5 * (i - 1) as f64);
+                        assert_eq!(prior.symbols(), c"xq");
+                    }
+                }
+            });
+        }
     }
 
     #[test]
@@ -658,23 +698,23 @@ mod tests {
 
     #[test]
     fn full_arena_accepts_duplicates_and_retries_after_a_budget_stop() {
-        // Each block fits one aligned record. No additional page is needed.
-        let mut index = ExprIndex::allocate(4, 16, 16, 32, usize::MAX);
+        // Each block fits one test record. No additional page is needed.
+        let mut index = ExprIndex::allocate(4, 4, 12, usize::MAX);
         let mut insert = |key, budget| probe(&mut index, key, 0.0, budget);
         let (status, first) = insert(1, usize::MAX);
         assert_eq!(status, 1);
-        assert_eq!(first.stored.addr() % 16, 0);
+        assert!(!first.stored.is_null());
         let (status, duplicate) = insert(1, 0);
         assert_eq!(status, 0);
         assert_eq!(duplicate.near[0], first.stored);
         assert_eq!(duplicate.reserved, first.reserved);
-        let (status, failed) = insert(2, 31);
+        let (status, failed) = insert(2, 11);
         assert_eq!(status, -2);
         assert_eq!(failed.reserved, first.reserved);
-        let (status, second) = insert(2, 32);
+        let (status, second) = insert(2, 12);
         assert_eq!(status, 1);
         assert_eq!(second.near[0], first.stored);
-        assert_eq!(second.reserved, first.reserved + 32);
+        assert_eq!(second.reserved, first.reserved + 12);
     }
 
     #[test]
@@ -705,7 +745,7 @@ mod tests {
 
     fn check_map(half: i32, limit: usize, project: impl Fn(i32) -> f64) -> ExprIndex {
         let mut map = BTreeMap::new();
-        let mut index = ExprIndex::allocate(4, 4, 4, 1024, limit);
+        let mut index = ExprIndex::allocate(4, 4, 1024, limit);
         for i in 0..half * 4 {
             let key = (i * 4051) % (half * 2) - half;
             let hint = project(key);

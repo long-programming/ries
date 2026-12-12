@@ -400,6 +400,23 @@ Four threads were faster in every default and deep pair in both precision modes.
 
 The new single-thread double build took longer on deep than the previous build in all four pairs. A [follow-up on logical CPU 11](baselines/2026-12-12-parallel-serial-check.csv) found it slower in three of four deep pairs, with median times of 4.57 s before and 4.83 s after. Single-thread double default medians were 135.42 and 136.74 ms in ten pairs. These small samples suggest a possible serial cost, with considerable variation in the deep timings.
 
+### Compact index and matching
+
+[Raw data](baselines/2026-12-12-compact.csv) compares `db0bbe8` with `9da1cbc` on the same Ryzen and CPU set as above. Each trial ran before/after with one thread then before/after with four, reversing the sequence on alternate trials. Medians include startup. CPU sums user and system time across threads. Deep uses four trials, the other cases eight. All 224 runs agreed within each case and precision after excluding elapsed time and memory.
+
+| Deep (`-p -F0 -l4 2.50631415926535897932`) | Wall ms before → after | CPU ms | Peak RSS KiB |
+| --- | ---: | ---: | ---: |
+| Extended, 1 thread | 4627 → 4328 | 4627 → 4327 | 157194 → 124626 |
+| Extended, 4 threads | 2434 → 2249 | 5065 → 4743 | 158086 → 125620 |
+| Double, 1 thread | 3466 → 3236 | 3465 → 3235 | 134134 → 119488 |
+| Double, 4 threads | 2365 → 2131 | 3961 → 3547 | 134724 → 120014 |
+
+Four-thread extended Gaussian was effectively flat (48.49 → 48.88 ms). A [serial recheck](baselines/2026-12-12-serial-recheck.csv) of double deep on `23e6575` and `db0bbe8` gave 4015 → 3917 ms with two pairs slower and two faster. The earlier slowdown remains uncertain.
+
+Per-thread CPU timer sampling on four-thread extended deep attributed 69% of 2463 coordinator samples to index probing, 20% to matching and 5% to neighbor lookup. Worker stack pushes and pops took 13% of 2609 worker samples. Probing including inlined neighbor lookup still dominates after packing (72% of 2081 coordinator samples). On extended Gaussian, probing took about 27% both times. Sampling is approximate. Set `CARGO_PROFILE_RELEASE_STRIP=none` for symbols. Stripping reduced the installed extended executable from 1,668,352 to 1,416,464 bytes including the other changes.
+
+Branches alone now allocate child directories. Leaves use a contiguous fast path for nearby records. Native records omit padding while preserving the full significand, exponent and derivative. Duplicate keys avoid unnecessary derivative reads. With stack inlining, Cachegrind counted 327.34 → 292.13 million instructions for serial double `-p -l1 2.50631415926535897932`. A duplicate cache, wider routing tables and thin LTO did not give consistent enough timing gains to justify their costs. Another 8,704 strict parity comparisons allowed only the expected memory accounting change. Lower index storage can extend searches under a fixed memory cap.
+
 ### Production source measurements
 
 | Revision | Physical lines | Bytes | Lines excluding comments and blanks |
@@ -411,5 +428,6 @@ The new single-thread double build took longer on deep than the previous build i
 | Rust with borrowed records and owned commands (`7819e96`) | 8,037 | 268,200 | 7,488 |
 | Rust with the shared engine and public API (`3732293`) | 8,466 | 283,309 | 7,822 |
 | Rust with deterministic parallel generation (`9cee4c5`) | 8,699 | 291,448 | 8,031 |
+| Rust with packed records and branch-only child directories (`9da1cbc`) | 8,715 | 292,412 | 8,047 |
 
 The C count includes the historical header. Rust counts include the build scripts, verifier and both extended arithmetic backends. All counts exclude tests, the benchmark harness and third-party code.
