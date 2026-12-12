@@ -1,11 +1,19 @@
-//! Process-wide settings shared with the native search during its migration.
+//! Process-wide settings for the single-threaded search.
 #![allow(non_upper_case_globals)]
 use crate::cli::{Command, OptionId::*};
 use libc::c_int;
 
+pub const BLOCK_BYTES: usize = 65_536;
+pub const MAX_ELEN: i16 = match option_env!("RIES_MAX_EXPRESSION_LENGTH") {
+    None => 21,
+    Some(value) => match i16::from_str_radix(value, 10) {
+        Ok(n) if n > 0 => n,
+        _ => panic!("RIES_MAX_EXPRESSION_LENGTH must be in 1..=32767"),
+    },
+};
+
 macro_rules! settings {
     ($ty:ty; $($name:ident = $default:expr),+ $(,)?) => { $(
-        #[no_mangle]
         pub static mut $name: $ty = $default;
     )+ };
 }
@@ -58,13 +66,9 @@ settings!(f64;
     g_mem_bad_ratio = 2.0,
 );
 pub const MAX_FIND_EXPR: usize = 16;
-#[no_mangle]
 pub static mut g_find_expr: [*mut u8; MAX_FIND_EXPR] = [std::ptr::null_mut(); MAX_FIND_EXPR];
-#[no_mangle]
 pub static mut g_argv0: *const libc::c_char = std::ptr::null();
-#[no_mangle]
 pub static mut g_target_text: *const libc::c_char = std::ptr::null();
-#[no_mangle]
 pub static mut debug_flags: [u8; 128] = [0; 128];
 
 // Preserve RIES's display budget, roundoff margin and conservative -i cutoff.
