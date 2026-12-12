@@ -10,7 +10,7 @@ macro_rules! settings {
     )+ };
 }
 settings!(c_int;
-    x_lhs_only = 0,
+    g_anagram = 0,
     g_no_cv_simplify = 0,
     g_one_sided = 0,
     g_solve_for_x = 0,
