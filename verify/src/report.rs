@@ -323,44 +323,6 @@ pub fn print_version(
     emit(out.as_ptr(), out.len());
 }
 
-#[repr(C)]
-pub struct SymbolInfo {
-    effect: u8,
-    weight: i16,
-    name: *const c_char,
-    description: *const c_char,
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn ries_print_symbols(symbols: &[SymbolInfo; 256], emit: Output) {
-    let mut out = Vec::new();
-    for (effect, title) in [
-        (b'a', "Explicit values"),
-        (b'b', "Functions of one argument"),
-        (b'c', "Functions of two arguments"),
-    ] {
-        writeln!(out, "{title}:\n sym seft wght name description").unwrap();
-        for (op, sym) in symbols
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.effect == effect)
-        {
-            out.extend([b' ', b' ', op as u8]);
-            write!(out, "    {}   {:2}   ", effect as char, sym.weight).unwrap();
-            let name = CStr::from_ptr(sym.name).to_bytes();
-            out.extend(name);
-            spaces(&mut out, 4_usize.saturating_sub(name.len()));
-            if !sym.description.is_null() {
-                out.push(b' ');
-                out.extend(CStr::from_ptr(sym.description).to_bytes());
-            }
-            out.push(b'\n');
-        }
-        out.push(b'\n');
-    }
-    emit(out.as_ptr(), out.len());
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

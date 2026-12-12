@@ -27,7 +27,34 @@ fn scan(m: &Machine, text: &CStr) -> Option<Raw> {
     (count == 1).then_some(raw)
 }
 
+const PI: &CStr = c"3.14159265358979323846264338327950288419716";
+
 impl Machine {
+    pub fn print_constants(&self, digits: usize, emit: crate::report::Output) {
+        for (i, (name, reference)) in [
+            ("phi", c"1.61803398874989484820458683436563811772030"),
+            ("e", c"2.71828182845904523536028747135266249775724"),
+            ("pi", PI),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let expected = scan(self, reference).unwrap();
+            native_precision!(self, N, {
+                let value = N::load(self.constants[i], self);
+                let check = N::load(expected, self);
+                let delta = crate::report::number((check - value).double(), c"%.*g", 6);
+                let show = |v| render(self, v, 100, 0, digits.clamp(1, 35));
+                let line = format!(
+                    "init_num: k_{name} {} chk {} diff {delta}\n",
+                    show(value),
+                    show(check)
+                );
+                emit(line.as_ptr(), line.len());
+            })
+        }
+    }
+
     pub fn configure(
         &mut self,
         inputs: &mut Inputs,
@@ -45,7 +72,7 @@ impl Machine {
         self.constants[4] = inputs.cycles;
         self.constants[5] = scan(self, c"0.99999").unwrap();
         self.constants[6] = scan(self, c"-0.367879441171442321595523770161460867445811").unwrap();
-        let pi = scan(self, c"3.14159265358979323846264338327950288419716").unwrap();
+        let pi = scan(self, PI).unwrap();
         native_precision!(self, N, {
             self.default_scale = u8::from(N::load(self.constants[3], self) == N::load(pi, self));
             self.x_tag = crate::operations::init_constants::<N>(
@@ -119,6 +146,17 @@ impl Inputs {
             } else {
                 0.
             })
+        })
+    }
+
+    pub fn startup(&self, m: &Machine) -> (bool, bool, bool) {
+        native_precision!(m, N, {
+            let scale = N::load(self.scale, m);
+            (
+                scale == N::load(m.constants[2], m),
+                scale == N::new(1., m),
+                N::load(self.target, m) == N::new(0., m),
+            )
         })
     }
 

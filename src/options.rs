@@ -12,6 +12,8 @@ extern "C" {
     static ries_max_elen: i16;
     static ries_math_details: Option<extern "C" fn()>;
     static mut machine: Machine;
+    static ries_stack_bytes: usize;
+    static ries_block_bytes: usize;
 }
 
 #[no_mangle]
@@ -30,8 +32,7 @@ pub unsafe fn initialize() {
     with_inputs(|inputs, m| inputs.initialize(m));
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn init_machine() {
+pub unsafe fn finish() {
     with_inputs(|inputs, m| {
         m.configure(
             inputs,
@@ -46,6 +47,43 @@ pub unsafe extern "C" fn init_machine() {
         );
         g_targ_tags = m.x_tag;
     });
+    if debug_flags[b'z' as usize] != 0 {
+        let (block, stack) = (ries_block_bytes, ries_stack_bytes);
+        let max = usize::try_from(ries_max_elen).unwrap();
+        let sym = size_of::<crate::symbols::Symbol>();
+        let engine = size_of::<ries_verify::Engine>();
+        let sizes = format!(
+            "Struct sizes:
+  ALLOC_SIZE == {block}
+  candidate verification: Rust/MPFR (at least 256 bits)
+  MAX_ELEN == {max}, TS_ALLOC_L == {}, TS_ALLOC_R == {}
+  sizeof(sym_attr_block) == {sym}
+  sizeof(struct ries_engine) == {engine}
+  sizeof(metastack) == {stack}
+",
+            max + 1,
+            (max + 1) * 4
+        );
+        emit(sizes.as_ptr(), sizes.len());
+        printf(
+            c"init_num: nominal %d digits, usable %d\ninit_num: ulps are %g, %g ; kmbm=%g\n"
+                .as_ptr(),
+            k_nominal_digits,
+            k_usable_digits,
+            k_precision_ulp,
+            k_precision_ulp * 0.5,
+            k_min_best_match,
+        );
+        with_inputs(|_, m| m.print_constants(k_nominal_digits as usize, emit));
+    }
+    let (pi_units, radians, zero) = with_inputs(|inputs, m| inputs.startup(m));
+    crate::symbols::register(pi_units, radians, ries_math_details.is_some());
+    if zero {
+        let mut err = io::stderr().lock();
+        let _ = err.write_all(CStr::from_ptr(g_argv0).to_bytes());
+        let _ = err.write_all(b": Target number cannot be zero.\n");
+        std::process::exit(-1);
+    }
 }
 
 pub unsafe fn pi_units() {
@@ -55,8 +93,7 @@ pub unsafe fn pi_units() {
 
 pub unsafe fn missing_target(program: *const c_char) -> ! {
     printf(c"%s: Please specify a target number.\n\n".as_ptr(), program);
-    brief_help();
-    crate::print_end(1);
+    usage(1);
 }
 
 unsafe fn target(spelling: *mut c_char) -> bool {
@@ -74,14 +111,9 @@ unsafe fn target(spelling: *mut c_char) -> bool {
     true
 }
 
-#[no_mangle]
-pub(crate) extern "C" fn brief_help() {
+pub unsafe fn usage(status: i32) -> ! {
     ries_verify::print_help(emit);
-}
-
-unsafe fn usage() -> ! {
-    brief_help();
-    crate::print_end(-1);
+    crate::print_end(status);
 }
 
 // Preserve argv bytes, including filenames outside UTF-8, on both streams.
@@ -92,7 +124,7 @@ pub unsafe fn apply(cmd: &Command, program: *mut c_char) {
     macro_rules! invalid {
         ($format:expr $(, $arg:expr)*) => {{
             printf($format.as_ptr(), program $(, $arg)*);
-            usage();
+            usage(-1);
         }};
     }
     match cmd.option {
@@ -224,7 +256,7 @@ pub unsafe fn apply(cmd: &Command, program: *mut c_char) {
             };
             let _ = stderr.write_all(&message);
             drop(stderr);
-            usage();
+            usage(-1);
         }
         RenameSymbol | ReweightSymbol | InvalidSymbolName | InvalidSymbolWeight | SymbolNames | SymbolWeights => {
             match cmd.option {
