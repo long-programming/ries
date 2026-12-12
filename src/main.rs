@@ -14,15 +14,7 @@ mod timing;
 use cli::Cli;
 use libc::{c_char, c_int};
 use search::print_end;
-use std::{process::ExitCode, ptr};
-
-// Profile storage must survive the search and be released on early exits.
-static mut CLI: *mut Cli = ptr::null_mut();
-extern "C" fn close_cli() {
-    unsafe {
-        drop(Box::from_raw(CLI));
-    }
-}
+use std::process::ExitCode;
 
 unsafe fn run(args: &[*mut c_char]) -> c_int {
     timing::ries_elapsed();
@@ -33,9 +25,9 @@ unsafe fn run(args: &[*mut c_char]) -> c_int {
     }
     options::initialize();
     symbols::initialize();
-    CLI = Box::into_raw(Box::new(Cli::new(&args[1..])));
-    libc::atexit(close_cli);
-    while let Some(command) = (*CLI).next_command() {
+    // Keep the profile buffers alive while the search borrows their strings.
+    let mut cli = Cli::new(&args[1..]);
+    while let Some(command) = cli.next_command() {
         if !settings::apply(&command) && !symbols::apply(&command) {
             options::apply(&command, args[0]);
         }

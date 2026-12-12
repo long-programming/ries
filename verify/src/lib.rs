@@ -36,19 +36,19 @@ pub use decimal::Decimal;
 pub use display::Symbols;
 pub use eval::eval;
 use eval::{eval_with_angles, Angles};
-pub use index::{ries_index_free, ries_index_new, ries_index_visit, ExprIndex};
+pub use index::ExprIndex;
 pub use input::{Bound, InputError, Inputs, Target};
 pub use interpreter::Evaluation;
 pub use matching::Matching;
 pub use messages::{search_advice, search_exhausted, target_banner};
-pub use promote::{Outcome, Promotion};
+pub use promote::{Outcome, Promotion, Stop};
 pub use report::{print_help, print_progress, print_summary, print_version, Legend, SearchStats};
 use rug::Float;
 pub use rules::pruning_rules;
 pub use scalar::Machine;
 pub use select::Alphabet;
 pub use stack::{Raw, Stack};
-pub use walk::{Checks, Engine, Pass};
+pub use walk::{Checks, Counters, Engine, Pass};
 
 impl Inputs {
     pub fn bounds(&self) -> (Raw, Raw) {

@@ -5,8 +5,16 @@ use crate::rules::prefix_attrs;
 use crate::scalar::{native_precision, Machine, Real};
 use crate::select::{select, Alphabet, Op, Selection};
 use crate::stack::{Operand, Raw, Stack};
+use crate::Stop;
 use crate::{format::render, index::ExprIndex, matching::Matching, messages::tagname};
+use std::cell::Cell;
 use std::ffi::{c_char, c_int, c_long, CStr};
+
+#[derive(Default)]
+pub struct Counters {
+    pub exec: Cell<c_long>,
+    pub cv: Cell<c_long>,
+}
 
 pub struct Checks<'a> {
     pub min: Raw,
@@ -17,11 +25,9 @@ pub struct Checks<'a> {
     pub canon: i16,
     pub side: i16,
     pub debug: &'a [u8; 128],
-    pub exec_calls: *mut c_long,
-    pub cv_calls: *mut c_long,
-    pub names: &'a [*mut u8],
+    pub counters: Option<&'a Counters>,
+    pub names: &'a [&'a CStr],
     pub nominal: i32,
-    pub allocation_failure: fn() -> !,
 }
 
 impl Checks<'_> {
@@ -34,7 +40,7 @@ pub struct Engine<'a> {
     pub checks: Checks<'a>,
     pub machine: &'a Machine,
     pub stack: Stack<'a>,
-    pub index: *mut ExprIndex,
+    pub index: ExprIndex,
     pub matching: Matching<'a>,
 }
 
@@ -63,7 +69,7 @@ struct Walker<'a, 'm> {
     checks: &'a Checks<'a>,
     machine: &'a Machine,
     stack: &'a mut Stack<'m>,
-    index: *mut ExprIndex,
+    index: &'a mut ExprIndex,
     matching: &'a mut Matching<'m>,
 }
 
@@ -72,7 +78,7 @@ unsafe extern "C" {
 }
 
 impl Walker<'_, '_> {
-    fn children<N: Real>(&mut self, pos: usize, weight: i16) -> f64 {
+    fn children<N: Real>(&mut self, pos: usize, weight: i16) -> Result<f64, Stop> {
         let kind = (self.shape[pos] - b'a') as usize;
         let min = self.min_remaining[pos + 1];
         let max = self.max_remaining[pos + 1];
@@ -130,8 +136,8 @@ impl Walker<'_, '_> {
             }
             let start = self.stack.action_len;
             let error = step::<N>(self.machine, self.stack, op.sym, self.lhs, None);
-            if !self.checks.exec_calls.is_null() {
-                unsafe { *self.checks.exec_calls += 1 };
+            if let Some(calls) = self.checks.counters {
+                calls.exec.set(calls.exec.get() + 1);
             }
             if let Err(error) = error {
                 if self.checks.tracing(b'A') {
@@ -145,7 +151,7 @@ impl Walker<'_, '_> {
                     }
                 }
             } else {
-                made += self.evaluate::<N>(pos + 1, next_weight);
+                made += self.evaluate::<N>(pos + 1, next_weight)?;
             }
             // Restore even when a failed operation consumed one or more operands.
             self.stack.restore(start);
@@ -153,11 +159,11 @@ impl Walker<'_, '_> {
             self.used[sym] -= 1;
         }
         self.rejected += (group.all ^ selection.eligible).count_ones() as f64;
-        made
+        Ok(made)
     }
 
     #[inline]
-    fn evaluate<N: Real>(&mut self, len: usize, weight: i16) -> f64 {
+    fn evaluate<N: Real>(&mut self, len: usize, weight: i16) -> Result<f64, Stop> {
         let (top, depth) = self.stack.peek();
         let checks = self.checks;
         let x = N::load(top.value, self.machine);
@@ -197,8 +203,8 @@ impl Walker<'_, '_> {
         if x > N::load(checks.max, self.machine) {
             return self.reject::<N>(len, &top, b'B', 8);
         }
-        if !checks.cv_calls.is_null() {
-            unsafe { *checks.cv_calls += 1 };
+        if let Some(calls) = checks.counters {
+            calls.cv.set(calls.cv.get() + 1);
         }
         let (end, value) = if checks.canon == 0 {
             (len, top)
@@ -216,22 +222,19 @@ impl Walker<'_, '_> {
                             );
                         }
                     }
-                    return 0.0;
+                    return Ok(0.0);
                 }
             }
         };
-        let status = unsafe {
+        let inserted = unsafe {
             self.matching
-                .insert::<N>(&mut *self.index, &value, &self.expr[..=end])
+                .insert::<N>(self.index, &value, &self.expr[..=end])?
         };
-        match status {
-            -1 => (checks.allocation_failure)(),
-            _ => self.inserted += c_long::from(status),
+        self.inserted += c_long::from(inserted);
+        if checks.tracing(if inserted { b'G' } else { b'E' }) {
+            self.trace_insert::<N>(end, weight, &value, inserted);
         }
-        if checks.tracing(if status == 0 { b'E' } else { b'G' }) {
-            self.trace_insert::<N>(end, weight, &value, status != 0);
-        }
-        1.0
+        Ok(1.)
     }
 
     #[cold]
@@ -255,10 +258,10 @@ impl Walker<'_, '_> {
     fn find<N: Real>(&self, len: usize, weight: i16, top: &Operand) {
         unsafe {
             for &name in self.checks.names {
-                if CStr::from_ptr(name.cast()).to_bytes() != &self.expr[..len] {
+                if name.to_bytes() != &self.expr[..len] {
                     continue;
                 }
-                printf(c" [%s] = ".as_ptr(), name);
+                printf(c" [%s] = ".as_ptr(), name.as_ptr());
                 self.print_value::<N>(top, false);
                 if top.dx != 0. {
                     printf(c", d/dx = %g".as_ptr(), top.dx);
@@ -301,13 +304,19 @@ impl Walker<'_, '_> {
     }
 
     #[inline]
-    fn reject<N: Real>(&mut self, len: usize, top: &Operand, flag: u8, reason: usize) -> f64 {
+    fn reject<N: Real>(
+        &mut self,
+        len: usize,
+        top: &Operand,
+        flag: u8,
+        reason: usize,
+    ) -> Result<f64, Stop> {
         if self.checks.tracing(flag) {
             self.expr[len] = 0;
             self.trace_prune::<N>(top, reason);
         }
         self.rejected += 1.;
-        0.
+        Ok(0.)
     }
 
     #[cold]
@@ -501,9 +510,14 @@ fn form_trace(message: String) {
 
 impl Engine<'_> {
     /// # Safety
-    /// Keep the index, verifier, counters and all CLI names live and exclusive
-    /// to this single-threaded search for the duration of each pass.
-    pub unsafe fn generate(&mut self, alphabet: &Alphabet, target: i16, lhs: bool) -> Pass {
+    /// Symbol pointers must stay valid, and all native values and the index
+    /// must use this machine's precision. A stop ends the search.
+    pub unsafe fn generate(
+        &mut self,
+        alphabet: &Alphabet,
+        target: i16,
+        lhs: bool,
+    ) -> Result<Pass, Stop> {
         self.checks.side = if lhs { 2 } else { 1 };
         native_precision!(
             self.machine,
@@ -512,7 +526,12 @@ impl Engine<'_> {
         )
     }
 
-    fn generate_in<N: Real>(&mut self, alphabet: &Alphabet, target: i16, lhs: bool) -> Pass {
+    fn generate_in<N: Real>(
+        &mut self,
+        alphabet: &Alphabet,
+        target: i16,
+        lhs: bool,
+    ) -> Result<Pass, Stop> {
         let limit = alphabet.limit;
         let checks = &self.checks;
         let debug = |flag: u8| checks.debug[flag as usize] != 0;
@@ -576,10 +595,10 @@ impl Engine<'_> {
                 checks,
                 machine: self.machine,
                 stack: &mut self.stack,
-                index: self.index,
+                index: &mut self.index,
                 matching: &mut self.matching,
             };
-            let generated = walker.children::<N>(0, 0);
+            let generated = walker.children::<N>(0, 0)?;
             pass.generated += generated;
             pass.pruned += walker.rejected;
             pass.inserted += walker.inserted;
@@ -594,7 +613,8 @@ impl Engine<'_> {
                     generated as c_long
                 ));
             }
-        });
-        pass
+            Ok(())
+        })?;
+        Ok(pass)
     }
 }

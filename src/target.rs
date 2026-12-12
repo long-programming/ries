@@ -7,15 +7,7 @@ use crate::{
 };
 use libc::{c_char, printf};
 use ries_verify::{Target, Verifier};
-use std::{ffi::CStr, io::Write, ptr};
-
-#[allow(non_upper_case_globals)]
-pub(crate) static mut g_verifier: *mut Verifier = ptr::null_mut();
-extern "C" fn close_verifier() {
-    unsafe {
-        drop(Box::from_raw(g_verifier));
-    }
-}
+use std::{ffi::CStr, io::Write};
 
 const DEFAULT_MARGIN: f64 = 1.0e-6;
 
@@ -95,7 +87,7 @@ unsafe fn thresholds(program: *const c_char, target: &Target) -> bool {
     narrow
 }
 
-pub unsafe fn prepare(program: *const c_char) -> Option<bool> {
+pub unsafe fn prepare(program: *const c_char) -> Option<(bool, Verifier)> {
     let shifted = g_match_all_digits != 0 && g_mag_ulp > 0.0;
     // The banner and integer fallback use the original target. The search
     // uses its native center, while MPFR reads the user's decimal spelling.
@@ -129,15 +121,13 @@ pub unsafe fn prepare(program: *const c_char) -> Option<bool> {
         let _ = err.write_all(b"\n");
         return None;
     };
-    g_verifier = Box::into_raw(Box::new(verifier));
-    libc::atexit(close_verifier);
     if g_anagram != 0 {
         g_one_sided = 1;
     }
     if g_enable_output != 0 {
         ries_verify::target_banner(&target.digits, k_usable_digits, crate::search::emit);
     }
-    Some(narrow)
+    Some((narrow, verifier))
 }
 
 #[cfg(test)]
