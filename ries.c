@@ -2649,7 +2649,6 @@ all three have to be within 10^-6 of each other.
 #include <string.h>
 #include "verify/display.h"
 #include "verify/report.h"
-#include "verify/forms.h"
 #include <float.h>
 #include <stdint.h>
 #include <limits.h>
@@ -2737,8 +2736,6 @@ typedef int b001;
 /  for the statistics RIES keeps.                                         */
 typedef double stats_count;
 
-/* time_flt is a floating-point value used to hold a time measurement. */
-typedef double time_flt;
 
 /* SYMBOL_RANGE is the dimension of an array capable of storing one of
    each possible value of typedef symbol. */
@@ -2999,14 +2996,9 @@ const s16 ries_max_elen = MAX_ELEN;
 extern const char *g_argv0;
 
 
-uint64_t pair_comparisons;
-static struct ries_index *value_index;
-size_t search_reserved;
-static size_t search_limit = SIZE_MAX;
-
-struct ries_search search;
-
-
+extern struct ries_index *value_index;
+const size_t ries_expr_stride = sizeof(expr), ries_expr_align = _Alignof(expr);
+const size_t ries_block_bytes = ALLOC_SIZE;
 
 extern const char *g_trig_scale_text;
 
@@ -3057,12 +3049,7 @@ extern double rv_maxint;
 
 /* Variables used by the search algorithm */
 
-long mem_used_KiB;
-
-/* Counters used by the memory monitor to estimate how long it should have taken
-   us to use a given chunk of memory */
-long g_exec_calls;
-long g_cv_calls;
+extern long g_exec_calls, g_cv_calls;
 
 /* debugging options: */
 extern unsigned char debug_flags[128];
@@ -3117,8 +3104,6 @@ void msal_test_spfg(void);
 
 
 
-double ries_elapsed(void);
-int ries_memory_sample(size_t, long, long *, long *, double, double);
 
 void ms_init(metastack *ms);
 
@@ -3284,32 +3269,6 @@ void msal_test_spfg(void)
 -----------------------------------------------------------------------------*/
 #define ERR_EXEC_ILLEGAL_DERIV -22
 #define ERR_EXEC_ZERO_DERIV -23
-
-/*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-  Time measurement, memory allocation, and "thrashing" detection
------------------------------------------------------------------------------*/
-
-extern time_flt g_min_memory;
-extern time_flt g_max_memory;
-extern time_flt g_mem_bad_ratio;
-
-static void memory_limit_reached(void)
-{
-  printf("(Stopping now because the next search allocation would exceed "
-         "the %zu-byte limit, with %zu bytes reserved.)\n", search_limit, search_reserved);
-  print_end(EXIT_SUCCESS);
-}
-
-static void record_reservation(size_t bytes)
-{
-  search_reserved += bytes;
-  mem_used_KiB = (long)(search_reserved / 1024 + (search_reserved % 1024 != 0));
-  if (debug_M && ries_memory_sample(bytes, mem_used_KiB, &g_exec_calls, &g_cv_calls,
-                                     g_mem_bad_ratio, g_min_memory)) {
-    printf("Exiting now because memory has gotten very slow.\n");
-    print_end(EXIT_SUCCESS);
-  }
-}
 
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -3647,34 +3606,22 @@ static void print_newton_value(const union ries_raw *v, int fixed)
 
 static struct ries_matching matching;
 
-static int compare_values(expr *a, expr *b)
+int compare_values(expr *a, expr *b)
 {
   return (a->val > b->val) - (a->val < b->val);
-}
-
-static void free_index(void)
-{
-  ries_index_free(value_index);
 }
 
 static void init_search_storage(void *reports)
 {
   static metastack scratch;
-  size_t index_reserved;
   matching = (struct ries_matching) {
-    evaluation(&scratch, 0), reports, &pair_comparisons,
+    evaluation(&scratch, 0), reports,
     offsetof(expr, der), offsetof(expr, sym), k_min_best_match, k_vanished_dx,
-    !g_no_cv_simplify, record_reservation, print_newton_value, trace_eval, memory_limit_reached, 0
+    !g_no_cv_simplify, print_newton_value, trace_eval
   };
-  if (g_max_memory < (time_flt)SIZE_MAX) { search_limit = (size_t)g_max_memory; }
-  value_index = ries_index_new(compare_values, sizeof(expr), _Alignof(expr), ALLOC_SIZE,
-                               search_limit, &index_reserved);
-  if (!value_index) { memory_limit_reached(); }
-  record_reservation(index_reserved);
-  atexit(free_index);
 }
 
-static void print_index_value(expr *it, size_t ordinal)
+void print_index_value(expr *it, size_t ordinal)
 {
   printf("%8zu %10s {%3d} = ", ordinal, it->sym, complexity(it->sym));
   spff(k_nominal_digits, it->val);
@@ -3685,23 +3632,13 @@ static void print_index_value(expr *it, size_t ordinal)
   printf("\n");
 }
 
-void bt_stats(void)
-{
-  unsigned int depth = ries_index_visit(value_index, debug_0 ? print_index_value : NULL);
-  printf("Current tree stats:\n");
-  printf("       Nodes: %ld\n", search.lhs.inserted + search.rhs.inserted);
-  printf("  Page depth: %u\n", depth);
-}
-
 s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 *res1)
 {
   expr candidate;
   candidate.val = x;
   candidate.der = dx;
   memcpy(candidate.sym, ex->sym, ex->elen + 1);
-  int inserted = ries_match_insert(value_index, &matching, &candidate, ex->elen + 1,
-                                   search_limit - search_reserved);
-  if (inserted == -2) memory_limit_reached();
+  int inserted = ries_match_insert(value_index, &matching, &candidate, ex->elen + 1);
   *res1 = inserted == 1;
   return inserted < 0;
 }

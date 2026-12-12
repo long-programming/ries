@@ -14,6 +14,8 @@ use std::{cell::Cell, ffi::CStr};
 // The early-exit and allocation-limit paths can inspect a partial search
 // while the matching loop still owns the verifier.
 pub struct Outcome {
+    pub reserved: Cell<usize>,
+    pub comparisons: Cell<u64>,
     pub count: Cell<i64>,
     pub exact: Cell<bool>,
     pub verifications: Cell<u64>,
@@ -25,6 +27,8 @@ pub struct Outcome {
 impl Outcome {
     pub const fn empty() -> Self {
         Self {
+            reserved: Cell::new(0),
+            comparisons: Cell::new(0),
             count: Cell::new(0),
             exact: Cell::new(false),
             verifications: Cell::new(0),
@@ -39,6 +43,8 @@ impl Outcome {
 pub struct Promotion<'a> {
     pub verifier: *mut Verifier,
     pub state: &'a Outcome,
+    pub memory_limit: usize,
+    pub monitor: Option<unsafe fn(usize, usize)>,
     pub symbols: &'a display::Symbols,
     pub debug: &'a [u8; 128],
     pub weights: [i16; 256],
@@ -66,6 +72,33 @@ pub struct Promotion<'a> {
 }
 
 impl Promotion<'_> {
+    /// The value index and equation history draw from a single budget.
+    pub fn remaining(&self) -> usize {
+        self.memory_limit - self.state.reserved.get()
+    }
+    /// # Safety
+    /// The search and its monitor and exit callbacks must still be live.
+    pub unsafe fn reserve(&self, bytes: usize) {
+        if bytes > self.remaining() {
+            self.full();
+        }
+        let total = self.state.reserved.get() + bytes;
+        self.state.reserved.set(total);
+        if let Some(monitor) = self.monitor {
+            monitor(bytes, total)
+        }
+    }
+    /// # Safety
+    /// The search and its exit callback must still be live.
+    pub unsafe fn full(&self) -> ! {
+        let message = format!(
+            "(Stopping now because the next search allocation would exceed the {}-byte limit, with {} bytes reserved.)\n",
+            self.memory_limit, self.state.reserved.get()
+        );
+        (self.emit)(message.as_ptr(), message.len());
+        (self.finish)(0)
+    }
+
     pub(super) fn trace(&self, flag: u8) -> bool {
         self.debug[flag as usize] != 0
     }
@@ -306,13 +339,12 @@ impl crate::matching::Matching<'_> {
                 original_key,
                 solved_key,
                 infix.then_some(compact),
-                self.budget,
+                p.remaining(),
             ) else {
-                (self.full)();
+                p.full();
             };
-            self.budget -= growth;
             if growth != 0 {
-                (self.reserve)(growth);
+                p.reserve(growth);
             }
         }
 
