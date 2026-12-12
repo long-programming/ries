@@ -15,11 +15,6 @@ pub struct Extended {
 }
 
 impl Extended {
-    #[cfg(test)]
-    pub const ONE: Self = Self {
-        significand: 1 << 63,
-        sign_exp: 0x3fff,
-    };
     #[inline]
     pub fn widen(v: f64) -> Self {
         let bits = v.to_bits();
@@ -179,7 +174,7 @@ mod tests {
                 assert_eq!(x.partial_cmp(&y), a.partial_cmp(&b));
             }
         }
-        let one = Extended::ONE;
+        let one = Extended::widen(1.);
         let next = one + Extended::widen(2_f64.powi(-63));
         assert!(next > one && !next.is_integral());
         assert_eq!(next.narrow(), 1.);
