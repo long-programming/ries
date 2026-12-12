@@ -1,9 +1,8 @@
 //! Peel the LHS root operator and apply its inverse to the RHS in postfix order.
 use crate::structure::postfix_splits;
-use std::ffi::{c_char, c_int};
+use std::ffi::CStr;
 
-pub(super) type NegativeRoot = extern "C" fn(*mut u8, *mut u8, c_int) -> c_int;
-pub(super) type Trace = extern "C" fn(*mut u8, *mut u8, usize, *const c_char, *const c_char);
+type Trace<'a> = &'a dyn Fn(&[u8], &[u8], usize, &CStr, &CStr);
 
 fn append(rhs: &mut [u8], end: usize, symbols: &[u8]) -> usize {
     let n = symbols.len();
@@ -17,8 +16,8 @@ pub(super) fn solve(
     effects: &[u8],
     left_lengths: &mut [usize],
     rhs: &mut [u8],
-    negative_root: NegativeRoot,
-    trace: Option<Trace>,
+    mut negative_root: impl FnMut(&[u8], &[u8], bool) -> bool,
+    trace: Option<Trace<'_>>,
 ) -> isize {
     let depth = postfix_splits(effects, left_lengths);
     if depth != 1 {
@@ -60,7 +59,7 @@ pub(super) fn solve(
         if last_slot {
             lhs[left] = 0;
             append(rhs, end, b"q");
-            let negative = negative_root(lhs.as_mut_ptr(), rhs.as_mut_ptr(), 0) != 0;
+            let negative = negative_root(lhs, rhs, false);
             lhs[left] = op;
             rhs[end] = 0;
             if negative {
@@ -68,13 +67,7 @@ pub(super) fn solve(
             }
         }
         if let Some(trace) = trace {
-            trace(
-                lhs.as_mut_ptr(),
-                rhs.as_mut_ptr(),
-                left,
-                before.as_ptr(),
-                after.as_ptr(),
-            );
+            trace(&lhs[..len], &rhs[..end], left, before, after);
         }
         let arg = &lhs[left..len - 1];
         if op == b'L' {
@@ -93,7 +86,7 @@ pub(super) fn solve(
         end = append(rhs, end, &[inverse]);
         len = left;
         lhs[len] = 0;
-        if op == b's' && !last_slot && negative_root(lhs.as_mut_ptr(), rhs.as_mut_ptr(), 1) != 0 {
+        if op == b's' && !last_slot && negative_root(lhs, rhs, true) {
             end = append(rhs, end, b"n");
         }
     }
@@ -106,9 +99,7 @@ mod tests {
 
     #[test]
     fn respects_operand_order_square_root_sign_and_lambert_capacity() {
-        extern "C" fn negative(_: *mut u8, _: *mut u8, _: c_int) -> c_int {
-            1
-        }
+        let negative = |_: &[u8], _: &[u8], _: bool| true;
         for (input, effects, capacity, lhs_out, rhs_out) in [
             ("x3+s", "aacb", 12, "x", "2rqn3-"),
             ("x3L", "aac", 12, "x", "32r^"),
@@ -143,9 +134,7 @@ mod tests {
     }
     #[test]
     fn positive_square_root_can_use_the_last_slot() {
-        extern "C" fn positive(_: *mut u8, _: *mut u8, _: c_int) -> c_int {
-            0
-        }
+        let positive = |_: &[u8], _: &[u8], _: bool| false;
         let mut lhs = *b"xsW\0";
         let mut rhs = *b"2r\0\0\0\0\0\0";
         assert_eq!(
