@@ -32,7 +32,27 @@ target/release/examples/parity "$dir/c"
 RIES_BIN="$PWD/harness/target/ries-double" target/release/examples/parity "$dir/c-double"
 ```
 
-**Known differences.** On Linux x86-64, Rust `5871cfa` and C `a50fa1f` returned the same ranking in 214 cases per mode, different rankings with tied best errors in 33, a closer Rust result in one and a closer C result in eight. Both commands above therefore exit nonzero. All eight gaps involve `-l-2` and one of `-6.146727430799`, `-5.302475984882` or `-6.695627100355`. Rust searches valid negative exponential arguments and reaches its pruning budget at LHS complexity 46 here. C reaches 47. For example, at the first target Rust finds `x9+s = p5+` at `-l-1`, then improves on it. In a separate diagnostic build, changing just the C exponential check from `a < k_sig_loss` to `FABS(a) < k_sig_loss` removed all eight gaps in both modes. The harness applies no exception for these targets.
+Add `--fuzz SEED TARGETS` to exercise signed decimals, scientific notation and values on either side of integers. Each target runs the original eight option sets and eight more covering one-sided searches, symbol restrictions, reweighting and canonicalization. Use `--strict` last when comparing equivalent builds. A search with an explicit no-solution message and a generation count is valid. Losing all matches fails the comparison.
+
+```sh
+for seed in 20261212 42; do
+    target/release/examples/parity "$dir/c" --fuzz "$seed" 128
+    RIES_BIN="$PWD/harness/target/ries-double" target/release/examples/parity "$dir/c-double" --fuzz "$seed" 128
+done
+```
+
+### Search coverage and numerical checks
+
+On x86-64 Linux the original matrix and these two seeds each passed against C `a50fa1f` and Rust `153368e` with the solver at `2437ac5`. Counts below compare best errors against C. A tie can include different equations.
+
+| Mode | Searches | Tied best | Both empty | Rust closer | C closer |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Extended | 4,352 | 3,735 | 291 | 326 | 0 |
+| Binary64 | 4,352 | 3,739 | 291 | 322 | 0 |
+
+At `153368e`, C found closer matches in eight original cases per mode. Rust accepts negative exponential arguments, so it hit the dead-end limit one pass earlier for three negative targets at `-l-2`. The form generator was counting impossible left-hand shapes by assuming the first symbol could be any constant. Bounding it by the weight of `x` restores the missing pass without increasing the budget. This changes some dead-end counts and can extend searches.
+
+Seed `20261212` also exposed a missed root of `1/(2-x) = exp(exp(pi))` near `1.999999999935`. Rounding the root near the pole amplified the residual. When the iteration converges but the residual is too large, the verifier retries once with 64 extra working bits and the original residual threshold. Both fixes have regression tests in `make test`.
 
 The `default` case in new benchmark runs uses the deep target without a level override. This exercises the default level 2 with only the harness's `-p -F0` options. Earlier benchmark tables predate this case.
 

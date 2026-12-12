@@ -114,20 +114,20 @@ impl Verifier {
     }
 
     fn offset(&mut self, lhs: &str, rhs: &str, seed: f64) -> Option<Float> {
+        self.offset_at(lhs, rhs, seed, self.target.prec())
+    }
+
+    fn offset_at(&mut self, lhs: &str, rhs: &str, seed: f64, bits: u32) -> Option<Float> {
         let mut eval = |expr, x: &Float| {
             eval_with_angles(expr, x, self.trig_scale.as_ref(), Some(&mut self.angles)).ok()
         };
         let target = &self.target;
-        let constant_rhs = if rhs.contains('x') {
-            None
-        } else {
-            Some(eval(rhs, target)?)
-        };
-        if lhs == "x" {
-            if let Some(value) = constant_rhs {
-                return Some(value - target);
-            }
+        let constant = !rhs.contains('x');
+        if lhs == "x" && constant {
+            return Some(eval(rhs, target)? - target);
         }
+        let mut x = Float::with_val(bits, target) + seed;
+        let constant_rhs = if constant { Some(eval(rhs, &x)?) } else { None };
         let mut residual = |x: &Float| {
             let right = match &constant_rhs {
                 Some(value) => value.clone(),
@@ -137,8 +137,6 @@ impl Verifier {
         };
 
         // Use two distinct samples to reject locally constant identities.
-        let mut x = target.clone() + seed;
-        let bits = target.prec();
         let scale = if x.is_zero() {
             Float::with_val(bits, 1)
         } else {
@@ -162,10 +160,19 @@ impl Verifier {
                 (value, right) = residual(&x)?;
             }
             if step.abs() <= tolerance {
-                let bound = right.abs().max(&Float::with_val(bits, 1)) >> (bits - 32);
+                let bound = right.abs().max(&Float::with_val(bits, 1)) >> (target.prec() - 32);
                 // Rounding a nonzero correction into the target is ambiguous.
-                if (&x == target && !value.is_zero()) || value.abs() > bound {
+                if &x == target && !value.is_zero() {
                     return None;
+                }
+                // Near a pole, rounding x can amplify the residual even after
+                // the step converges. Retry once with extra working precision
+                // and the same residual bound, including a fresh constant RHS.
+                if value.abs() > bound {
+                    if bits != target.prec() {
+                        return None;
+                    }
+                    return self.offset_at(lhs, rhs, seed, bits.checked_add(64)?);
                 }
                 return Some(x - target);
             }

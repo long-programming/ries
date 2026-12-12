@@ -533,6 +533,13 @@ impl Engine<'_> {
             bits | (u8::from(checks.tracing(flag)) << (flag - b'H'))
         });
         let cfg = Config {
+            // A left-hand form must start with x. Using the full constant
+            // range charges impossible forms against the dead-end budget.
+            first_weight: if lhs {
+                [self.matching.reports.weights[b'x' as usize]; 2]
+            } else {
+                alphabet.weight[0]
+            },
             target,
             limit,
             min_symbol: alphabet.weight.iter().map(|w| w[0]).min().unwrap(),

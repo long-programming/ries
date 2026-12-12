@@ -72,6 +72,15 @@ pub struct Candidate<'a> {
 }
 
 pub fn candidates<'a>(text: &'a str, target: &str) -> Result<Vec<Candidate<'a>>, String> {
+    let matches = search_results(text, target)?;
+    if matches.is_empty() {
+        return Err("no candidate equations in search output".into());
+    }
+    Ok(matches)
+}
+
+/// A completed search can explicitly report that it found no equations.
+pub fn search_results<'a>(text: &'a str, target: &str) -> Result<Vec<Candidate<'a>>, String> {
     let target = oracle::decimal(target)?;
     let mut matches = Vec::new();
     for line in text.lines() {
@@ -104,8 +113,11 @@ pub fn candidates<'a>(text: &'a str, target: &str) -> Result<Vec<Candidate<'a>>,
             error,
         });
     }
-    if matches.is_empty() {
-        return Err("no candidate equations in search output".into());
+    let empty = text
+        .lines()
+        .any(|s| s.starts_with("No solution was found ("));
+    if matches.is_empty() != empty {
+        return Err("missing or contradictory search results".into());
     }
     Ok(matches)
 }
@@ -129,6 +141,10 @@ mod tests {
             assert!(candidates(&format!("{good}\n{bad}"), "0.9").is_err());
         }
         assert!(candidates("No solution was found", "0.9").is_err());
+        let empty = "No solution was found (try using -l-1).";
+        assert!(search_results(empty, "0.9").unwrap().is_empty());
+        assert!(search_results(&format!("{empty}\n{good}"), "0.9").is_err());
+        assert!(search_results("truncated output", "0.9").is_err());
         assert!(generated("expressions: 12 11").is_err());
     }
 }
