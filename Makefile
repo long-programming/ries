@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O2
 export CC CFLAGS CPPFLAGS LDFLAGS LDLIBS
 DOUBLE_BINARY = harness/target/ries-double
-SOLVER_SOURCES = Cargo.toml Cargo.lock build.rs ries.c $(wildcard src/*.rs verify/*.h verify/*.inc verify/src/*.rs) verify/Cargo.toml verify/build.rs
+SOLVER_SOURCES = Cargo.toml Cargo.lock build.rs ries.c $(wildcard src/*.rs verify/*.h verify/src/*.rs) verify/Cargo.toml
 
 .PHONY: clean test bench
 

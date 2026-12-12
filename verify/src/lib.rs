@@ -1,5 +1,4 @@
 //! High-precision verification at the C search engine's promotion boundary.
-pub mod cli;
 mod decimal;
 mod display;
 mod eval;
@@ -19,9 +18,9 @@ mod matching;
 mod messages;
 mod native;
 mod operations;
-mod profile;
 mod promote;
 mod report;
+mod roots;
 mod rules;
 mod scalar;
 mod select;
@@ -29,7 +28,7 @@ mod solve;
 mod stack;
 mod structure;
 mod walk;
-use decimal::Decimal;
+pub use decimal::Decimal;
 pub use eval::eval;
 use eval::{eval_with_angles, Angles};
 pub use messages::{search_advice, search_exhausted};
