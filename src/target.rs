@@ -1,21 +1,13 @@
 //! Search center, pruning limits and high-precision verifier ownership.
-use crate::{print_end, settings::*, symbols};
-use libc::{c_char, c_int, printf};
-use ries_verify::Verifier;
+use crate::{
+    options::{g_trig_scale_text, with_inputs},
+    print_end,
+    settings::*,
+    symbols,
+};
+use libc::{c_char, printf};
+use ries_verify::{Target, Verifier};
 use std::{ffi::CStr, io::Write, ptr};
-
-#[repr(C)]
-struct Target {
-    value: f64,
-    magnitude: c_int,
-    too_large: c_int,
-    scale: *const c_char,
-}
-
-extern "C" {
-    fn ries_shift_target(half_unit: f64, digits: *mut c_char) -> Target;
-    fn ries_margin_status(margin: f64) -> c_int;
-}
 
 #[allow(non_upper_case_globals)]
 pub(crate) static mut g_verifier: *mut Verifier = ptr::null_mut();
@@ -39,7 +31,7 @@ fn margin(magnitude: f64, requested: f64) -> (f64, bool) {
     }
 }
 
-unsafe fn thresholds(program: *const c_char, target: &Target) {
+unsafe fn thresholds(program: *const c_char, target: &Target) -> bool {
     let value = target.value;
     let magnitude = value.abs();
     let debug = debug_flags[b'z' as usize] != 0;
@@ -62,24 +54,23 @@ unsafe fn thresholds(program: *const c_char, target: &Target) {
         );
         printf(c"k_prune_deriv == %g; p_ovr == %g\n".as_ptr(), prune, p_ovr);
     }
-    let safe_target = 10.0 / DEFAULT_MARGIN;
-    match ries_margin_status(dx) {
-        -1 => {
-            printf(c"%s: With this --derivative-margin option (%g) and\n  target value (%g), I cannot compute any expressions.  Either\n  use a smaller target value, or a derivative margin below %g\n\n".as_ptr(), program, dx, value, 1.0 / magnitude);
-            print_end(-1);
-        }
-        1 if k_derivative_margin > 0.0 => {
-            printf(c"WARNING: Your --derivative-margin option (%g)\n  is so small that RIES might report tautologies like x/x = 1. To avoid\n  this warning, use the option -Ox or give a target value smaller than\n  %g.\n\n".as_ptr(), dx, safe_target);
-        }
-        1 => {
-            printf(c"WARNING: Your target value is so large that RIES might report tautologies\n  like x/(x/3) = 3. To avoid this warning, use the option -Ox or give a\n  target value smaller than %g.\n\n".as_ptr(), safe_target);
-        }
-        _ => {}
-    }
     // Negative option values are fractions of the shifted center.
     let distance = |d: f64| if d < 0.0 { magnitude * -d } else { d };
     g_min_matchsize = distance(g_min_matchsize);
     g_init_match_dist = distance(k_max_match_dist);
+    let (invalid, risk, narrow) = with_inputs(|inputs, m| inputs.limits(m, dx, g_init_match_dist));
+    if invalid {
+        printf(c"%s: With this --derivative-margin option (%g) and\n  target value (%g), I cannot compute any expressions.  Either\n  use a smaller target value, or a derivative margin below %g\n\n".as_ptr(), program, dx, value, 1.0 / magnitude);
+        print_end(-1);
+    }
+    if risk && symbols::repeated_x() {
+        let safe_target = 10.0 / DEFAULT_MARGIN;
+        if k_derivative_margin > 0.0 {
+            printf(c"WARNING: Your --derivative-margin option (%g)\n  is so small that RIES might report tautologies like x/x = 1. To avoid\n  this warning, use the option -Ox or give a target value smaller than\n  %g.\n\n".as_ptr(), dx, safe_target);
+        } else {
+            printf(c"WARNING: Your target value is so large that RIES might report tautologies\n  like x/(x/3) = 3. To avoid this warning, use the option -Ox or give a\n  target value smaller than %g.\n\n".as_ptr(), safe_target);
+        }
+    }
     if debug_flags[b'q' as usize] != 0 {
         printf(
             c"Initial match threshold = %g\n".as_ptr(),
@@ -101,32 +92,32 @@ unsafe fn thresholds(program: *const c_char, target: &Target) {
             );
         }
     }
+    narrow
 }
 
-pub unsafe fn prepare(program: *const c_char) -> Option<[c_char; 100]> {
+pub unsafe fn prepare(program: *const c_char) -> Option<bool> {
     let shifted = g_match_all_digits != 0 && g_mag_ulp > 0.0;
-    let mut digits = [0; 100];
     // The banner and integer fallback use the original target. The search
     // uses its native center, while MPFR reads the user's decimal spelling.
     let half_unit = if shifted { g_mag_ulp * 0.5 } else { 0.0 };
-    let target = ries_shift_target(half_unit, digits.as_mut_ptr());
-    symbols::check_integer_mode(target.too_large != 0);
+    let target = with_inputs(|inputs, m| inputs.shift(m, half_unit, rv_maxint, k_usable_digits));
+    symbols::check_integer_mode(target.too_large);
     if shifted {
         k_max_match_dist = half_unit;
-        g_targ_tags = g_targ_tags.min(symbols::RATIONAL);
+        with_inputs(|_, m| m.x_tag = m.x_tag.min(symbols::RATIONAL));
         if g_wide_output == 0 {
             g_relative_x = 0;
         }
     } else if g_match_all_digits != 0 {
         printf(c"Ignoring --match-all-digits option because I could not determine\nthe magnitude of the ULP (unit in the last place).\n".as_ptr());
     }
-    thresholds(program, &target);
+    let narrow = thresholds(program, &target);
     let text = CStr::from_ptr(g_target_text);
     let verifier = (|| {
-        let scale = if target.scale.is_null() {
+        let scale = if target.pi_units || g_trig_scale_text.is_null() {
             None
         } else {
-            Some(CStr::from_ptr(target.scale).to_str().ok()?)
+            Some(CStr::from_ptr(g_trig_scale_text).to_str().ok()?)
         };
         Verifier::new(text.to_str().ok()?, shifted, scale)
     })();
@@ -143,7 +134,10 @@ pub unsafe fn prepare(program: *const c_char) -> Option<[c_char; 100]> {
     if g_anagram != 0 {
         g_one_sided = 1;
     }
-    Some(digits)
+    if g_enable_output != 0 {
+        ries_verify::target_banner(&target.digits, k_usable_digits, crate::search::emit);
+    }
+    Some(narrow)
 }
 
 #[cfg(test)]
