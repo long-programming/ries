@@ -111,6 +111,9 @@ struct Arena {
 
 impl Arena {
     unsafe fn store(&mut self, src: Expr, used: usize, budget: &mut Option<usize>) -> Option<Expr> {
+        if used > self.stride {
+            return None;
+        }
         if self.offset > self.bytes - self.stride {
             *budget = budget.as_ref()?.checked_sub(self.bytes);
             (*budget)?;
@@ -319,6 +322,15 @@ pub unsafe extern "C" fn ries_index_new(
     limit: usize,
     bytes: *mut usize,
 ) -> *mut ExprIndex {
+    // Raw holds at most 16 bytes, and expression lengths use signed 16-bit
+    // offsets. Validate both before computing the aligned allocation size.
+    if !(size_of::<f64>()..=size_of::<Raw>()).contains(&value_bytes)
+        || max_len > i16::MAX as usize
+        || block_bytes > isize::MAX as usize
+    {
+        bytes.write(0);
+        return ptr::null_mut();
+    }
     let (stride, alignment) = layout(value_bytes, max_len);
     allocate(value_bytes, stride, alignment, block_bytes, limit, bytes)
 }
@@ -438,6 +450,23 @@ mod tests {
         assert_eq!(layout(8, 21), (40, 8));
         assert_eq!(layout(16, 21), (48, 16));
         assert_eq!(layout(16, 24), (64, 16));
+    }
+
+    #[test]
+    fn rejects_invalid_layouts_and_oversized_records_before_copying() {
+        unsafe {
+            for (width, len) in [(0, 21), (7, 21), (17, 21), (8, usize::MAX)] {
+                assert!(ries_index_new(width, len, 64, usize::MAX, &mut 0).is_null());
+            }
+            let mut index = Box::from_raw(ries_index_new(8, 7, 64, usize::MAX, &mut 0));
+            let mut record = [0u8; 25];
+            let src = record.as_mut_ptr().cast();
+            let mut budget = Some(64);
+            assert!(index.arena.store(src, 25, &mut budget).is_none());
+            assert_eq!(budget, Some(64));
+            assert!(index.arena.store(src, 24, &mut budget).is_some());
+            assert_eq!(budget, Some(0));
+        }
     }
 
     #[test]
