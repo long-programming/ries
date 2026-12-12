@@ -1,20 +1,36 @@
 //! Byte-oriented report layout, including user-defined symbol names.
-use std::ffi::{c_char, c_int, CStr};
+use std::ffi::{c_int, CStr};
 use std::io::Write;
 
 pub(super) type Output = fn(&[u8]);
 
-unsafe extern "C" {
-    fn snprintf(out: *mut c_char, n: usize, format: *const c_char, ...) -> c_int;
+// Keep byte-oriented symbol names on the same buffered stream as printf.
+pub fn emit(text: &[u8]) {
+    for chunk in text.chunks(c_int::MAX as usize) {
+        unsafe {
+            libc::printf(c"%.*s".as_ptr(), chunk.len() as c_int, chunk.as_ptr());
+        }
+    }
+}
+
+pub(super) fn short(x: f64) -> String {
+    number(x, c"%.*g", 6)
 }
 
 // Match the native printf rules for significant digits, exponent signs and rounding.
 pub(super) fn number(x: f64, format: &CStr, precision: c_int) -> String {
-    let mut buf = [0; 64];
+    let mut buf = [0u8; 64];
     unsafe {
-        snprintf(buf.as_mut_ptr(), buf.len(), format.as_ptr(), precision, x);
+        libc::snprintf(
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            format.as_ptr(),
+            precision,
+            x,
+        );
     }
-    unsafe { CStr::from_ptr(buf.as_ptr()) }
+    CStr::from_bytes_until_nul(&buf)
+        .unwrap()
         .to_string_lossy()
         .into_owned()
 }

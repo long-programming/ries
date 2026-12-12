@@ -1,11 +1,12 @@
 //! Cancel postfix operations added by canonicalization, then refine the root
 //! in the search precision. Derivatives remain double in both modes.
+#![forbid(unsafe_code)]
 use crate::{
     interpreter::Evaluation,
+    report::{emit, short},
     scalar::Real,
     stack::{Operand, Raw},
 };
-use libc::{printf, puts};
 use std::ffi::CStr;
 
 impl crate::Machine {
@@ -15,14 +16,12 @@ impl crate::Machine {
             N,
             crate::format::render(self, N::load(value, self), 100, 0, nominal as usize)
         );
-        unsafe {
-            printf(
-                c"%-*.*s".as_ptr(),
-                if fixed { nominal + 6 } else { 0 },
-                text.len() as i32,
-                text.as_ptr(),
-            );
-        }
+        let width = if fixed {
+            nominal.max(0) as usize + 6
+        } else {
+            0
+        };
+        emit(format!("{text:width$}").as_bytes());
     }
 }
 
@@ -31,23 +30,23 @@ type Rewrite = (
     &'static [u8],
     &'static [u8],
     &'static [u8],
-    &'static CStr,
+    &'static [u8],
 );
 
 // Each full pass runs in this order. Every rewrite shortens the equation
 // without growing either side, so we can reuse the input buffers.
 #[rustfmt::skip]
 const RULES: &[Rewrite] = &[
-    (b"2/", b"2/", b"", b"", c"  remove shared trailing [2/]"),
-    (b"2*", b"2*", b"", b"", c"  remove shared trailing [2*]"),
-    (b"r", b"r", b"", b"", c"  remove shared trailing [r]"),
-    (b"n", b"n", b"", b"", c"  remove shared trailing [n]"),
-    (b"nr", b"n", b"r", b"", c"  replace [<a>nr]=[<b>n] with [<a>r]=[<b>]"),
-    (b"n", b"nr", b"", b"r", c"  replace [<a>n]=[<b>nr] with [<a>]=[<b>r]"),
-    (b"rr", b"", b"", b"", c"  replace [<a>rr]=[<b>] with [<a>]=[<b>]"),
-    (b"", b"rr", b"", b"", c"  replace [<a>]=[<b>rr] with [<a>]=[<b>]"),
-    (b"r2/", b"r", b"2*", b"", c"  replace [<a>r2/]=[<b>r] with [<a>2*]=[<b>]"),
-    (b"r", b"r2/", b"", b"2*", c"  replace [<a>r]=[<b>r2/] with [<a>]=[<b>2*]"),
+    (b"2/", b"2/", b"", b"", b"  remove shared trailing [2/]"),
+    (b"2*", b"2*", b"", b"", b"  remove shared trailing [2*]"),
+    (b"r", b"r", b"", b"", b"  remove shared trailing [r]"),
+    (b"n", b"n", b"", b"", b"  remove shared trailing [n]"),
+    (b"nr", b"n", b"r", b"", b"  replace [<a>nr]=[<b>n] with [<a>r]=[<b>]"),
+    (b"n", b"nr", b"", b"r", b"  replace [<a>n]=[<b>nr] with [<a>]=[<b>r]"),
+    (b"rr", b"", b"", b"", b"  replace [<a>rr]=[<b>] with [<a>]=[<b>]"),
+    (b"", b"rr", b"", b"", b"  replace [<a>]=[<b>rr] with [<a>]=[<b>]"),
+    (b"r2/", b"r", b"2*", b"", b"  replace [<a>r2/]=[<b>r] with [<a>2*]=[<b>]"),
+    (b"r", b"r2/", b"", b"2*", b"  replace [<a>r]=[<b>r2/] with [<a>]=[<b>2*]"),
 ];
 
 fn simplify(lhs: &mut [u8], rhs: &mut [u8], trace: bool) {
@@ -57,9 +56,8 @@ fn simplify(lhs: &mut [u8], rhs: &mut [u8], trace: bool) {
         for &(a, b, x, y, msg) in RULES {
             if lhs[..l].ends_with(a) && rhs[..r].ends_with(b) {
                 if trace {
-                    unsafe {
-                        puts(msg.as_ptr());
-                    }
+                    emit(msg);
+                    emit(b"\n");
                 }
                 let (i, j) = (l - a.len(), r - b.len());
                 (l, r) = (i + x.len(), j + y.len());
@@ -96,13 +94,11 @@ pub(crate) fn refine<N: Real>(
         return Err(-13);
     }
     if trace {
-        unsafe {
-            printf(
-                c"cv.simplify: [%s]=[%s]\n".as_ptr(),
-                lhs.as_ptr(),
-                rhs.as_ptr(),
-            );
-        }
+        emit(b"cv.simplify: [");
+        emit(&lhs[..lhs.len() - 1]);
+        emit(b"]=[");
+        emit(&rhs[..rhs.len() - 1]);
+        emit(b"]\n");
     }
     if reduce {
         simplify(lhs, rhs, trace);
@@ -120,16 +116,17 @@ pub(crate) fn refine<N: Real>(
     let mut right = evaluate(rhs, target)?;
     let variable = rhs.to_bytes().contains(&b'x');
     if let Some(show) = print {
-        unsafe {
-            printf(c"newton RHS [%s] = ".as_ptr(), rhs.as_ptr());
-            show(&right.value, 0);
-            printf(
-                c"  tag %x\n       iterating LHS [%s]".as_ptr(),
-                i32::from(right.tag),
-                lhs.as_ptr(),
-            );
-            puts(if variable { c" and RHS..." } else { c"..." }.as_ptr());
-        }
+        emit(b"newton RHS [");
+        emit(rhs.to_bytes());
+        emit(b"] = ");
+        show(&right.value, 0);
+        emit(format!("  tag {:x}\n       iterating LHS [", right.tag).as_bytes());
+        emit(lhs.to_bytes());
+        emit(if variable {
+            b"] and RHS...\n"
+        } else {
+            b"]...\n"
+        });
     }
     let mut curr = target;
     let mut prev = curr - N::new(1., m);
@@ -137,53 +134,37 @@ pub(crate) fn refine<N: Real>(
     for i in 0..12 {
         let two_ago = prev;
         prev = curr;
-        let mut step = |side: &CStr, expr: &CStr| {
+        let mut step = |side: &str, expr: &CStr| {
             evaluate(expr, curr).inspect_err(|_| {
                 if print.is_some() {
-                    unsafe {
-                        printf(
-                            c"       step %d, error from %s eval.\n".as_ptr(),
-                            i,
-                            side.as_ptr(),
-                        );
-                    }
+                    emit(format!("       step {i}, error from {side} eval.\n").as_bytes());
                 }
             })
         };
-        let left = step(c"LHS", lhs)?;
+        let left = step("LHS", lhs)?;
         if let Some(show) = print {
             if variable || left.dx != 0. {
-                unsafe {
-                    printf(c"       step %d l=".as_ptr(), i);
-                    show(&left.value, 1);
-                    printf(c"  dl=".as_ptr());
-                    show(&N::new(left.dx, m).pack(), 0);
-                    printf(c"  tag %x\n".as_ptr(), i32::from(left.tag));
-                }
+                emit(format!("       step {i} l=").as_bytes());
+                show(&left.value, 1);
+                emit(b"  dl=");
+                show(&N::new(left.dx, m).pack(), 0);
+                emit(format!("  tag {:x}\n", left.tag).as_bytes());
             }
         }
         if variable {
-            right = step(c"RHS", rhs)?;
+            right = step("RHS", rhs)?;
             if let Some(show) = print {
-                unsafe {
-                    printf(c"          RHS r=".as_ptr());
-                    show(&right.value, 1);
-                    printf(c"  dr=".as_ptr());
-                    show(&N::new(right.dx, m).pack(), 0);
-                    printf(c"  tag %x\n".as_ptr(), i32::from(right.tag));
-                }
+                emit(b"          RHS r=");
+                show(&right.value, 1);
+                emit(b"  dr=");
+                show(&N::new(right.dx, m).pack(), 0);
+                emit(format!("  tag {:x}\n", right.tag).as_bytes());
             }
         }
         dx = slope(left.dx, right.dx).inspect_err(|_| {
             if print.is_some() {
-                let which = if variable { c"residual" } else { c"LHS" };
-                unsafe {
-                    printf(
-                        c"       step %d, zero %s derivative.\n".as_ptr(),
-                        i,
-                        which.as_ptr(),
-                    );
-                }
+                let which = if variable { "residual" } else { "LHS" };
+                emit(format!("       step {i}, zero {which} derivative.\n").as_bytes());
             }
         })?;
         curr = curr + (N::load(right.value, m) - N::load(left.value, m)) / N::new(dx, m);
@@ -194,13 +175,13 @@ pub(crate) fn refine<N: Real>(
             // Preserve the historical double-based tolerance in both modes.
             let margin = ((curr - prev).abs() * N::new(9007199254740992., m) / curr.abs()).double();
             if print.is_some() {
-                unsafe {
-                    printf(
-                        c"newton cycle-2 loop, i == %d,  margin == %g\n".as_ptr(),
-                        i,
-                        margin,
-                    );
-                }
+                emit(
+                    format!(
+                        "newton cycle-2 loop, i == {i},  margin == {}\n",
+                        short(margin)
+                    )
+                    .as_bytes(),
+                );
             }
             if margin <= 2. || (i >= 6 && margin <= 4.) {
                 curr = prev;
@@ -211,23 +192,20 @@ pub(crate) fn refine<N: Real>(
     let delta = curr - prev;
     let converged = curr == prev || delta.abs() < (target * N::new(1e-15, m)).abs();
     if let Some(show) = print {
-        unsafe {
-            if curr == prev {
-                printf(c"       converged precisely on ".as_ptr());
-                show(&curr.pack(), 0);
-                puts(c"".as_ptr());
-            } else if converged {
-                printf(c"       converged on ".as_ptr());
-                show(&curr.pack(), 0);
-                printf(c" by margin of ".as_ptr());
-                show(&delta.abs().pack(), 0);
-                puts(c"".as_ptr());
-            } else {
-                printf(c"       did not converge (last delta = ".as_ptr());
-                show(&delta.pack(), 0);
-                puts(c").".as_ptr());
-            }
+        if curr == prev {
+            emit(b"       converged precisely on ");
+            show(&curr.pack(), 0);
+        } else if converged {
+            emit(b"       converged on ");
+            show(&curr.pack(), 0);
+            emit(b" by margin of ");
+            show(&delta.abs().pack(), 0);
+        } else {
+            emit(b"       did not converge (last delta = ");
+            show(&delta.pack(), 0);
+            emit(b").");
         }
+        emit(b"\n");
     }
     if !converged {
         return Err(-12);

@@ -68,14 +68,7 @@ fn finish_pass(
     }
 }
 
-// Keep byte-oriented symbol names on the same buffered stream as printf.
-pub(crate) fn emit(text: &[u8]) {
-    for chunk in text.chunks(c_int::MAX as usize) {
-        unsafe {
-            printf(c"%.*s".as_ptr(), chunk.len() as c_int, chunk.as_ptr());
-        }
-    }
-}
+pub(crate) use ries_verify::emit;
 
 impl Settings {
     fn complexity(&self, expr: &CStr) -> i16 {

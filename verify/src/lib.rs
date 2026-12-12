@@ -42,7 +42,9 @@ pub use interpreter::Evaluation;
 pub use matching::Matching;
 pub use messages::{search_advice, search_exhausted, target_banner};
 pub use promote::{Outcome, Promotion, Stop};
-pub use report::{print_help, print_progress, print_summary, print_version, Legend, SearchStats};
+pub use report::{
+    emit, print_help, print_progress, print_summary, print_version, Legend, SearchStats,
+};
 use rug::Float;
 pub use rules::pruning_rules;
 pub use scalar::Machine;
