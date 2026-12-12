@@ -1,7 +1,5 @@
 //! Only accepted, non-refining matches enter the history. Each record stores a
 //! byte count, its binary64 offset, and the NUL-terminated sides of its equations.
-use crate::Verifier;
-use std::ffi::CStr;
 
 #[derive(Default)]
 pub(super) struct History(Vec<u8>);
@@ -79,16 +77,6 @@ impl History {
     pub(super) fn seen_delta(&self, delta: f64) -> bool {
         self.records().any(|(d, _)| d == delta)
     }
-}
-
-/// # Safety
-/// Both sides must be NUL-terminated symbol strings.
-#[no_mangle]
-pub unsafe extern "C" fn ries_seen_equation(v: &Verifier, lhs: *const u8, rhs: *const u8) -> i32 {
-    i32::from(v.history.contains(
-        CStr::from_ptr(lhs.cast()).to_bytes(),
-        CStr::from_ptr(rhs.cast()).to_bytes(),
-    ))
 }
 
 #[cfg(test)]

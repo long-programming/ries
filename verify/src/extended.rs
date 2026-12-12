@@ -54,6 +54,19 @@ impl Extended {
         }
         v
     }
+    // The derivative and the resulting correction are doubles. Keep the
+    // difference and quotient in x87 registers through the final rounding.
+    #[inline]
+    pub fn root_step(self, rhs: Self, dx: f64) -> f64 {
+        let mut out = 0.;
+        unsafe {
+            asm!("fld tbyte ptr [{rhs}]", "fld tbyte ptr [{lhs}]", "fsubp",
+                "fdiv qword ptr [{dx}]", "fstp qword ptr [{out}]",
+                lhs = in(reg) &self, rhs = in(reg) &rhs, dx = in(reg) &dx, out = in(reg) &mut out,
+                out("st(0)") _, out("st(1)") _, options(nostack, preserves_flags));
+        }
+        out
+    }
     #[inline]
     pub fn magnitude(self) -> Self {
         Self {

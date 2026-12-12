@@ -225,6 +225,18 @@ fn gaussian_refinements_improve_verified_accuracy() {
 }
 
 #[test]
+fn second_neighbor_sees_the_latest_verified_distance() {
+    for bin in [binary(), double_binary()] {
+        let out = run(&bin, &["-F0", NEIGHBORS.target, "-l-3", "-Doq"]);
+        let trace = search_text(&out).unwrap();
+        let (_, pair) = trace.split_once("check_match [xrT] ?= [p2-]\n").unwrap();
+        assert!(pair.starts_with("check_match score 0.00183549, best_match 0.00404714,"));
+        let (steps, _) = pair.split_once("Matched neighbor 2 on the right").unwrap();
+        assert!(steps.contains("root: 3.689837"));
+    }
+}
+
+#[test]
 fn shallow_search_recovers_the_closer_root() {
     let pi = Float::with_val(256, Constant::Pi);
     // tan(pi/x) = pi-2, x+7 = -1/5, and x-9 = sqrt(5), respectively.

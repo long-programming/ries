@@ -7,12 +7,12 @@ use std::{
     ptr,
 };
 
-type Expr = *mut c_void;
+pub(super) type Expr = *mut c_void;
 type Compare = unsafe extern "C" fn(Expr, Expr) -> i32;
 type Id = u32;
 const NONE: Id = Id::MAX;
 const WIDTH: usize = 32;
-const NEAR: usize = 2;
+pub(super) const NEAR: usize = 2;
 const CHUNK: usize = 64;
 
 #[derive(Clone, Copy)]
@@ -152,11 +152,10 @@ pub struct ExprIndex {
     remaining: Option<usize>,
 }
 
-#[repr(C)]
-pub struct Neighbors {
-    near: [Expr; NEAR * 2],
-    stored: Expr,
-    reserved: usize,
+pub(super) struct Neighbors {
+    pub near: [Expr; NEAR * 2],
+    pub stored: Expr,
+    pub reserved: usize,
 }
 
 impl ExprIndex {
@@ -332,33 +331,32 @@ pub unsafe extern "C" fn ries_index_new(
     }))
 }
 
-/// # Safety
-/// The index is exclusively borrowed. expr has at least used bytes (at most
-/// the configured stride), containing the key and the complete expression.
-/// out points to writable storage. The native comparator imposes numeric order.
-#[no_mangle]
-pub unsafe extern "C" fn ries_index_insert(
-    index: *mut ExprIndex,
-    hint: f64,
-    expr: Expr,
-    used: usize,
-    available: usize,
-    out: *mut Neighbors,
-) -> i32 {
-    let index = &mut *index;
-    let mut result = Neighbors {
-        near: [ptr::null_mut(); NEAR * 2],
-        stored: ptr::null_mut(),
-        reserved: 0,
-    };
-    index.remaining = Some(available);
-    let status = index.insert(Slot { hint, expr }, used, &mut result);
-    result.reserved = size_of::<ExprIndex>()
-        + index.pages.reserved
-        + index.children.reserved
-        + index.arena.reserved;
-    out.write(result);
-    status.unwrap_or(if index.remaining.is_none() { -2 } else { -1 })
+impl ExprIndex {
+    pub(super) fn reserved(&self) -> usize {
+        size_of::<Self>() + self.pages.reserved + self.children.reserved + self.arena.reserved
+    }
+
+    // The caller supplies a live record with at most one arena stride of bytes.
+    pub(super) unsafe fn probe(
+        &mut self,
+        hint: f64,
+        expr: Expr,
+        used: usize,
+        available: usize,
+    ) -> (i32, Neighbors) {
+        let mut result = Neighbors {
+            near: [ptr::null_mut(); NEAR * 2],
+            stored: ptr::null_mut(),
+            reserved: 0,
+        };
+        self.remaining = Some(available);
+        let status = self.insert(Slot { hint, expr }, used, &mut result);
+        result.reserved = self.reserved();
+        (
+            status.unwrap_or(if self.remaining.is_none() { -2 } else { -1 }),
+            result,
+        )
+    }
 }
 
 /// # Safety
@@ -409,16 +407,12 @@ mod tests {
         let mut index =
             unsafe { Box::from_raw(ries_index_new(compare, 16, 16, 32, usize::MAX, &mut 0)) };
         let mut insert = |mut key: i32, budget| unsafe {
-            let mut result = std::mem::MaybeUninit::uninit();
-            let status = ries_index_insert(
-                &mut *index,
+            index.probe(
                 0.0,
                 ptr::from_mut(&mut key).cast(),
                 size_of::<i32>(),
                 budget,
-                result.as_mut_ptr(),
-            );
-            (status, result.assume_init())
+            )
         };
         let (status, first) = insert(1, usize::MAX);
         assert_eq!(status, 1);
@@ -456,18 +450,8 @@ mod tests {
             let value = &values[(i * 4051) % 8192];
             let key = *value;
             let expr = ptr::from_ref(value).cast_mut().cast();
-            let mut result = std::mem::MaybeUninit::uninit();
-            let inserted = unsafe {
-                ries_index_insert(
-                    &mut *index,
-                    (key / 64) as f64,
-                    expr,
-                    size_of::<i32>(),
-                    usize::MAX,
-                    result.as_mut_ptr(),
-                )
-            };
-            let Neighbors { near, stored, .. } = unsafe { result.assume_init() };
+            let (inserted, Neighbors { near, stored, .. }) =
+                unsafe { index.probe((key / 64) as f64, expr, size_of::<i32>(), usize::MAX) };
             if map.contains_key(&key) {
                 assert_eq!(inserted, 0);
                 assert_eq!(near[0], map[&key]);

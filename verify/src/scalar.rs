@@ -77,6 +77,9 @@ pub trait Real:
     fn pack(self) -> Raw;
     fn new(v: f64, m: &Machine) -> Self;
     fn double(self) -> f64;
+    fn correction(self, rhs: Self, dx: f64, m: &Machine) -> f64 {
+        ((rhs - self) / Self::new(dx, m)).double()
+    }
     fn abs(self) -> Self;
     fn integral(self, m: &Machine) -> bool {
         self == self.math(b'F', self, m)
@@ -145,6 +148,9 @@ impl Real for crate::extended::Extended {
     }
     fn double(self) -> f64 {
         self.narrow()
+    }
+    fn correction(self, rhs: Self, dx: f64, _: &Machine) -> f64 {
+        self.root_step(rhs, dx)
     }
     fn sqrt(self, _: &Machine) -> Self {
         self.square_root()

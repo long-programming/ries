@@ -46,6 +46,4 @@ struct ries_evaluation {
   void (*trace)(const uint8_t *, size_t, const struct ries_operand *, int16_t);
 };
 int16_t ries_eval(struct ries_evaluation *, const uint8_t *, struct ries_operand *, int16_t *);
-int16_t ries_refine(struct ries_evaluation *, uint8_t *, uint8_t *, struct ries_operand *,
-                    int, int, int, void (*)(const union ries_raw *, int));
 #endif

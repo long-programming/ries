@@ -2654,7 +2654,6 @@ all three have to be within 10^-6 of each other.
 #include "verify/verify.h"
 #include "verify/display.h"
 #include "verify/report.h"
-#include "verify/index.h"
 #include "verify/select.h"
 #include "verify/forms.h"
 #include <float.h>
@@ -2998,6 +2997,7 @@ underflow.
 #define MS_UNDO_MAX ((MAX_ELEN) * 2)
 #define MS_STK_MAX  (((MAX_ELEN)+1) >> 1)
 #include "verify/machine.h"
+#include "verify/index.h"
 typedef struct metastack {
   struct ries_stack state;
   struct ries_operand values[MS_UNDO_MAX+1];
@@ -3062,9 +3062,9 @@ char * g_argv0;    /* Set to argv[0] by main for use by sudden death errors */
 
 extern double g_levadj;   /* -l adjustment to the default search level */
 
-static unsigned long long pair_comparisons;
+static uint64_t pair_comparisons;
 static struct ries_index *value_index;
-static size_t index_reserved, search_reserved, search_limit = SIZE_MAX;
+static size_t search_reserved, search_limit = SIZE_MAX;
 
 struct ries_search search;
 
@@ -3168,7 +3168,7 @@ extern int k_nominal_digits, k_usable_digits;
 extern double rv_maxint;
 
 /* Variables used by the search algorithm */
-ries_val  best_match;
+double best_match; /* verified offsets and the initial radius are binary64 */
 
 stats_count g_ne;
 long insert_count;
@@ -3193,10 +3193,7 @@ extern unsigned char debug_flags[128];
 #define debug_s debug_flags['s'] /*  report.match: "show work"                    277    */
              /*       (values of all subexpressions)                 */
 #define debug_N debug_flags['N'] /*  eval: sym, x and dx at each step             461    */
-#define debug_n debug_flags['n'] /*  newton: x and dx at each step                136    */
-#define debug_o debug_flags['o'] /*  check.match entry                         539235    */
 #define debug_p debug_flags['p'] /*  infix.preproc                                112    */
-#define debug_Q debug_flags['Q'] /*  cv.simplify                                   51    */
 #define debug_q debug_flags['q'] /*  check.match past 1st-stage test              140    */
 #define debug_m debug_flags['m'] /*  ms_push, ms_pop, ms_peek, ms_undo       10247603    */
 #define debug_r debug_flags['r'] /*  exec                                     1806085    */
@@ -3280,15 +3277,10 @@ void eqn_print_infix(symbol * lhs, symbol * rhs);
 
 s16 eval(symbol * expr, ries_val * val, ries_dif * dx, ries_tgs * tags,
          s16 * sptr, s16 show_work);
-s16 cv_simplify(symbol * lhs, symbol * rhs, ries_val *root, ries_dif *diff_dx,
-  ries_tgs *tags, int do_newton);
 void defsym_used(symbol * expr);
 void print_end(int exit_code);
 void check_exit(int is_exact);
 int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton);
-int check_match(expr * lhs, expr * rhs);
-
-void check_exact_match(expr * it, ries_dif new_dx, pe *ex);
 s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 * res1);
 void show_symset(void);
 void init2(void);
@@ -4184,20 +4176,6 @@ static void print_newton_value(const union ries_raw *v, int fixed)
   else spfg(k_nominal_digits, v->v);
 }
 
-s16 cv_simplify(symbol *lhs, symbol *rhs, ries_val *root, ries_dif *diff_dx,
-                ries_tgs *tags, int do_newton)
-{
-  metastack ms;
-  struct ries_evaluation ctx = evaluation(&ms, 0);
-  struct ries_operand result = {0};
-  s16 err = ries_refine(&ctx, lhs, rhs, &result, !g_no_cv_simplify, debug_Q,
-                        do_newton, debug_n ? print_newton_value : NULL);
-  *root = result.value.v;
-  if (do_newton) *diff_dx = result.dx;
-  if (tags) *tags = result.tag;
-  return err;
-}
-
 void defsym_used(symbol *expr)
 {
   while (*expr) sym_attrs[*expr++].def_needed = 1;
@@ -4236,7 +4214,7 @@ void print_end(int exit_code)
 void check_exit(int is_exact)
 {
   int close = g_refinement && !is_exact &&
-      best_match * 0.999 < g_min_matchsize + k_min_best_match;
+      (ries_val)best_match * 0.999 < g_min_matchsize + k_min_best_match;
   if (ries_stop_message(is_exact, g_restrict_subexpr, g_exact_exit, k_max_match_dist == 0,
       close, (double) best_match, g_num_matches >= g_max_matches, (long) g_num_matches, write_output))
     print_end(EXIT_SUCCESS);
@@ -4312,113 +4290,7 @@ int report_match(symbol *lhs, symbol *rhs, ries_dif delta, int did_newton)
   return 1;
 }
 
-/* matchscore = diff / dx */
-/* diff = matchscore * dx */
-
-/* check.match reports a match if the RHS is within best.match * dx, where
-   dx is the LHS's derivative. */
-int check_match(expr * lhs, expr * rhs)
-{
-  ries_dif delta;  /* The ratio diff / dx. This is how much bigger X
-                    would have to be to get a perfect match. */
-  ries_dif score;  /* Absolute value of delta */
-  ries_val root;
-  ries_dif total_deriv;
-  s16 err;
-
-  if (debug_o) {
-    printf("check_match [%s] ?= [%s]\n", lhs->sym, rhs->sym);
-  }
-
-  /* start with a single step of Newton, which we can do easily because
-     the x and dx values are already computed */
-  total_deriv = lhs->der - rhs->der;
-  if (total_deriv == k_0) {
-    fprintf(stderr, "check_match got dx = 0!\n");
-    return 0;
-  }
-  delta = (ries_dif) ((rhs->val - lhs->val) / total_deriv);
-  score = fabs(delta);
-  if (debug_o) {
-    printf("check_match score %g, best_match %g, g_mms %g\n",
-      score, dbl(best_match), g_min_matchsize);
-  }
-
-  /* The native estimate can straddle a rounding boundary. Leave a small
-     margin here and apply the actual bounds to the verified offset. */
-  if (score > best_match + k_min_best_match) {
-    if (debug_o) {
-      printf("            first score %g not good enough\n", score);
-    }
-    return 0;
-  }
-
-  /* If we are not doing refinement, we can check this equation against
-     those that have been reported.
-     %%% This might actually slow things down! */
-  if(!(g_refinement)) {
-    if (ries_seen_equation(g_verifier, lhs->sym, rhs->sym)) {
-      if (debug_o) {
-        printf("            already reported\n");
-      }
-      return 0;
-    }
-  }
-
-  /* We have a good candidate for a new match. Now we use Newton's
-     method to get a more accurate score. From this point forward we only
-     need the symstr part of the expression */
-  {
-    symbol lexpr[TS_ALLOC_L];
-    symbol rexpr[TS_ALLOC_L];
-
-    symstrncpy0(lexpr, lhs->sym, TS_ALLOC_L);
-    symstrncpy0(rexpr, rhs->sym, TS_ALLOC_L);
-
-    if (debug_q) {
-      printf("            [%s] ~= [%s] (score %g), calling newton\n",
-        lexpr, rexpr, score);
-    }
-
-    /* cv.simplify removes things from both sides where possible, then
-       calls newton */
-    err = cv_simplify(lexpr, rexpr, &root, &total_deriv, 0, 1);
-    if (err) {
-      /* Eval got an error, or Newton did not converge: in either case
-         we don't accept, because a failed Newton converge is probably
-         a pathological case like sin(1/a) near a=0 */
-      if (debug_q) {
-        printf("            newton returned %d (%s)\n", err, err_string(err));
-      }
-      return 0;
-    } else {
-      if (debug_q) {
-        printf("root: ");
-        spfg(k_nominal_digits, root);
-        printf("\n");
-      }
-    }
-
-    if (FABS(total_deriv) < k_vanished_dx) {
-      if (debug_q) {
-        printf("            derivative = %g is too small\n", total_deriv);
-      }
-    }
-
-    delta = (ries_dif) (root - g_target);
-    if (debug_q) {
-      printf("newton: target %g root %g delta %g\n", dbl(g_target),
-        dbl(root), delta);
-    }
-    score = fabs(delta);
-
-    if (score <= best_match + k_min_best_match) {
-      return report_match(lexpr, rexpr, delta, 1);
-    }
-  }
-  return 0;
-} /* End of check_match */
-
+static struct ries_matching matching;
 
 static int compare_values(expr *a, expr *b)
 {
@@ -4432,6 +4304,14 @@ static void free_index(void)
 
 static void init_search_storage(void)
 {
+  static metastack scratch;
+  size_t index_reserved;
+  matching = (struct ries_matching) {
+    evaluation(&scratch, 0), g_verifier, &best_match, &pair_comparisons, &insert_count,
+    offsetof(expr, der), offsetof(expr, sym), k_min_best_match, k_vanished_dx,
+    g_min_matchsize, g_refinement, !g_no_cv_simplify, debug_flags,
+    record_reservation, print_newton_value, report_match
+  };
   if (g_max_memory < (time_flt)SIZE_MAX) { search_limit = (size_t)g_max_memory; }
   value_index = ries_index_new(compare_values, sizeof(expr), _Alignof(expr), ALLOC_SIZE,
                                search_limit, &index_reserved);
@@ -4459,108 +4339,17 @@ void bt_stats(void)
   printf("  Page depth: %u\n", depth);
 }
 
-void check_exact_match(expr * it, ries_dif new_dx, pe *ex)
-{
-  symbol * lhs;
-  symbol * rhs;
-
-  lhs = rhs = 0;
-
-  if (new_dx == k_0) {
-    /* new item is RHS. */
-    if (it->der == k_0) {
-      /* Tree item is RHS, too. We just discard in this case. */
-      return;
-    } else {
-      /* Tree item is LHS... */
-      if (fabs(it->der) < k_vanished_dx) {
-        if (debug_q) {
-          printf("chk_ex_match it->dx = %g is too small\n", it->der);
-        }
-        return;
-      } else {
-        lhs = it->sym;
-        rhs = ex->sym;
-      }
-    }
-  } else {
-    /* new item is LHS. */
-    if (it->der == k_0) {
-      /* tree item is RHS... */
-      if (fabs(new_dx) < k_vanished_dx) {
-        if (debug_q) {
-          printf("chk_ex_match dx = %g is too small\n", new_dx);
-        }
-        return;
-      } else {
-        lhs = ex->sym;
-        rhs = it->sym;
-      }
-    } else {
-      /* Tree item is LHS too, discard. */
-      return;
-      /* %%% For x-on-both-sides, in this instance we will want to do
-         a normal check.match, subtracting the two derivatives and
-         rejecting if the result is too small (indicating an excessively
-         high correlation or a tautology).
-           Even if we get a match, we would still discard the new
-         node afterwards because the existing node is more likely
-         to yield equations with a lesser combined complexity. */
-    }
-  }
-
-  if(!(g_refinement)) {
-    if (ries_seen_equation(g_verifier, lhs, rhs)) {
-      return;
-    }
-  }
-
-  report_match(lhs, rhs, (ries_dif) k_0, 0);
-}
-
 s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 *res1)
 {
-  struct ries_neighbors result;
-  int i, inserted;
   expr candidate;
-  double hint;
-
-  *res1 = 0;
-  if (isnan(x)) { return 0; }
   candidate.val = x;
   candidate.der = dx;
   memcpy(candidate.sym, ex->sym, ex->elen + 1);
-  hint = x > DBL_MAX ? HUGE_VAL : (x < -DBL_MAX ? -HUGE_VAL : (double)x);
-  inserted = ries_index_insert(value_index, hint, &candidate, offsetof(expr, sym) + ex->elen + 1,
-                               search_limit - search_reserved, &result);
-  if (result.reserved != index_reserved) {
-    record_reservation(result.reserved - index_reserved);
-    index_reserved = result.reserved;
-  }
-  if (inserted == -2) { memory_limit_reached(); }
-  if (inserted < 0) { return 1; }
-  if (!inserted) {
-    if ((dx == 0) != (result.near[0]->der == 0)) {
-      pair_comparisons++;
-      check_exact_match(result.near[0], dx, ex);
-    }
-    return 0;
-  }
-
-  expr *it = result.stored;
-  *res1 = 1;
-  insert_count++;
-  for (i = 0; i < 2 * RIES_INDEX_NEAR; i++) {
-    expr *other = result.near[i];
-    if (other && ((dx == 0) != (other->der == 0))) {
-      pair_comparisons++;
-      if (check_match(dx == 0 ? other : it, dx == 0 ? it : other) && debug_q) {
-        printf("Matched neighbor %d on the %s\n", i % RIES_INDEX_NEAR + 1,
-               i < RIES_INDEX_NEAR ? "left" : "right");
-      }
-    }
-  }
-  return 0;
+  int inserted = ries_match_insert(value_index, &matching, &candidate, ex->elen + 1,
+                                   search_limit - search_reserved);
+  if (inserted == -2) memory_limit_reached();
+  *res1 = inserted == 1;
+  return inserted < 0;
 }
 
 s16    g_dbg_side;
