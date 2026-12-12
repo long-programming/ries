@@ -224,6 +224,39 @@ fn exponential_handles_negative_inputs_and_checks_significance() {
 }
 
 #[test]
+fn derivatives_distinguish_singularities_from_constant_subexpressions() {
+    for bin in [binary(), double_binary()] {
+        for (x, expr, expected) in [
+            ("1", "x1-q", "Error -22"),
+            ("1", "x1-sq", "Error -22"),
+            ("1", "x11-q+", "[x11-q+] = 1; d/dx = 1 "),
+            ("1", "11-qx+", "[11-qx+] = 1; d/dx = 1 "),
+            ("3", "8nxv", "Error -2"),
+            ("-8", "x3v", "d/dx = 0.0833333"),
+            ("3", "2x^", "d/dx = 5.545177"),
+            ("3", "x2^", "d/dx = 6 "),
+            ("1e-200", "xx/", "[xx/] = 1; d/dx = 0 "),
+            ("1e155", "xr", "d/dx = -1e-310 "),
+            ("1e155", "1x/", "d/dx = -1e-310 "),
+            ("1e200", "xr", "Error -23"),
+            ("1e200", "1x/", "Error -23"),
+        ] {
+            let out = run(&bin, &[x, "--eval-expression", expr]);
+            let text = search_text(&out).unwrap();
+            assert!(
+                text.contains(expected),
+                "{x} {expr} expected {expected}, got {text}"
+            );
+        }
+    }
+    for (bin, expected) in [(double_binary(), "Error -4"), (binary(), "[xs] = 1e+400")] {
+        let out = run(&bin, &["1e200", "--eval-expression", "xs"]);
+        let text = search_text(&out).unwrap();
+        assert!(text.contains(expected), "{text}");
+    }
+}
+
+#[test]
 fn gaussian_search_recovers_the_known_root() {
     let text = search(&binary(), &GAUSSIAN);
     let found = candidates(&text, GAUSSIAN.target).unwrap();
