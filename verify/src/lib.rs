@@ -15,6 +15,7 @@ mod rules;
 mod select;
 mod solve;
 mod structure;
+mod walk;
 use decimal::Decimal;
 pub use eval::eval;
 use eval::{eval_with_angles, Angles};
