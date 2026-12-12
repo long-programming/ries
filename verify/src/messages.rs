@@ -155,8 +155,7 @@ pub unsafe extern "C" fn ries_target_banner(target: *const c_char, digits: c_int
     emit(out.as_ptr(), out.len());
 }
 
-#[no_mangle]
-pub extern "C" fn ries_search_exhausted(
+pub fn search_exhausted(
     lhs: c_int,
     rhs: c_int,
     max_len: c_int,
@@ -178,10 +177,8 @@ pub extern "C" fn ries_search_exhausted(
     emit(text.as_ptr(), text.len());
 }
 
-#[no_mangle]
-pub extern "C" fn ries_search_advice(
+pub fn search_advice(
     level: f64,
-    next: c_int,
     debug: c_int,
     show: c_int,
     matched: c_int,
@@ -194,6 +191,7 @@ pub extern "C" fn ries_search_advice(
         writeln!(out, "Level {} search complete.", number(level, c"%.*g", 0)).unwrap();
     }
     if show != 0 {
+        let next = (level + 1.0).floor() as i32;
         if matched == 0 {
             let distance = if narrow != 0 {
                 " or a larger --max-match-distance"

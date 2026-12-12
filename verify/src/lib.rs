@@ -18,7 +18,6 @@ mod interpreter;
 mod messages;
 mod native;
 mod operations;
-mod passes;
 mod profile;
 mod promote;
 mod report;
@@ -32,6 +31,8 @@ mod walk;
 use decimal::Decimal;
 pub use eval::eval;
 use eval::{eval_with_angles, Angles};
+pub use messages::{search_advice, search_exhausted};
+pub use report::print_progress;
 use rug::Float;
 use std::{
     ffi::{c_char, CStr},

@@ -15,7 +15,4 @@ struct ries_side {
     double generated, pruned;
 };
 struct ries_search { struct ries_side rhs, lhs; double total; };
-int ries_next_pass(struct ries_search *, int16_t step);
-int ries_finish_pass(struct ries_search *, int lhs, long inserted, double generated,
-                     double pruned, int16_t max_complexity, int one_sided, double budget);
 #endif
