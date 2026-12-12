@@ -13,3 +13,6 @@ profile-verifier = []
 [dependencies]
 libc = "0.2"
 rug.workspace = true
+
+[target.'cfg(not(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu", target_pointer_width = "64")))'.dependencies]
+rug = { workspace = true, features = ["integer"] }
