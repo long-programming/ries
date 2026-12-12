@@ -5,7 +5,8 @@ use crate::rules::prefix_attrs;
 use crate::scalar::{native_precision, Machine, Real};
 use crate::select::{select, Alphabet, Op, Selection};
 use crate::stack::{Operand, Raw, Stack};
-use std::ffi::{c_char, c_int, c_long};
+use crate::{format::render, index::ExprIndex, matching::Matching, messages::tagname};
+use std::ffi::{c_char, c_int, c_long, c_void, CStr};
 
 #[repr(C)]
 pub struct Checks<'a> {
@@ -20,8 +21,9 @@ pub struct Checks<'a> {
     debug: &'a [u8; 128],
     exec_calls: *mut c_long,
     cv_calls: *mut c_long,
-    prune: extern "C" fn(i32, *const u8, &Operand),
-    visit: extern "C" fn(*mut u8, i16, i16, &Operand, i32) -> i32,
+    names: *const *const u8,
+    nominal: i32,
+    allocation_failure: extern "C" fn() -> !,
 }
 
 impl Checks<'_> {
@@ -35,6 +37,8 @@ pub struct Engine<'a> {
     checks: Checks<'a>,
     machine: &'a Machine,
     stack: &'a mut Stack,
+    index: *mut c_void,
+    matching: *mut c_void,
 }
 
 #[derive(Default)]
@@ -45,7 +49,7 @@ pub struct Pass {
     pub inserted: c_long,
 }
 
-struct Walker<'a> {
+struct Walker<'a, 'm> {
     target: i16,
     lhs: bool,
     trace: u8,
@@ -62,13 +66,16 @@ struct Walker<'a> {
     checks: &'a Checks<'a>,
     machine: &'a Machine,
     stack: &'a mut Stack,
+    index: *mut ExprIndex,
+    matching: &'a mut Matching<'m>,
+    record: &'a mut [Raw],
 }
 
 unsafe extern "C" {
     fn printf(fmt: *const c_char, ...) -> c_int;
 }
 
-impl Walker<'_> {
+impl Walker<'_, '_> {
     fn children<N: Real>(&mut self, pos: usize, weight: i16) -> f64 {
         let kind = (self.shape[pos] - b'a') as usize;
         let min = self.min_remaining[pos + 1];
@@ -176,23 +183,23 @@ impl Walker<'_> {
             None
         };
         if let Some((flag, reason)) = reason {
-            return self.reject(len, &top, flag, reason);
+            return self.reject::<N>(len, &top, flag, reason);
         }
         if len < self.shape.len() {
             return self.children::<N>(len, weight);
         }
         self.expr[len] = 0;
         if checks.find != 0 {
-            (checks.visit)(self.expr.as_mut_ptr(), len as i16, weight, &top, 0);
+            self.find::<N>(len, weight, &top);
         }
         if lhs && top.dx.abs() < checks.vanished {
-            return self.reject(len, &top, b'B', 6);
+            return self.reject::<N>(len, &top, b'B', 6);
         }
         if x < N::load(checks.min, self.machine) {
-            return self.reject(len, &top, b'B', 7);
+            return self.reject::<N>(len, &top, b'B', 7);
         }
         if x > N::load(checks.max, self.machine) {
-            return self.reject(len, &top, b'B', 8);
+            return self.reject::<N>(len, &top, b'B', 8);
         }
         if !checks.cv_calls.is_null() {
             unsafe { *checks.cv_calls += 1 };
@@ -217,24 +224,138 @@ impl Walker<'_> {
                 }
             }
         };
-        self.inserted += c_long::from((checks.visit)(
-            self.expr.as_mut_ptr(),
-            end as i16,
-            weight,
-            &value,
-            i32::from(checks.side),
-        ));
+        let status = unsafe {
+            self.matching
+                .insert::<N>(&mut *self.index, self.record, &value, &self.expr[..=end])
+        };
+        match status {
+            -2 => (self.matching.full)(),
+            -1 => (checks.allocation_failure)(),
+            _ => self.inserted += c_long::from(status),
+        }
+        if checks.tracing(if status == 0 { b'E' } else { b'G' }) {
+            self.trace_insert::<N>(end, weight, &value, status != 0);
+        }
         1.0
     }
 
+    #[cold]
+    fn print_value<N: Real>(&self, top: &Operand, nominal: bool) {
+        let digits = if nominal {
+            self.checks.nominal as usize
+        } else {
+            self.matching.reports.digits
+        };
+        let text = render(
+            self.machine,
+            N::load(top.value, self.machine),
+            100,
+            0,
+            digits,
+        );
+        (self.matching.reports.emit)(text.as_ptr(), text.len());
+    }
+
+    #[cold]
+    fn find<N: Real>(&self, len: usize, weight: i16, top: &Operand) {
+        unsafe {
+            for i in 0..self.checks.find as usize {
+                let name = *self.checks.names.add(i);
+                if CStr::from_ptr(name.cast()).to_bytes() != &self.expr[..len] {
+                    continue;
+                }
+                printf(c" [%s] = ".as_ptr(), name);
+                self.print_value::<N>(top, false);
+                if top.dx != 0. {
+                    printf(c", d/dx = %g".as_ptr(), top.dx);
+                }
+                printf(
+                    c" %s, complexity = {%d}\n".as_ptr(),
+                    tagname(top.tag.into()),
+                    i32::from(weight),
+                );
+            }
+        }
+    }
+
+    #[cold]
+    fn trace_insert<N: Real>(&self, len: usize, weight: i16, top: &Operand, inserted: bool) {
+        unsafe {
+            if !inserted {
+                printf(c"reject [%s] = ".as_ptr(), self.expr.as_ptr());
+                self.print_value::<N>(top, false);
+                libc::puts(c" (duplicate value)".as_ptr());
+                return;
+            }
+            printf(c"ge_2 inserted ".as_ptr());
+            self.matching.reports.show(&self.expr[..len]);
+            printf(c" = ".as_ptr());
+            self.print_value::<N>(top, false);
+            if top.dx != 0. {
+                printf(
+                    c", d/dx = %.*g".as_ptr(),
+                    self.matching.reports.digits as i32 - 8,
+                    top.dx,
+                );
+            }
+            printf(
+                c" %s {%d}\n".as_ptr(),
+                tagname(top.tag.into()),
+                i32::from(weight),
+            );
+        }
+    }
+
     #[inline]
-    fn reject(&mut self, len: usize, top: &Operand, flag: u8, reason: i32) -> f64 {
+    fn reject<N: Real>(&mut self, len: usize, top: &Operand, flag: u8, reason: usize) -> f64 {
         if self.checks.tracing(flag) {
             self.expr[len] = 0;
-            (self.checks.prune)(reason, self.expr.as_ptr(), top);
+            self.trace_prune::<N>(top, reason);
         }
-        self.rejected += 1.0;
-        0.0
+        self.rejected += 1.;
+        0.
+    }
+
+    #[cold]
+    fn trace_prune<N: Real>(&self, top: &Operand, reason: usize) {
+        let labels = [
+            c"partial zero",
+            c"partial noninteger",
+            c"partial g_restr_sub",
+            c"partial overflow",
+            c"partial dx~=0",
+            c"full.1 dx~=0",
+            c"full.2 dx~=0",
+            c"equval",
+            c"equval",
+        ];
+        unsafe {
+            let end = if reason == 5 { b']' } else { b')' };
+            printf(
+                c"prune %s [%s%c = ".as_ptr(),
+                labels[reason].as_ptr(),
+                self.expr.as_ptr(),
+                i32::from(end),
+            );
+            self.print_value::<N>(top, (1..=3).contains(&reason));
+            if (4..=6).contains(&reason) {
+                printf(
+                    c", d/dx = %.*g".as_ptr(),
+                    self.matching.reports.digits as i32 - 8,
+                    top.dx,
+                );
+            }
+            if matches!(reason, 1 | 2 | 4..=6) {
+                printf(c" %s".as_ptr(), tagname(top.tag.into()));
+            }
+            if reason >= 7 {
+                printf(
+                    c" too %s".as_ptr(),
+                    if reason == 7 { c"low" } else { c"high" }.as_ptr(),
+                );
+            }
+            libc::putchar(10);
+        }
     }
 
     // Apply each configured operation at most once, in historical order.
@@ -414,6 +535,8 @@ impl Engine<'_> {
         // Each recursive walk restores its stack before the next form.
         let capacity = limit.max(0) as usize + 1;
         let mut scratch = vec![0; capacity];
+        let bytes = self.machine.native_bytes + size_of::<f64>() + capacity;
+        let mut record = vec![Raw::new(0u128); bytes.div_ceil(size_of::<Raw>())];
         let mut min_remaining = vec![0i16; capacity];
         let mut max_remaining = vec![0i16; capacity];
         pass.forms = forms::generate(&cfg, |shape, arg1, min, max| {
@@ -458,6 +581,9 @@ impl Engine<'_> {
                 checks,
                 machine: self.machine,
                 stack: self.stack,
+                index: self.index.cast(),
+                matching: unsafe { &mut *self.matching.cast::<Matching>() },
+                record: &mut record,
             };
             let generated = walker.children::<N>(0, 0);
             pass.generated += generated;

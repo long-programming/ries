@@ -1,4 +1,5 @@
 //! Paged ordered index and address-stable storage for native-precision expressions.
+use crate::{scalar::Machine, stack::Raw};
 use std::{
     cmp::Ordering,
     ffi::c_void,
@@ -8,7 +9,6 @@ use std::{
 };
 
 pub(super) type Expr = *mut c_void;
-type Compare = unsafe extern "C" fn(Expr, Expr) -> i32;
 type Id = u32;
 const NONE: Id = Id::MAX;
 const WIDTH: usize = 32;
@@ -148,7 +148,7 @@ pub struct ExprIndex {
     children: Pool<[Id; WIDTH + 1]>,
     root: Id,
     depth: u32,
-    compare: Compare,
+    value_bytes: usize,
     remaining: Option<usize>,
 }
 
@@ -204,14 +204,13 @@ impl ExprIndex {
         Some(())
     }
 
-    fn cmp(&self, a: Slot, b: Slot) -> Ordering {
+    fn cmp(a: Slot, b: Slot, compare: impl Fn(Expr, Expr) -> Ordering) -> Ordering {
         if a.hint < b.hint {
             Ordering::Less
         } else if a.hint > b.hint {
             Ordering::Greater
         } else {
-            // SAFETY: Both the retained record and the current candidate are live.
-            unsafe { (self.compare)(a.expr, b.expr) }.cmp(&0)
+            compare(a.expr, b.expr)
         }
     }
 
@@ -244,7 +243,13 @@ impl ExprIndex {
         }
     }
 
-    unsafe fn insert(&mut self, mut value: Slot, used: usize, out: &mut Neighbors) -> Option<i32> {
+    unsafe fn insert(
+        &mut self,
+        mut value: Slot,
+        used: usize,
+        out: &mut Neighbors,
+        compare: impl Fn(Expr, Expr) -> Ordering + Copy,
+    ) -> Option<i32> {
         if self.root == NONE {
             self.root = self.page(false)?;
             self.depth = 1;
@@ -258,7 +263,7 @@ impl ExprIndex {
         let mut id = self.root;
         loop {
             let p = &self.pages[id];
-            let pos = match p.slots[..p.len].binary_search_by(|&s| self.cmp(s, value)) {
+            let pos = match p.slots[..p.len].binary_search_by(|&s| Self::cmp(s, value, compare)) {
                 Ok(i) => {
                     out.near[0] = p.slots[i].expr;
                     return Some(0);
@@ -278,7 +283,7 @@ impl ExprIndex {
             let child = self.children[p.children][pos];
             if self.pages[child].len == WIDTH {
                 self.split(id, pos, child)?;
-                match self.cmp(value, self.pages[id].slots[pos]) {
+                match Self::cmp(value, self.pages[id].slots[pos], compare) {
                     Ordering::Greater => {
                         id = self.children[self.pages[id].children][pos + 1];
                     }
@@ -295,12 +300,32 @@ impl ExprIndex {
     }
 }
 
+// Retain the native value, a binary64 slope, then NUL-terminated symbols.
+// Keep the original per-record padding so the memory budget counts the same
+// number of records in both precision modes.
+fn layout(value_bytes: usize, max_len: usize) -> (usize, usize) {
+    let alignment = (1usize << value_bytes.trailing_zeros()).max(align_of::<f64>());
+    let stride = (value_bytes + size_of::<f64>() + max_len + 1).next_multiple_of(alignment);
+    (stride, alignment)
+}
+
 /// # Safety
-/// bytes is writable. stride and alignment describe a nonempty native record
-/// supported by malloc. The comparator orders live native records.
+/// The initialized machine selects the precision. bytes must be writable.
 #[no_mangle]
 pub unsafe extern "C" fn ries_index_new(
-    compare: Compare,
+    machine: &Machine,
+    max_len: usize,
+    block_bytes: usize,
+    limit: usize,
+    bytes: *mut usize,
+) -> *mut ExprIndex {
+    let n = machine.native_bytes;
+    let (stride, alignment) = layout(n, max_len);
+    allocate(n, stride, alignment, block_bytes, limit, bytes)
+}
+
+unsafe fn allocate(
+    value_bytes: usize,
     stride: usize,
     alignment: usize,
     block_bytes: usize,
@@ -326,7 +351,7 @@ pub unsafe extern "C" fn ries_index_new(
         children: Pool::new(),
         root: NONE,
         depth: 0,
-        compare,
+        value_bytes,
         remaining: Some(usize::MAX),
     }))
 }
@@ -343,6 +368,7 @@ impl ExprIndex {
         expr: Expr,
         used: usize,
         available: usize,
+        compare: impl Fn(Expr, Expr) -> Ordering + Copy,
     ) -> (i32, Neighbors) {
         let mut result = Neighbors {
             near: [ptr::null_mut(); NEAR * 2],
@@ -350,7 +376,7 @@ impl ExprIndex {
             reserved: 0,
         };
         self.remaining = Some(available);
-        let status = self.insert(Slot { hint, expr }, used, &mut result);
+        let status = self.insert(Slot { hint, expr }, used, &mut result, compare);
         result.reserved = self.reserved();
         (
             status.unwrap_or(if self.remaining.is_none() { -2 } else { -1 }),
@@ -364,7 +390,7 @@ impl ExprIndex {
 #[no_mangle]
 pub unsafe extern "C" fn ries_index_visit(
     index: *const ExprIndex,
-    visit: Option<unsafe extern "C" fn(Expr, usize)>,
+    visit: Option<unsafe extern "C" fn(&Raw, f64, *const u8, usize)>,
 ) -> u32 {
     let index = &*index;
     if let Some(visit) = visit {
@@ -375,7 +401,9 @@ pub unsafe extern "C" fn ries_index_visit(
             while id != NONE {
                 let p = &index.pages[id];
                 for s in &p.slots[..p.len] {
-                    visit(s.expr, n);
+                    let v = s.expr.cast::<Raw>().read_unaligned();
+                    let dx = s.expr.byte_add(index.value_bytes).cast::<f64>();
+                    visit(&v, dx.read_unaligned(), dx.add(1).cast(), n);
                     n += 1;
                 }
                 id = p.next;
@@ -397,21 +425,28 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    unsafe extern "C" fn compare(a: Expr, b: Expr) -> i32 {
-        (*a.cast::<i32>()).cmp(&*b.cast::<i32>()) as i32
+    fn compare(a: Expr, b: Expr) -> Ordering {
+        unsafe { (*a.cast::<i32>()).cmp(&*b.cast::<i32>()) }
+    }
+
+    #[test]
+    fn precision_specific_records_include_terminator_and_padding() {
+        assert_eq!(layout(8, 21), (40, 8));
+        assert_eq!(layout(16, 21), (48, 16));
+        assert_eq!(layout(16, 24), (64, 16));
     }
 
     #[test]
     fn full_arena_accepts_duplicates_and_retries_after_a_budget_stop() {
         // Each block fits one aligned record. No additional page is needed.
-        let mut index =
-            unsafe { Box::from_raw(ries_index_new(compare, 16, 16, 32, usize::MAX, &mut 0)) };
+        let mut index = unsafe { Box::from_raw(allocate(4, 16, 16, 32, usize::MAX, &mut 0)) };
         let mut insert = |mut key: i32, budget| unsafe {
             index.probe(
                 0.0,
                 ptr::from_mut(&mut key).cast(),
                 size_of::<i32>(),
                 budget,
+                compare,
             )
         };
         let (status, first) = insert(1, usize::MAX);
@@ -437,8 +472,8 @@ mod tests {
         let values: Vec<i32> = (-4096..4096).collect();
         let mut map = BTreeMap::new();
         let mut index = unsafe {
-            Box::from_raw(ries_index_new(
-                compare,
+            Box::from_raw(allocate(
+                4,
                 size_of::<i32>(),
                 align_of::<i32>(),
                 128,
@@ -450,8 +485,15 @@ mod tests {
             let value = &values[(i * 4051) % 8192];
             let key = *value;
             let expr = ptr::from_ref(value).cast_mut().cast();
-            let (inserted, Neighbors { near, stored, .. }) =
-                unsafe { index.probe((key / 64) as f64, expr, size_of::<i32>(), usize::MAX) };
+            let (inserted, Neighbors { near, stored, .. }) = unsafe {
+                index.probe(
+                    (key / 64) as f64,
+                    expr,
+                    size_of::<i32>(),
+                    usize::MAX,
+                    compare,
+                )
+            };
             if map.contains_key(&key) {
                 assert_eq!(inserted, 0);
                 assert_eq!(near[0], map[&key]);

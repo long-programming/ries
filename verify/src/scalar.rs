@@ -19,7 +19,7 @@ pub struct Machine {
     pub trig_restrict: i16,
     pub default_scale: u8,
     pub format: u8,
-    native_bytes: usize,
+    pub(crate) native_bytes: usize,
     math: Option<Math>,
     angle: Option<Angle>,
     pub trace: u8,

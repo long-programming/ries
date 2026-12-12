@@ -35,13 +35,15 @@ struct ries_checks {
   int16_t restriction, canon, find, side;
   const unsigned char *debug;
   long *exec_calls, *cv_calls;
-  void (*prune)(int, const uint8_t *, const struct ries_operand *);
-  int (*visit)(uint8_t *, int16_t, int16_t, const struct ries_operand *, int);
+  uint8_t **names;
+  int nominal;
+  void (*allocation_failure)(void);
 };
 struct ries_engine {
   struct ries_checks checks;
   const struct ries_machine *machine;
   struct ries_stack *stack;
+  void *index, *matching;
 };
 struct ries_evaluation {
   const struct ries_machine *machine;
