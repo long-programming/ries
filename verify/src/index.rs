@@ -17,28 +17,34 @@ const CHUNK: usize = 64;
 
 #[derive(Clone, Copy)]
 struct Slot {
-    hint: f64,
+    hint: f32,
     expr: Expr,
 }
-const EMPTY: Slot = Slot {
-    hint: 0.0,
-    expr: ptr::null_mut(),
-};
-
+#[repr(C)]
 struct Page {
-    slots: [Slot; WIDTH],
     len: usize,
-    children: Id,
+    hints: [f32; WIDTH],
+    children: [Id; WIDTH + 1],
     prev: Id,
+    exprs: [Expr; WIDTH],
     next: Id,
 }
 
 impl Page {
+    fn insert(&mut self, pos: usize, value: Slot) {
+        self.hints.copy_within(pos..self.len, pos + 1);
+        self.exprs.copy_within(pos..self.len, pos + 1);
+        self.hints[pos] = value.hint;
+        self.exprs[pos] = value.expr;
+        self.len += 1;
+    }
+
     fn empty() -> Self {
         Self {
-            slots: [EMPTY; WIDTH],
+            hints: [f32::INFINITY; WIDTH],
+            exprs: [ptr::null_mut(); WIDTH],
             len: 0,
-            children: NONE,
+            children: [NONE; WIDTH + 1],
             prev: NONE,
             next: NONE,
         }
@@ -47,13 +53,13 @@ impl Page {
 
 // Bounded increments avoid reallocating the entire index during a search.
 // Page IDs stay valid when the outer directory grows.
-struct Pool<T> {
-    blocks: Vec<Vec<T>>,
+struct Pages {
+    blocks: Vec<Vec<Page>>,
     len: usize,
     reserved: usize,
 }
 
-impl<T> Pool<T> {
+impl Pages {
     fn new() -> Self {
         Self {
             blocks: Vec::new(),
@@ -62,7 +68,7 @@ impl<T> Pool<T> {
         }
     }
 
-    fn push(&mut self, value: T, remaining: &mut Option<usize>) -> Option<Id> {
+    fn push(&mut self, remaining: &mut Option<usize>) -> Option<Id> {
         let id = Id::try_from(self.len).ok().filter(|&i| i != NONE)?;
         if self.blocks.last().is_none_or(|b| b.len() == CHUNK) {
             let cap = self.blocks.capacity();
@@ -71,7 +77,7 @@ impl<T> Pool<T> {
             } else {
                 0
             };
-            let growth = extra * size_of::<Vec<T>>() + CHUNK * size_of::<T>();
+            let growth = extra * size_of::<Vec<Page>>() + CHUNK * size_of::<Page>();
             *remaining = remaining.as_ref()?.checked_sub(growth);
             (*remaining)?;
             let mut block = Vec::new();
@@ -80,20 +86,20 @@ impl<T> Pool<T> {
             self.reserved += growth;
             self.blocks.push(block);
         }
-        self.blocks.last_mut()?.push(value);
+        self.blocks.last_mut()?.push(Page::empty());
         self.len += 1;
         Some(id)
     }
 }
 
-impl<T> Index<Id> for Pool<T> {
-    type Output = T;
-    fn index(&self, id: Id) -> &T {
+impl Index<Id> for Pages {
+    type Output = Page;
+    fn index(&self, id: Id) -> &Page {
         &self.blocks[id as usize / CHUNK][id as usize % CHUNK]
     }
 }
-impl<T> IndexMut<Id> for Pool<T> {
-    fn index_mut(&mut self, id: Id) -> &mut T {
+impl IndexMut<Id> for Pages {
+    fn index_mut(&mut self, id: Id) -> &mut Page {
         &mut self.blocks[id as usize / CHUNK][id as usize % CHUNK]
     }
 }
@@ -147,8 +153,7 @@ impl Drop for Arena {
 
 pub struct ExprIndex {
     arena: Arena,
-    pages: Pool<Page>,
-    children: Pool<[Id; WIDTH + 1]>,
+    pages: Pages,
     root: Id,
     depth: u32,
     pub(super) value_bytes: usize,
@@ -162,29 +167,56 @@ pub(super) struct Neighbors {
 }
 
 impl ExprIndex {
-    fn page(&mut self, internal: bool) -> Option<Id> {
-        let mut page = Page::empty();
-        if internal {
-            page.children = self.children.push([NONE; WIDTH + 1], &mut self.remaining)?;
-        }
-        self.pages.push(page, &mut self.remaining)
+    fn page(&mut self) -> Option<Id> {
+        self.pages.push(&mut self.remaining)
     }
 
-    // Split a full child underneath a non-full parent. Leaf separators are
-    // borrowed from the first value in the right page; internal ones move up.
-    fn split(&mut self, parent: Id, pos: usize, left: Id) -> Option<()> {
+    // Only split on a new key in a full leaf. If its parent also needs
+    // space, the promoted separator moves the later children to its right.
+    fn split(&mut self, left: Id, path: &[(Id, usize)]) -> Option<Id> {
         let mid = WIDTH / 2;
-        let lc = self.pages[left].children;
-        let right = self.page(lc != NONE)?;
-        let first = mid + usize::from(lc != NONE);
+        let (parent, pos) = if let Some((&(parent, pos), rest)) = path.split_last() {
+            if self.pages[parent].len == WIDTH {
+                let right = self.split(parent, rest)?;
+                if pos > mid {
+                    (right, pos - mid - 1)
+                } else {
+                    (parent, pos)
+                }
+            } else {
+                (parent, pos)
+            }
+        } else {
+            let root = self.page()?;
+            self.pages[root].children[0] = left;
+            (root, 0)
+        };
+        let internal = self.pages[left].children[0] != NONE;
+        let Some(right) = self.page() else {
+            if path.is_empty() {
+                self.pages.blocks.last_mut()?.pop();
+                self.pages.len -= 1;
+            }
+            return None;
+        };
+        if path.is_empty() {
+            self.root = parent;
+            self.depth += 1;
+        }
+        let first = mid + usize::from(internal);
         let count = WIDTH - first;
-        let sep = self.pages[left].slots[mid];
+        let sep = Slot {
+            hint: self.pages[left].hints[mid],
+            expr: self.pages[left].exprs[mid],
+        };
         for i in 0..count {
-            self.pages[right].slots[i] = self.pages[left].slots[first + i];
+            self.pages[right].hints[i] = self.pages[left].hints[first + i];
+            self.pages[right].exprs[i] = self.pages[left].exprs[first + i];
         }
         self.pages[right].len = count;
         self.pages[left].len = mid;
-        if lc == NONE {
+        self.pages[left].hints[mid..].fill(f32::INFINITY);
+        if !internal {
             let next = self.pages[left].next;
             self.pages[right].prev = left;
             self.pages[right].next = next;
@@ -193,28 +225,15 @@ impl ExprIndex {
                 self.pages[next].prev = right;
             }
         } else {
-            let rc = self.pages[right].children;
             for i in 0..=count {
-                self.children[rc][i] = self.children[lc][first + i];
+                self.pages[right].children[i] = self.pages[left].children[first + i];
             }
         }
         let p = &mut self.pages[parent];
-        self.children[p.children].copy_within(pos + 1..p.len + 1, pos + 2);
-        self.children[p.children][pos + 1] = right;
-        p.slots.copy_within(pos..p.len, pos + 1);
-        p.slots[pos] = sep;
-        p.len += 1;
-        Some(())
-    }
-
-    fn cmp(a: Slot, b: Slot, compare: impl Fn(Expr, Expr) -> Ordering) -> Ordering {
-        if a.hint < b.hint {
-            Ordering::Less
-        } else if a.hint > b.hint {
-            Ordering::Greater
-        } else {
-            compare(a.expr, b.expr)
-        }
+        p.children.copy_within(pos + 1..p.len + 1, pos + 2);
+        p.children[pos + 1] = right;
+        p.insert(pos, sep);
+        Some(right)
     }
 
     fn adjacent(&self, page: Id, pos: usize, out: &mut [Expr; NEAR * 2]) {
@@ -229,7 +248,7 @@ impl ExprIndex {
                 slot = self.pages[left].len;
             }
             slot -= 1;
-            *p = self.pages[left].slots[slot].expr;
+            *p = self.pages[left].exprs[slot];
         }
         let mut right = page;
         let mut slot = pos;
@@ -241,7 +260,7 @@ impl ExprIndex {
                 }
                 slot = 0;
             }
-            *p = self.pages[right].slots[slot].expr;
+            *p = self.pages[right].exprs[slot];
             slot += 1;
         }
     }
@@ -254,51 +273,53 @@ impl ExprIndex {
         compare: impl Fn(Expr, Expr) -> Ordering + Copy,
     ) -> Option<i32> {
         if self.root == NONE {
-            self.root = self.page(false)?;
+            self.root = self.page()?;
             self.depth = 1;
-        } else if self.pages[self.root].len == WIDTH {
-            let root = self.page(true)?;
-            self.children[self.pages[root].children][0] = self.root;
-            self.split(root, 0, self.root)?;
-            self.root = root;
-            self.depth += 1;
         }
+        // Each non-root branch has at least WIDTH/2 children. A deeper
+        // tree would require more leaves than we can address with Id.
+        const LEVELS: usize = (Id::BITS / (WIDTH / 2).ilog2()) as usize;
+        let mut path = [(NONE, 0); LEVELS];
+        let mut depth = 0;
         let mut id = self.root;
         loop {
             let p = &self.pages[id];
-            let pos = match p.slots[..p.len].binary_search_by(|&s| Self::cmp(s, value, compare)) {
-                Ok(i) => {
-                    out.near[0] = p.slots[i].expr;
-                    return Some(0);
-                }
-                Err(i) => i,
-            };
-            if p.children == NONE {
-                value.expr = self.arena.store(value.expr, used, &mut self.remaining)?;
-                out.stored = value.expr;
-                self.adjacent(id, pos, &mut out.near);
-                let p = &mut self.pages[id];
-                p.slots.copy_within(pos..p.len, pos + 1);
-                p.slots[pos] = value;
-                p.len += 1;
-                return Some(1);
-            }
-            let child = self.children[p.children][pos];
-            if self.pages[child].len == WIDTH {
-                self.split(id, pos, child)?;
-                match Self::cmp(value, self.pages[id].slots[pos], compare) {
-                    Ordering::Greater => {
-                        id = self.children[self.pages[id].children][pos + 1];
-                    }
+            // Count strictly smaller projections across a fixed, vectorizable
+            // span. Infinity padding never counts, even for overflowing hints.
+            // Compare ties in native precision, including signed zeros.
+            let mut pos = p
+                .hints
+                .iter()
+                .map(|&s| u32::from(s < value.hint))
+                .sum::<u32>() as usize;
+            while pos < p.len && p.hints[pos] == value.hint {
+                match compare(p.exprs[pos], value.expr) {
+                    Ordering::Less => pos += 1,
+                    Ordering::Greater => break,
                     Ordering::Equal => {
-                        out.near[0] = self.pages[id].slots[pos].expr;
+                        out.near[0] = p.exprs[pos];
                         return Some(0);
                     }
-                    Ordering::Less => id = child,
                 }
-            } else {
-                id = child;
             }
+            if p.children[0] != NONE {
+                path[depth] = (id, pos);
+                depth += 1;
+                id = p.children[pos];
+                continue;
+            }
+            if p.len == WIDTH {
+                let right = self.split(id, &path[..depth])?;
+                if pos > WIDTH / 2 {
+                    id = right;
+                    pos -= WIDTH / 2;
+                }
+            }
+            value.expr = self.arena.store(value.expr, used, &mut self.remaining)?;
+            out.stored = value.expr;
+            self.adjacent(id, pos, &mut out.near);
+            self.pages[id].insert(pos, value);
+            return Some(1);
         }
     }
 }
@@ -357,8 +378,7 @@ unsafe fn allocate(
             bytes: block_bytes,
             reserved: 0,
         },
-        pages: Pool::new(),
-        children: Pool::new(),
+        pages: Pages::new(),
         root: NONE,
         depth: 0,
         value_bytes,
@@ -368,7 +388,7 @@ unsafe fn allocate(
 
 impl ExprIndex {
     pub(super) fn reserved(&self) -> usize {
-        size_of::<Self>() + self.pages.reserved + self.children.reserved + self.arena.reserved
+        size_of::<Self>() + self.pages.reserved + self.arena.reserved
     }
 
     // The caller supplies a live record with at most one arena stride of bytes.
@@ -386,7 +406,15 @@ impl ExprIndex {
             reserved: 0,
         };
         self.remaining = Some(available);
-        let status = self.insert(Slot { hint, expr }, used, &mut result, compare);
+        let status = self.insert(
+            Slot {
+                hint: hint as f32,
+                expr,
+            },
+            used,
+            &mut result,
+            compare,
+        );
         result.reserved = self.reserved();
         (
             status.unwrap_or(if self.remaining.is_none() { -2 } else { -1 }),
@@ -409,9 +437,9 @@ pub unsafe fn ries_index_visit(
             let mut n = 0;
             while id != NONE {
                 let p = &index.pages[id];
-                for s in &p.slots[..p.len] {
-                    let v = s.expr.cast::<Raw>().read_unaligned();
-                    let dx = s.expr.byte_add(index.value_bytes).cast::<f64>();
+                for &expr in &p.exprs[..p.len] {
+                    let v = expr.cast::<Raw>().read_unaligned();
+                    let dx = expr.byte_add(index.value_bytes).cast::<f64>();
                     visit(
                         v,
                         dx.read_unaligned(),
@@ -437,6 +465,28 @@ pub unsafe fn ries_index_free(index: *mut ExprIndex) {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    #[test]
+    fn duplicate_in_full_root_needs_no_split_or_budget() {
+        let mut index = unsafe { Box::from_raw(allocate(4, 4, 4, 1024, usize::MAX, &mut 0)) };
+        let mut insert = |mut key: i32, budget| unsafe {
+            index.probe(
+                f64::from(key),
+                ptr::from_mut(&mut key).cast(),
+                size_of::<i32>(),
+                budget,
+                compare,
+            )
+        };
+        for key in 0..WIDTH as i32 {
+            assert_eq!(insert(key, usize::MAX).0, 1);
+        }
+        let reserved = index.reserved();
+        let (status, duplicate) =
+            unsafe { index.probe(0.0, ptr::from_mut(&mut 0i32).cast(), 4, 0, compare) };
+        assert_eq!(status, 0);
+        assert_eq!(index.depth, 1);
+        assert_eq!(duplicate.reserved, reserved);
+    }
 
     fn compare(a: Expr, b: Expr) -> Ordering {
         unsafe { (*a.cast::<i32>()).cmp(&*b.cast::<i32>()) }
@@ -515,15 +565,15 @@ mod tests {
             let value = &values[(i * 4051) % 8192];
             let key = *value;
             let expr = ptr::from_ref(value).cast_mut().cast();
-            let (inserted, Neighbors { near, stored, .. }) = unsafe {
-                index.probe(
-                    (key / 64) as f64,
-                    expr,
-                    size_of::<i32>(),
-                    usize::MAX,
-                    compare,
-                )
+            // Exercise overflow, underflow and rounding to the same f32.
+            let hint = match key.abs() {
+                0..=1023 => f64::from(key) * 1e-200,
+                1024..=2047 => f64::from(key.signum()) + f64::from(key) * 1e-12,
+                2048..=3071 => f64::from(key / 64),
+                _ => f64::from(key) * 1e200,
             };
+            let (inserted, Neighbors { near, stored, .. }) =
+                unsafe { index.probe(hint, expr, size_of::<i32>(), usize::MAX, compare) };
             if map.contains_key(&key) {
                 assert_eq!(inserted, 0);
                 assert_eq!(near[0], map[&key]);
