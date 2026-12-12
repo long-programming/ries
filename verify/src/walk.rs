@@ -21,7 +21,7 @@ pub struct Checks<'a> {
     pub cv_calls: *mut c_long,
     pub names: &'a [*mut u8],
     pub nominal: i32,
-    pub allocation_failure: extern "C" fn() -> !,
+    pub allocation_failure: fn() -> !,
 }
 
 impl Checks<'_> {
@@ -249,7 +249,7 @@ impl Walker<'_, '_> {
             0,
             digits,
         );
-        (self.matching.reports.emit)(text.as_ptr(), text.len());
+        (self.matching.reports.emit)(text.as_bytes());
     }
 
     #[cold]
@@ -501,7 +501,10 @@ fn form_trace(message: String) {
 }
 
 impl Engine<'_> {
-    pub fn generate(&mut self, alphabet: &Alphabet, target: i16, lhs: bool) -> Pass {
+    /// # Safety
+    /// Keep the index, verifier, counters and all CLI names live and exclusive
+    /// to this single-threaded search for the duration of each pass.
+    pub unsafe fn generate(&mut self, alphabet: &Alphabet, target: i16, lhs: bool) -> Pass {
         self.checks.side = if lhs { 2 } else { 1 };
         native_precision!(
             self.machine,

@@ -64,7 +64,7 @@ pub unsafe fn finish() {
             max + 1,
             (max + 1) * 4
         );
-        emit(sizes.as_ptr(), sizes.len());
+        emit(sizes.as_bytes());
         printf(
             c"init_num: nominal %d digits, usable %d\ninit_num: ulps are %g, %g ; kmbm=%g\n"
                 .as_ptr(),

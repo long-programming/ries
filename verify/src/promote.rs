@@ -68,7 +68,7 @@ pub struct Promotion<'a> {
     pub wide: bool,
     pub favor_rhs: bool,
     pub emit: Output,
-    pub finish: unsafe extern "C" fn(i32) -> !,
+    pub finish: unsafe fn(i32) -> !,
 }
 
 impl Promotion<'_> {
@@ -95,7 +95,7 @@ impl Promotion<'_> {
             "(Stopping now because the next search allocation would exceed the {}-byte limit, with {} bytes reserved.)\n",
             self.memory_limit, self.state.reserved.get()
         );
-        (self.emit)(message.as_ptr(), message.len());
+        (self.emit)(message.as_bytes());
         (self.finish)(0)
     }
 
@@ -120,7 +120,7 @@ impl Promotion<'_> {
     }
     pub(super) unsafe fn show(&self, input: &[u8]) {
         let text = self.render(input, 2, 0).text;
-        (self.emit)(text.as_ptr(), text.len());
+        (self.emit)(&text);
     }
 
     unsafe fn solve<N: Real>(

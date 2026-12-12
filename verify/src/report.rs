@@ -2,7 +2,7 @@
 use std::ffi::{c_char, c_int, CStr};
 use std::io::Write;
 
-pub(super) type Output = extern "C" fn(*const u8, usize);
+pub(super) type Output = fn(&[u8]);
 
 unsafe extern "C" {
     fn snprintf(out: *mut c_char, n: usize, format: *const c_char, ...) -> c_int;
@@ -81,7 +81,7 @@ pub(super) fn print_match(
         write!(line, "{:<22}", format!("(1 part in {ratio})")).unwrap();
     }
     writeln!(line, " {{{}}}", cost).unwrap();
-    (row.emit)(line.as_ptr(), line.len());
+    (row.emit)(&line);
 }
 
 pub struct Legend {
@@ -244,7 +244,7 @@ pub unsafe fn print_summary(
     if let Some(stats) = stats {
         stats.print(&mut out);
     }
-    emit(out.as_ptr(), out.len());
+    emit(&out);
 }
 
 pub fn print_progress(generated: f64, seconds: f64, emit: Output) {
@@ -253,7 +253,7 @@ pub fn print_progress(generated: f64, seconds: f64, emit: Output) {
         count(generated, 11),
         number(seconds, c"%.*f", 3)
     );
-    emit(msg.as_ptr(), msg.len());
+    emit(msg.as_bytes());
 }
 
 pub fn print_help(emit: Output) {
@@ -274,7 +274,7 @@ Target value is required and may be any number. Options include:
 
 There are many more options; get the full manual at mrob.com/ries
 ";
-    emit(text.as_ptr(), text.len());
+    emit(text);
 }
 
 pub fn print_version(
@@ -315,12 +315,12 @@ pub fn print_version(
     }
     if let Some(details) = math_details {
         out.push(b'\n');
-        emit(out.as_ptr(), out.len());
+        emit(&out);
         out.clear();
         details();
     }
     out.extend(b"\nRIES is provided under the GPL license v3. Source code at mrob.com/ries\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n");
-    emit(out.as_ptr(), out.len());
+    emit(&out);
 }
 
 #[cfg(test)]

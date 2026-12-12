@@ -78,10 +78,11 @@ extern "C" {
     static machine: Machine;
 }
 
-pub(crate) extern "C" fn emit(text: *const u8, size: usize) {
-    if size != 0 {
+// Keep byte-oriented symbol names on the same buffered stream as printf.
+pub(crate) fn emit(text: &[u8]) {
+    for chunk in text.chunks(c_int::MAX as usize) {
         unsafe {
-            libc::printf(c"%.*s".as_ptr(), size as c_int, text);
+            printf(c"%.*s".as_ptr(), chunk.len() as c_int, chunk.as_ptr());
         }
     }
 }
@@ -118,7 +119,7 @@ pub(super) unsafe fn evaluate() {
     }
 }
 
-unsafe extern "C" fn print_index_value(value: *const c_void, dx: f64, expr: *const u8, n: usize) {
+unsafe fn print_index_value(value: *const c_void, dx: f64, expr: *const u8, n: usize) {
     printf(
         c"%8zu %10s {%3d} = ".as_ptr(),
         n,
@@ -132,7 +133,7 @@ unsafe extern "C" fn print_index_value(value: *const c_void, dx: f64, expr: *con
     libc::putchar(10);
 }
 
-extern "C" fn allocation_failure() -> ! {
+fn allocation_failure() -> ! {
     unsafe {
         eprintln!(
             "{}: Out of memory",
@@ -168,7 +169,7 @@ unsafe fn init_index(reports: &Promotion) {
     reports.reserve(bytes);
 }
 
-pub(super) unsafe extern "C" fn print_end(code: c_int) -> ! {
+pub(super) unsafe fn print_end(code: c_int) -> ! {
     let outcome = &*std::ptr::addr_of!(OUTCOME);
     let Search {
         lhs: l,

@@ -4,10 +4,10 @@ use std::mem::MaybeUninit;
 
 #[repr(C, align(16))]
 #[derive(Copy, Clone)]
-pub struct Raw(pub [MaybeUninit<u8>; 16]);
+pub struct Raw(pub(crate) [MaybeUninit<u8>; 16]);
 
 impl Raw {
-    pub fn new<T: Copy>(v: T) -> Self {
+    pub(crate) fn new<T: Copy>(v: T) -> Self {
         const {
             assert!(size_of::<T>() <= 16);
         }
@@ -46,7 +46,7 @@ pub struct Position {
 pub struct Stack<'a> {
     values: Box<[Operand]>,
     history: Box<[Position]>,
-    pub action_len: usize,
+    pub(crate) action_len: usize,
     capacity: usize,
     max_saved: usize,
     max_actions: usize,
@@ -106,7 +106,7 @@ impl<'a> Stack<'a> {
         self.history[self.action_len] = Position { top, depth };
     }
     #[inline]
-    pub fn push(&mut self, value: Operand) -> Result<(), i16> {
+    pub(crate) fn push(&mut self, value: Operand) -> Result<(), i16> {
         let Position { depth, .. } = self.position(self.action_len);
         if usize::from(depth) == self.capacity {
             return Err(-16);
@@ -157,7 +157,7 @@ impl<'a> Stack<'a> {
     }
 
     #[inline]
-    pub fn restore(&mut self, start: usize) {
+    pub(crate) fn restore(&mut self, start: usize) {
         if self.trace.is_some() {
             for i in (start + 1..=self.action_len).rev() {
                 let push = usize::from(self.position(i).top) == i;

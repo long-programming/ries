@@ -45,13 +45,11 @@ fn tag(code: c_int) -> &'static CStr {
         .unwrap_or(c"none")
 }
 
-#[no_mangle]
-pub extern "C" fn err_string(code: i16) -> *const c_char {
+pub fn err_string(code: i16) -> *const c_char {
     error(code).as_ptr()
 }
 
-#[no_mangle]
-pub extern "C" fn tagname(code: c_int) -> *const c_char {
+pub fn tagname(code: c_int) -> *const c_char {
     tag(code).as_ptr()
 }
 
@@ -78,7 +76,7 @@ pub(crate) fn eval_step(
     line.push(b' ');
     line.extend(tag(type_tag).to_bytes());
     line.push(b'\n');
-    emit(line.as_ptr(), line.len());
+    emit(&line);
 }
 
 pub(crate) fn eval_heading(expr: &[u8], x: &str, digits: c_int, emit: Output) {
@@ -92,7 +90,7 @@ pub(crate) fn eval_heading(expr: &[u8], x: &str, digits: c_int, emit: Output) {
         spaces(&mut out, (digits as usize + 6).saturating_sub(x.len()));
     }
     out.push(b'\n');
-    emit(out.as_ptr(), out.len());
+    emit(&out);
 }
 
 pub(crate) fn eval_result(
@@ -130,7 +128,7 @@ pub(crate) fn eval_result(
         }
     }
     out.extend(b"\n\n");
-    emit(out.as_ptr(), out.len());
+    emit(&out);
 }
 
 pub fn target_banner(target: &str, digits: c_int, emit: Output) {
@@ -144,7 +142,7 @@ pub fn target_banner(target: &str, digits: c_int, emit: Output) {
         (digits + 6).saturating_sub(t.len()) + 2 + 31_usize.saturating_sub(digits),
     );
     out.extend(b"mrob.com/ries\n\n");
-    emit(out.as_ptr(), out.len());
+    emit(&out);
 }
 
 pub fn search_exhausted(
@@ -166,7 +164,7 @@ pub fn search_exhausted(
     if default_margin != 0 {
         text.push_str("  target too big or small for k_vanished_dx (use --derivative-margin)\n");
     }
-    emit(text.as_ptr(), text.len());
+    emit(text.as_bytes());
 }
 
 pub fn search_advice(
@@ -209,7 +207,7 @@ pub fn search_advice(
             .unwrap();
         }
     }
-    emit(out.as_ptr(), out.len());
+    emit(&out);
 }
 
 pub(super) fn stop(p: &crate::Promotion, exact: bool, close: bool) -> bool {
@@ -231,6 +229,6 @@ pub(super) fn stop(p: &crate::Promotion, exact: bool, close: bool) -> bool {
         _ => return false,
     };
     let text = format!("  (Stopping now because {reason})\n");
-    (p.emit)(text.as_ptr(), text.len());
+    (p.emit)(text.as_bytes());
     true
 }

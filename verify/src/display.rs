@@ -4,7 +4,7 @@ use std::ffi::{c_char, CStr};
 const REV_SUB: u8 = 1;
 const REV_DIV: u8 = 2;
 const REV_POW: u8 = 4;
-pub(super) type Trace = extern "C" fn(*const u8, usize);
+pub(super) type Trace = fn(&[u8]);
 
 #[repr(C)]
 pub struct Symbols {
@@ -75,7 +75,7 @@ fn preprocess(
             other => other,
         }));
         log.extend(b"]\n");
-        emit(log.as_ptr(), log.len());
+        emit(&log);
     }
     out
 }

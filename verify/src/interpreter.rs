@@ -61,7 +61,9 @@ impl Evaluation<'_> {
         );
     }
 
-    pub fn argument(&mut self, expr: &CStr, cost: i16) {
+    /// # Safety
+    /// Symbol names must remain valid C strings throughout evaluation.
+    pub unsafe fn argument(&mut self, expr: &CStr, cost: i16) {
         let m = self.machine;
         let digits = self.digits;
         let render = |raw| {
@@ -81,7 +83,8 @@ impl Evaluation<'_> {
         let result = native_precision!(m, N, self.evaluate::<N>(expr, None));
         messages::eval_result(bytes, result, cost, self.digits, self.emit, render);
     }
-    pub fn evaluate<N: Real>(
+
+    pub(crate) fn evaluate<N: Real>(
         &mut self,
         expr: &CStr,
         x: Option<&Raw>,
