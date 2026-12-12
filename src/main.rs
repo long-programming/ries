@@ -1,6 +1,8 @@
 //! RIES process entry and search-mode dispatch.
+mod search;
 mod settings;
 mod symbols;
+mod timing;
 use libc::{c_char, c_int};
 use ries_verify::cli::{Cli, Command};
 use std::{process::ExitCode, ptr};
@@ -13,7 +15,6 @@ extern "C" {
     fn ries_show_symbols();
     fn ries_prepare_target_tags();
     fn ries_evaluate_argument(expression: *mut u8);
-    fn ries_engine_search() -> c_int;
 }
 
 // Some native operations exit immediately. Release loaded profiles on those
@@ -26,6 +27,7 @@ extern "C" fn close_cli() {
 }
 
 unsafe fn run(args: &[*mut c_char]) -> c_int {
+    timing::ries_elapsed();
     ries_engine_begin(args[0]);
     if args.len() < 2 {
         ries_missing_target();
@@ -55,7 +57,7 @@ unsafe fn run(args: &[*mut c_char]) -> c_int {
         ries_missing_target();
         return 1;
     }
-    ries_engine_search()
+    search::run()
 }
 
 #[cfg(unix)]
