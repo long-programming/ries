@@ -455,10 +455,7 @@ fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(),
                 right.tag = NONE;
                 let v = a.math(b'A', b, m);
                 if dx {
-                    let err = unsafe { (m.angle)(&a.pack(), &b.pack(), da, db, &mut d) };
-                    if err != 0 {
-                        return Err(err as i16);
-                    }
+                    d = a.slope(b, da, db, m)?;
                 }
                 v
             }

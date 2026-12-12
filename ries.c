@@ -3512,6 +3512,8 @@ See OEIS[A30178].
 
 -----------------------------------------------------------------------------*/
 
+#if !defined(__linux__) || !defined(__GLIBC__) || !defined(__x86_64__) || defined(__ILP32__) || defined(RIES_USE_SA_M64) || (!defined(RIES_NATIVE_F64) && !defined(RIES_NATIVE_X87))
+#define RIES_PLATFORM_MATH
 /* Native double and long double atan2 functions.
 
 The man page for atan2 doesn't specify its behaviour when both arguments
@@ -3527,90 +3529,6 @@ long double arctan2l(long double a, long double b)
   if ((a == 0) && (b == 0)) { return 0; }
   return atan2l(a,b);
 }
-
-/*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Notes on transcendental functions:
-
-   sinh
-   sinh(x) = (e^x - e^-x) / 2
-
-   complex natural logarithm
-   cln(z) = ln(cabs(z)) + phase(z) i
-
-   complex exponential
-   cexp(z) = exp(a) (cos b + i sin b)
-
-   complex sine (and sinh)
-   csin(z) = (cexp(i z) - cexp(-i z)) / 2i
-   csin(i z) == i csinh(z)
-
-   csin(z) = (cexp(i z) - cexp(-i z)) / 2i
-           = (cexp(ai - b) - cexp(b - ai)) / 2i
-           = (e^-b (cos a + i sin a) - e^b (cos a - i sin a)) / 2i
-           = (e^-b cos a + i e^-b sin a - e^b cos a + i e^b sin a) / 2i
-           = i 1/2 e^-b cos a - 1/2 e^-b sin a - i 1/2 e^b cos a - 1/2 e^b sin a
-   a + bi  = i 1/2 e^-b cos a - 1/2 e^-b sin a - i 1/2 e^b cos a - 1/2 e^b sin a
-
-   a       =  - 1/2 e^-b sin a - 1/2 e^b sin a
-        bi = i 1/2 e^-b cos a - i 1/2 e^b cos a
-
-   a = - 1/2 e^-b sin a - 1/2 e^b sin a = - sin a cosh b
-   b =   1/2 e^-b cos a - 1/2 e^b cos a = - cos a sinh b
-
-   b = - cos a (e^b - e^-b)/2
-   b 2 / (e^-b - e^b) = - cos a
-   -2 b / (e^-b - e^b) = cos a
-   2 b / (e^b - e^-b) = cos a
-   a = 2 pi K + cos' (2 b / (e^b - e^-b))
-
-   a = - sin a (e^b + e^-b)/2
-   -1 = sin(a)/a (e^b + e^-b)/2
-   -2/(e^b + e^-b) = sin(a)/a
-   - bell(b) = sin(a)/a
-   b = +/- bell' (-sin(a)/a)   [defined only when sin(a)/a < 0]
-
-   +/- bell'(-sin(a)/a) = - cos a sinh(+/- bell'(sin(a)/a))
-
-   2 pi K + cos' (2 b / (e^b - e^-b)) = - cosh b sqrt(1 - (2 b / (e^b - e^-b))^2)
-
-
-
-   More elaborate functions follow. These are the ones that do not
-   come directly out of the closure of the simple operators + - * / ^ v
-   (as is the case for log, exp, sin and cos and their related functions)
-   but from new concepts such as the integral of a function, etc.
-   This includes the standard distribution, the Gamma function,
-   Bessel functions, etc.
-
-
-Gamma function and generalized factorial: most notes and source
-have now been moved to msal_math64.c
-
-
-   binomial coefficients
-   The binomial coefficient "n over k" is:
-
-   bincoef(n,k) = n! / ((n-k)! k!)
-     = exp(lngamma(n) - (lngamma(n-k) + lngamma(k)))
-
-
-Riemann Zeta function: see the implementation in .../zeta/ken-takusagawa
-
-
-Jacobi elliptic functions:
-    Jacobi amplitude am(u,k)  inverse of the Elliptic Integral of the First Kind
-                              (in MMa: JacobiAmplitude[u, k^2])
-    sn(u, k) = sin(am(u, k))
-    cn(u, k) = cos(am(u, k))
-    dn(u, k) = = sqrt(1-(k sn(u,k))^2) = d/du am(u, k)
-
-  Two versions are in function-sources.txt; see also:
-    http://en.wikipedia.org/wiki/Theta_function
-    http://code.google.com/p/elliptic/source/browse/trunk/ellipj.m
-    http://sourceforge.net/projects/asymptote/forums/forum/409349/topic/4725092
-
- */
 
 /* The scalar adapter preserves the selected libm (including msal) and
    serves native long-double representations without a direct Rust backend. */
@@ -3657,6 +3575,8 @@ static int angle_slope(const union ries_raw *left, const union ries_raw *right,
   return cross != 0 && *out == 0 ? ERR_EXEC_ZERO_DERIV : 0;
 }
 
+#endif
+
 static void trace_exec(unsigned char op, int do_dx, const struct ries_operand *left,
                        const struct ries_operand *right, const struct ries_operand *result)
 {
@@ -3700,7 +3620,10 @@ static void trace_exec(unsigned char op, int do_dx, const struct ries_operand *l
 }
 
 struct ries_machine machine = {
-  .math = native_math, .angle_slope = angle_slope, .native_bytes = sizeof(ries_val),
+#ifdef RIES_PLATFORM_MATH
+  .math = native_math, .angle_slope = angle_slope,
+#endif
+  .native_bytes = sizeof(ries_val),
 #if defined(RIES_NATIVE_F64)
   .format = (sizeof(ries_val) == sizeof(double))
 #elif defined(RIES_NATIVE_X87)
