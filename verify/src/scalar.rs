@@ -51,7 +51,7 @@ impl Machine {
         if self.format == 1 {
             size_of::<f64>()
         } else {
-            size_of::<Extended>()
+            Extended::STORED_BYTES
         }
     }
     pub const fn mantissa_bits(&self) -> i32 {

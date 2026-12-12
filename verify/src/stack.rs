@@ -105,7 +105,7 @@ impl<'a> Stack<'a> {
         self.action_len += 1;
         self.history[self.action_len] = Position { top, depth };
     }
-    #[inline]
+    #[inline(always)]
     pub(crate) fn push(&mut self, value: Operand) -> Result<(), i16> {
         let Position { depth, .. } = self.position(self.action_len);
         if usize::from(depth) == self.capacity {
@@ -123,7 +123,7 @@ impl<'a> Stack<'a> {
         Ok(())
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn pop(&mut self) -> Result<Operand, i16> {
         let Position { top, depth } = self.position(self.action_len);
         if depth == 0 {

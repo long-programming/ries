@@ -20,3 +20,7 @@ ries-verify = { path = "verify" }
 
 [build-dependencies]
 shlex = "2"
+
+# Set CARGO_PROFILE_RELEASE_STRIP=none to keep symbols for profiling.
+[profile.release]
+strip = "symbols"

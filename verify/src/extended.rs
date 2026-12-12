@@ -15,6 +15,8 @@ pub struct Extended {
 }
 
 impl Extended {
+    // repr(C) places six bytes of trailing padding after the x87 fields.
+    pub const STORED_BYTES: usize = 10;
     pub const BITS: u32 = 64;
 
     pub fn principal_w(self) -> Option<Self> {
