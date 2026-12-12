@@ -2754,11 +2754,6 @@ variants. */
 
 #define RIES_VERSION "2026 May 06"
 
-/* Default search level. For backwards compatibility, the -l option adds
-   a number to the DEFAULT_LEV_BASE value. Without a -l option, it acts as if
-   -l was given with the parameter DEFAULT_LEV_ADJ. */
-#define DEFAULT_LEV_BASE 2.0
-#define DEFAULT_LEV_ADJ 2.0
 
 /* Maximum number of matches to output. Changed with --max-matches or -n */
 #define DEFAULT_MAX_MATCHES 100
@@ -3186,7 +3181,7 @@ s16 g_addsym_seq;
 
 char * g_argv0;    /* Set to argv[0] by main for use by sudden death errors */
 
-double g_levadj;   /* -l option or default DEFAULT_LEV_ADJ */
+extern double g_levadj;   /* -l adjustment to the default search level */
 
 static unsigned long long pair_comparisons;
 static struct ries_index *value_index;
@@ -3194,7 +3189,7 @@ static size_t index_reserved, search_reserved, search_limit = SIZE_MAX;
 
 static struct ries_search search;
 
-double tlevel;     /* The maximum level (depth) of the search. The search
+extern double tlevel;     /* The maximum level (depth) of the search. The search
                       ends when LHS + RHS > tlevel */
 
 static const char *g_target_text;
@@ -3217,38 +3212,38 @@ ries_val exec_x;   /* the value exec() uses for 'x' symbol (differs from
 
 b001 got_exact;
 stats_count g_num_matches;
-stats_count g_max_matches;
+extern stats_count g_max_matches;
 
 sym_attr_block sym_attrs[SYMBOL_RANGE];
 s16    weight_base;              /* weight per symbol for expression
                                     complexity score */
-b001 x_lhs_only;              /* true if symbol 'x' should only be on
+extern b001 x_lhs_only;              /* true if symbol 'x' should only be on
                                     LHS (this is not necessarily the same as
                                     "-Ox" because there can be multiple x's
                                     in an LHS) */
 char * g_anagram = 0;            /* A string of digits used for solving
                                     "four 4's" and similar problems. */
-b001 g_no_cv_simplify;
-b001 g_one_sided;
-b001 g_solve_for_x;
+extern b001 g_no_cv_simplify;
+extern b001 g_one_sided;
+extern b001 g_solve_for_x;
 #define LINELEFT_INIT (79-2)
 
 int used_atan1;
 int used_atan2;
 
-b001 S_option;
-b001 NOS_options;
-b001 g_show_ss;
-b001 g_reported_exhaustion;
+extern b001 S_option;
+extern b001 NOS_options;
+extern b001 g_show_ss;
+extern b001 g_reported_exhaustion;
 
-ries_tgs g_restrict_subexpr; /* Set e.g. to TYPE_RAT by -r option */
-ries_tgs g_restrict_exponents; /* Set e.g. to TYPE_RAT by -a option */
-ries_tgs g_restrict_trig_args;
+extern ries_tgs g_restrict_subexpr; /* Set e.g. to TYPE_RAT by -r option */
+extern ries_tgs g_restrict_exponents; /* Set e.g. to TYPE_RAT by -a option */
+extern ries_tgs g_restrict_trig_args;
 
-b001 g_relative_x;  /* true if X values should be given relative to T */
-b001 g_wide_output; /* true if wide output mode is selected (perhaps
+extern b001 g_relative_x;  /* true if X values should be given relative to T */
+extern b001 g_wide_output; /* true if wide output mode is selected (perhaps
                           a bitmask in the future, but not yet) */
-b001 g_explicit_multiply; /* Always show '*' symbol for multiplication */
+extern b001 g_explicit_multiply; /* Always show '*' symbol for multiplication */
 
 #define MAX_SEFT_POP 20
 _Static_assert(MAX_SEFT_POP <= 32, "symbol selection uses a 32-bit mask");
@@ -3311,10 +3306,10 @@ ries_dif k_d_ninf;
 
 ries_dif k_precision_ulp = 0.0;
 ries_dif k_min_best_match = 1.0e-15;
-ries_dif k_max_match_dist = -0.01; /* Default is to scale by 0.01 of the target
+extern ries_dif k_max_match_dist; /* Default is to scale by 0.01 of the target
                                     value */
 ries_dif g_init_match_dist;
-b001 g_match_all_digits = B_FALSE;
+extern b001 g_match_all_digits;
 
 ries_dif k_sig_loss = 0.01;
 
@@ -3327,8 +3322,8 @@ ries_dif k_prune_deriv = 1.0e-10;
 ries_dif k_newton_settled = 1.0e-15;
 
 ries_dif g_min_matchsize = 0;
-b001 g_exact_exit = B_FALSE;
-b001 g_refinement = B_TRUE;
+extern b001 g_exact_exit;
+extern b001 g_refinement;
 
 ries_dif p_ovr;
 ries_dif n_ovr;
@@ -3418,7 +3413,7 @@ stats_count g_ne;
 long insert_count;
 stats_count prune_count;
 long mem_used_KiB;
-int out_expr_format;
+extern int out_expr_format;
 #define OF_POSTFIX 0
 #define OF_CONDENSED 1
 #define OF_NORMAL 2
@@ -3480,13 +3475,13 @@ static unsigned char debug_flags[128];
 
 /* -------------- variables used for special commands --------------------- */
 
-s16 g_enable_output;  /* Enable normal ries output */
-s16 g_eval_expr;
+extern s16 g_enable_output;  /* Enable normal ries output */
+extern s16 g_eval_expr;
 
 /* For the --find.expression command */
 #define MAX_FIND_EXPR 16
-s16 g_num_find_expr;
-symbol * g_find_expr[MAX_FIND_EXPR];
+extern s16 g_num_find_expr;
+extern symbol *g_find_expr[MAX_FIND_EXPR];
 
 
 /* -------------- prototypes ---------------------------------------------- */
@@ -3579,13 +3574,11 @@ void init_symbol_names(void);
 void allsyms_set(s16 n, int include_x);
 void somesyms_set(symbol * s, s16 n);
 void set_anagram(char * anagram);
-void init1(void);
 void init2(void);
 void set_restrict_rat(void);
 void set_restrict_alg(int restrict_trig);
 void validate_types(void);
 ries_tgs guess_valtype(ries_val v);
-int main(int nargs, char *argv[]);
 
 /* -------------- functions ----------------------------------------------- */
 
@@ -3720,6 +3713,7 @@ void ries_to_digits(ries_val x, char *s, int *expn, int *sign, int precision)
     }
     for (i = 0; i < precision; i++)
       s[i] = '0';
+    s[precision] = 0;
     return;
   }
 
@@ -3991,8 +3985,8 @@ time_flt gettime(void)
   return(t_now - tod_start);
 }
 
-time_flt g_min_memory;
-time_flt g_max_memory;
+extern time_flt g_min_memory;
+extern time_flt g_max_memory;
 time_flt g_avg_alloc_rate, g_good_alloc_rate;
 time_flt memstat_when;
 long memstat_where, rate_where;
@@ -5867,7 +5861,7 @@ void defsym_used(symbol *expr)
   while (*expr) sym_attrs[*expr++].def_needed = 1;
 }
 
-int g_allow_slow_message;
+extern int g_allow_slow_message;
 
 void print_end(int exit_code)
 {
@@ -6530,7 +6524,7 @@ s16    g_dbg_side;
 #define CANONVAL_RECIPROCAL 2
 #define CANONVAL_DIV2       4
 #define CANONVAL_MUL2       8
-int g_canon_ops;
+extern int g_canon_ops;
 
 /*
 
@@ -7347,86 +7341,15 @@ void set_anagram(char * anagram)
   }
 } /* End of set.anagram */
 
-/* init1() sets defaults (anything that can be overridden or changed by
-   command-line arguments) */
-void init1(void);
-void init1(void)
+/* Initialize native symbol overrides before Rust applies command options. */
+static void init_options(void)
 {
-  s16 i;
-
-  inittime();
-
-  g_enable_output = 1;
-
-  for(i=0; i<MAX_FIND_EXPR; i++) {
-    g_find_expr[i] = 0;
-  }
-  g_num_find_expr = 0;
-  g_eval_expr = 0;
-
-  /* There are four command-line options for specifying the symbolset:
-     -S, -O, -E, and -N. -S means "use only these symbols"; -O means "use
-     at most one of these per expression"; -E and -N enable and disable
-     certain symbols without affecting any others.
-
-     Initially all symbols are enabled except 'W'. While scanning the
-     command-line, when any of these symbolset-selection arguments is
-     encountered they cause the sa.alwd fields (FKA an array "sym_allowed")
-     to be modified. sa.alwd speficies how many of each symbol is
-     allowed in each expression. -N changes the sa.alwd value to 0,
-     -O sets it to 1, -E and -S set it to MAX_ELEN, and -S also sets all
-     other symbols' sa.alwd value to 0.
-
-     These are done in the order the options are given. (In earlier versions of
-     RIES, there were only the options -S, -N and -O; their parameters
-     were remembered until all command-line options were parsed, and then
-     they were handled as if they had been given in the order: -N, then
-     -O, then -S).
-  */
-  for(i=0; i<SYMBOL_RANGE; i++) {
-    sym_attrs[i].preempt_weight = -1;
-  }
+  for (int i = 0; i < SYMBOL_RANGE; ++i) { sym_attrs[i].preempt_weight = -1; }
   allsyms_set(MAX_ELEN, 1);
-  somesyms_set((symbol *) "W", 0);
-  S_option = B_FALSE;
-  NOS_options = B_FALSE;
-  g_show_ss = B_FALSE;
-  x_lhs_only = B_FALSE;
-  g_no_cv_simplify = B_FALSE;
-  g_one_sided = B_FALSE;
-  g_solve_for_x = B_FALSE;
-  g_reported_exhaustion = B_FALSE;
-  g_refinement = B_TRUE;
-  g_max_matches = DEFAULT_MAX_MATCHES;
-
-  /* Set default serach level */
-  g_levadj = DEFAULT_LEV_ADJ;
-  tlevel = DEFAULT_LEV_BASE + g_levadj;
-
-  g_restrict_subexpr = TYPE_NONE;
-  g_restrict_exponents = TYPE_NONE;
-  g_restrict_trig_args = TYPE_NONE;
-  g_relative_x = B_TRUE;
-  g_wide_output = B_FALSE;
-  g_explicit_multiply = B_FALSE;
-  out_expr_format = OF_NORMAL;
+  somesyms_set((symbol *)"W", 0);
   init_symbol_names();
-
-  /* 20120105: without cv.simplify, canon reduction is a bit of a nuisance,
-  /  so it is disabled by default right now.
-  /  In the future we might set it back to:
-  /    CANONVAL_NEGATE | CANONVAL_RECIPROCAL | CANONVAL_DIV2 | CANONVAL_MUL2 */
-  g_canon_ops = 0;
-
-  memset(debug_flags, 0, sizeof(debug_flags));
-
-  g_allow_slow_message = 1;
-
-  g_min_memory = 0;
-  g_max_memory = 1.0e20;
-
   g_target = 1.0;
-} /* End of init1 */
+}
 
 /* Post-arguments initialization: All the command-line arguments have been
    detected; now we proceed to initialize globals that depend on arguments */
@@ -7675,7 +7598,7 @@ void init2(void)
   }
 } /* End of init.2() */
 
-int g_got_target;
+extern int g_got_target;
 
 /* The Rust parser supplies a validated, NUL-terminated decimal and the
    position of its last mantissa digit. Keep both conversions native so
@@ -7757,13 +7680,6 @@ void set_restrict_alg(int restrict_trig)
   }
 } /* End of set.restrict_alg */
 
-static struct ries_cli *cli;
-
-static void free_cli(void)
-{
-  ries_cli_free(cli);
-}
-
 /* Preserve the precision and scanf grammar of the current native build. */
 static ries_val native_option_value(const struct ries_command *command)
 {
@@ -7778,7 +7694,7 @@ static ries_val native_option_value(const struct ries_command *command)
 
 /* Rust resolves spelling, order and operands. Apply each option immediately
    to the live search settings, including native long-double conversions. */
-static void apply_option(const struct ries_command *command)
+void ries_apply_option(const struct ries_command *command)
 {
   enum ries_option option = command->option;
   char *spelling = command->spelling, *value = command->value;
@@ -7787,21 +7703,10 @@ static void apply_option(const struct ries_command *command)
   int modifier = command->modifier;
 
   switch (option) {
-    case AnyExponents: g_restrict_exponents = TYPE_NONE; return;
-    case AnySubexpressions: g_restrict_subexpr = TYPE_NONE; return;
-    case AnyTrigArgs: g_restrict_trig_args = TYPE_NONE; return;
-    case CanonReduction: {
-      if (value) {
-        g_canon_ops = modifier;
-      } else {
-        printf("%s: --canon-reduction requires a set of reduction types, "
-            "e.g. 'nr25'\n"
-            "\n", g_argv0);
-        goto usage;
-      }
-      return;
-    }
-    case CanonSimplify: g_no_cv_simplify = B_FALSE; return;
+    default: abort(); /* Already handled by Rust. */
+    case CanonReduction:
+      printf("%s: --canon-reduction requires a set of reduction types, e.g. 'nr25'\n\n", g_argv0);
+      goto usage;
     case DerivativeMargin: {
       double t = command->number;
       if (t < 0) {
@@ -7844,13 +7749,6 @@ static void apply_option(const struct ries_command *command)
       }
       return;
     }
-    case ExplicitMultiply: g_explicit_multiply = B_TRUE; return;
-    case MatchAllDigits: {
-      g_match_all_digits = B_TRUE;
-      k_max_match_dist = -0.01; /* This will be calculated from the target
-                                   by init.2 */
-      return;
-    }
     case MaxEquateValue: {
       ries_val t = native_option_value(command);
       if (t <= g_min_equ_val) {
@@ -7879,9 +7777,6 @@ static void apply_option(const struct ries_command *command)
       }
       return;
     }
-    case MaxMatches:
-      g_max_matches = (stats_count)command->number;
-      return;
     case InsufficientMatches:
       printf("%s: -n or --max-matches argument should be 1 or more.\n"
              "examples:  -n7  or  --max-matches 7\n\n", g_argv0);
@@ -7961,10 +7856,6 @@ static void apply_option(const struct ries_command *command)
           g_min_memory);
       return;
     }
-    case NoCanonSimplify: g_no_cv_simplify = B_TRUE; return;
-    case NoRefinement: g_refinement = 0; return;
-    case NoSlowMessages: g_allow_slow_message = 0; return;
-    case NoSolveForX: g_solve_for_x = B_FALSE; return;
     case NumericAnagram: {
       if (value) {
         /* Remember the selected anagram string, we test this later */
@@ -7979,9 +7870,6 @@ static void apply_option(const struct ries_command *command)
       }
       return;
     }
-    case OneSided: g_one_sided = B_TRUE; return;
-    case RationalExponents: g_restrict_exponents = TYPE_RAT; return;
-    case RationalTrigArgs: g_restrict_trig_args = TYPE_RAT; return;
     case RelativeRoots: {
       /* Show "x = T + epsilon" rather than absolute values  */
       if (g_match_all_digits) {
@@ -8073,15 +7961,9 @@ static void apply_option(const struct ries_command *command)
       }
       return;
     }
-    case TrySolveForX: g_solve_for_x = B_TRUE; return;
     case Version: {
       show_version(value);
       exit(0);
-      return;
-    }
-    case WideOutput: {
-      g_wide_output = B_TRUE;
-      g_relative_x = B_TRUE;
       return;
     }
     case AlgebraicSubexpressions: {
@@ -8126,14 +8008,9 @@ static void apply_option(const struct ries_command *command)
       somesyms_set((symbol *) (value), MAX_ELEN); /* +2 skips "-E" */
       return;
     }
-    case Format: {
-      if (modifier < 0) {
-        printf("%s: -F requires an output format from 0 to 3.\n\n", g_argv0);
-        goto usage;
-      }
-      out_expr_format = modifier;
-      return;
-    }
+    case Format:
+      printf("%s: -F requires an output format from 0 to 3.\n\n", g_argv0);
+      goto usage;
     case IntegerSubexpressions: {
       /* Integer subexpressions */
       g_restrict_subexpr = TYPE_INT;
@@ -8144,10 +8021,6 @@ static void apply_option(const struct ries_command *command)
       }
       return;
     }
-    case Level:
-      g_levadj = command->number;
-      tlevel = DEFAULT_LEV_BASE + g_levadj;
-      return;
     case LiouvillianSubexpressions: {
       /* We have "-el", a bare "-l", or "--liou..." without the "--"; in
          either case this means we want to restrict to Liouvillian roots */
@@ -8364,68 +8237,37 @@ ries_tgs guess_valtype(ries_val v)
   return TGMIN(TYPE_RAT, g_restrict_subexpr);
 } /* End of guess.valtype */
 
-/* The caller sets exec_x before evaluating the requested list of expressions. */
-void ries_evaluate_argument(symbol *expr)
+void ries_engine_begin(char *program)
 {
-  char value[100] = {0};
-  ries_val v;
-  ries_dif dx = 0;
-  ries_tgs tag = 0;
-  s16 sp = 0, err;
-  int cost = 0;
-  if (symstrsym(expr, 'x')) ries_spfg(value, sizeof(value), 0, k_usable_digits, exec_x);
-  ries_eval_heading(expr, value, k_usable_digits, write_output);
-  err = eval(expr, &v, &dx, &tag, &sp, 1);
-  if (!err && sp == 0) {
-    ries_spfg(value, sizeof(value), 0, k_usable_digits, v);
-    cost = complexity(expr);
-  }
-  ries_eval_result(expr, value, dx, tag, err, sp, cost, k_usable_digits, write_output);
-}
-
-int main(int nargs, char *argv[])
-{
-  stats_count genf;
-  ries_val tgt_to_print;
-  stats_count lim_gentotal;
-
   validate_types();
   ieee_paranoia();
   init_formats();
+  g_argv0 = program;
+  inittime();
+  init_options();
+}
 
-  g_argv0 = argv[0];  /* Used in various sudden-death printf's */
+void ries_missing_target(void)
+{
+  printf("%s: Please specify a target number.\n\n", g_argv0);
+  brief_help();
+  print_end(1);
+}
 
-  init1();
-
-  g_got_target = 0;
-
-  if (nargs > 1) {
-    struct ries_command command;
-    cli = ries_cli_new((size_t)nargs - 1, argv + 1);
-    atexit(free_cli);
-    while (ries_cli_next(cli, &command)) { apply_option(&command); }
-  } else {
-    printf("%s: Please specify a target number.\n"
-      "\n", g_argv0);
-    brief_help();
-    print_end(1);
-  }
-
-  /* init the evaluation system */
-  init2();
-
-  /* Execute the '-S' command */
-  if (g_show_ss) {
-    show_symset();
-    /* We exit because the main purpose of a bare -S is to learn the weights.
-       However the user may have expected more, so we explain the necessary
-       -S syntax. */
-    printf("%s: %s", g_argv0,
+void ries_show_symbols(void)
+{
+  show_symset();
+  printf("%s: %s", g_argv0,
 "Exiting now (to do an equation search, omit '-S' or include\n"
 "  symbol names, for example: 'ries 3.14159 -S123456789+/')\n");
-    exit(0);
-  }
+}
 
+#ifdef _WIN32
+void ries_windows_arguments(int *count, char ***args) { *count = __argc; *args = __argv; }
+#endif
+
+void ries_prepare_target_tags(void)
+{
   if (g_got_target) {
     g_targ_tags = guess_valtype(g_target);
   }
@@ -8451,19 +8293,31 @@ int main(int nargs, char *argv[])
 
   /* printf("sym_attrs['p'].sa_alwd == %d\n", sym_attrs['p'].sa_alwd); */
 
-  /* Execute the --eval-expression option */
-  if (g_eval_expr && g_num_find_expr) {
-    exec_x = g_target;
-    for (int i = 0; i < g_num_find_expr; i++) ries_evaluate_argument(g_find_expr[i]);
-    exit(0);
-  }
+}
 
-  if (g_got_target == 0) {
-    printf("%s: Please specify a target number.\n"
-      "\n", g_argv0);
-    brief_help();
-    print_end(1);
+void ries_evaluate_argument(symbol *expr)
+{
+  char value[100] = {0};
+  ries_val v;
+  ries_dif dx = 0;
+  ries_tgs tag = 0;
+  s16 sp = 0, err;
+  int cost = 0;
+  exec_x = g_target;
+  if (symstrsym(expr, 'x')) ries_spfg(value, sizeof(value), 0, k_usable_digits, exec_x);
+  ries_eval_heading(expr, value, k_usable_digits, write_output);
+  err = eval(expr, &v, &dx, &tag, &sp, 1);
+  if (!err && sp == 0) {
+    ries_spfg(value, sizeof(value), 0, k_usable_digits, v);
+    cost = complexity(expr);
   }
+  ries_eval_result(expr, value, dx, tag, err, sp, cost, k_usable_digits, write_output);
+}
+
+int ries_engine_search(void)
+{
+  stats_count genf, lim_gentotal;
+  ries_val tgt_to_print;
 
   /* -i option is of no use when X isn't an integer, because X is a
    * subexpression of all LHS's; demote to rational.*/

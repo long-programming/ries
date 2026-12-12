@@ -4,7 +4,7 @@ RIES searches for equations whose solutions approximate a given number. This rep
 
 ## Build and run
 
-On Linux, build with Make, a C compiler, Rust and Cargo. Cargo builds the locked GMP and MPFR dependencies on the first build.
+On Linux, build with Make, a C compiler, Rust and Cargo. Cargo builds the Rust command-line executable, the native search engine, and the locked GMP and MPFR dependencies. You can also run it directly with `cargo run --release -p ries -- <arguments>`. Add `--features double` before `--` to select double precision.
 
 ```sh
 make

@@ -1,0 +1,84 @@
+//! Process-wide settings shared with the native search during its migration.
+#![allow(non_upper_case_globals)]
+use libc::c_int;
+use ries_verify::cli::{Command, OptionId::*};
+
+macro_rules! settings {
+    ($ty:ty; $($name:ident = $default:expr),+ $(,)?) => { $(
+        #[no_mangle]
+        pub static mut $name: $ty = $default;
+    )+ };
+}
+settings!(c_int;
+    x_lhs_only = 0,
+    g_no_cv_simplify = 0,
+    g_one_sided = 0,
+    g_solve_for_x = 0,
+    S_option = 0,
+    NOS_options = 0,
+    g_show_ss = 0,
+    g_reported_exhaustion = 0,
+    g_relative_x = 1,
+    g_wide_output = 0,
+    g_explicit_multiply = 0,
+    g_match_all_digits = 0,
+    g_exact_exit = 0,
+    g_refinement = 1,
+    g_allow_slow_message = 1,
+    out_expr_format = 2,
+    g_canon_ops = 0,
+    g_got_target = 0,
+);
+settings!(i16;
+    g_restrict_subexpr = 0,
+    g_restrict_exponents = 0,
+    g_restrict_trig_args = 0,
+    g_enable_output = 1,
+    g_eval_expr = 0,
+    g_num_find_expr = 0,
+);
+settings!(f64;
+    g_levadj = 2.0,
+    tlevel = 4.0,
+    g_max_matches = 100.0,
+    k_max_match_dist = -0.01,
+    g_min_memory = 0.0,
+    g_max_memory = 1.0e20,
+);
+#[no_mangle]
+pub static mut g_find_expr: [*mut u8; 16] = [std::ptr::null_mut(); 16];
+
+pub unsafe fn apply(command: &Command) -> bool {
+    match command.option {
+        AnyExponents => g_restrict_exponents = 0,
+        AnySubexpressions => g_restrict_subexpr = 0,
+        AnyTrigArgs => g_restrict_trig_args = 0,
+        CanonSimplify => g_no_cv_simplify = 0,
+        ExplicitMultiply => g_explicit_multiply = 1,
+        MatchAllDigits => {
+            g_match_all_digits = 1;
+            k_max_match_dist = -0.01;
+        }
+        MaxMatches => g_max_matches = command.number,
+        NoCanonSimplify => g_no_cv_simplify = 1,
+        NoRefinement => g_refinement = 0,
+        NoSlowMessages => g_allow_slow_message = 0,
+        NoSolveForX => g_solve_for_x = 0,
+        OneSided => g_one_sided = 1,
+        RationalExponents => g_restrict_exponents = 5,
+        RationalTrigArgs => g_restrict_trig_args = 5,
+        TrySolveForX => g_solve_for_x = 1,
+        WideOutput => {
+            g_wide_output = 1;
+            g_relative_x = 1;
+        }
+        Level => {
+            g_levadj = command.number;
+            tlevel = 2.0 + g_levadj;
+        }
+        Format if command.modifier >= 0 => out_expr_format = command.modifier,
+        CanonReduction if !command.value.is_null() => g_canon_ops = command.modifier,
+        _ => return false,
+    }
+    true
+}
