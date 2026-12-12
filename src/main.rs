@@ -1,6 +1,7 @@
 //! RIES process entry and search-mode dispatch.
 mod search;
 mod settings;
+mod symbols;
 mod timing;
 use libc::{c_char, c_int};
 use ries_verify::cli::{Cli, Command};
@@ -32,10 +33,11 @@ unsafe fn run(args: &[*mut c_char]) -> c_int {
         ries_missing_target();
         return 1;
     }
+    symbols::initialize();
     CLI = Box::into_raw(Box::new(Cli::new(&args[1..])));
     libc::atexit(close_cli);
     while let Some(command) = (*CLI).next_command() {
-        if !settings::apply(&command) {
+        if !settings::apply(&command) && !symbols::apply(&command) {
             ries_apply_option(&command);
         }
     }
