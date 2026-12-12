@@ -8,11 +8,8 @@ use ries_verify::{Bound, Decimal, InputError, Inputs, Machine};
 use std::ffi::CStr;
 use std::io::{self, Write};
 
-extern "C" {
-    static ries_math_details: Option<extern "C" fn()>;
-    static mut machine: Machine;
-}
-
+pub(crate) const INITIAL: Machine = Machine::new(cfg!(feature = "double"));
+pub(crate) static mut MACHINE: Machine = INITIAL;
 pub(crate) static mut INPUTS: Inputs = Inputs::EMPTY;
 #[allow(non_upper_case_globals)]
 pub(crate) static mut g_trig_scale_text: *const c_char = std::ptr::null();
@@ -20,7 +17,7 @@ pub(crate) static mut g_trig_scale_text: *const c_char = std::ptr::null();
 // Borrow the native state only for one option in the single-threaded parser.
 pub(crate) unsafe fn with_inputs<T>(apply: impl FnOnce(&mut Inputs, &mut Machine) -> T) -> T {
     let inputs = &raw mut INPUTS;
-    let native = &raw mut machine;
+    let native = &raw mut MACHINE;
     apply(&mut *inputs, &mut *native)
 }
 
@@ -73,7 +70,7 @@ pub unsafe fn finish() {
         with_inputs(|_, m| m.print_constants(k_nominal_digits as usize, emit));
     }
     let (pi_units, radians, zero) = with_inputs(|inputs, m| inputs.startup(m));
-    crate::symbols::register(pi_units, radians, ries_math_details.is_some());
+    crate::symbols::register(pi_units, radians);
     if zero {
         let mut err = io::stderr().lock();
         let _ = err.write_all(CStr::from_ptr(g_argv0).to_bytes());
@@ -135,7 +132,7 @@ pub unsafe fn apply(cmd: &Command, program: *mut c_char) {
             let profile = (!value.is_null()).then(|| CStr::from_ptr(value));
             let precision = if cfg!(feature = "double") { "double" } else { "long double" };
             ries_verify::print_version(precision, k_nominal_digits, k_usable_digits,
-                i32::from(MAX_ELEN), profile, ries_math_details, emit);
+                i32::from(MAX_ELEN), profile, emit);
             std::process::exit(0);
         }
         ShowWork => debug_flags[b's' as usize] = 1,

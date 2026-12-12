@@ -258,8 +258,8 @@ fn optional(text: Text) -> *const c_char {
     }
 }
 
-pub unsafe fn register(pi_units: bool, radians: bool, lambert: bool) {
-    if !lambert && sym_attrs[b'W' as usize].allowed != 0 {
+pub unsafe fn register(pi_units: bool, radians: bool) {
+    if sym_attrs[b'W' as usize].allowed != 0 {
         libc::printf(
             c"%s: The Lambert W function 'W' requires the stand-alone maths library.\n".as_ptr(),
             g_argv0,

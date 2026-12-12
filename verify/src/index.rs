@@ -399,10 +399,10 @@ impl ExprIndex {
 /// index is live. visit may inspect, but must not mutate, the native expressions or index.
 pub unsafe fn ries_index_visit(
     index: *const ExprIndex,
-    visit: Option<unsafe fn(*const c_void, f64, *const u8, usize)>,
+    visit: Option<impl FnMut(Raw, f64, &std::ffi::CStr, usize)>,
 ) -> u32 {
     let index = &*index;
-    if let Some(visit) = visit {
+    if let Some(mut visit) = visit {
         // The original root leaf remains the leftmost leaf across all splits.
         if index.root != NONE {
             let mut id = 0;
@@ -413,9 +413,9 @@ pub unsafe fn ries_index_visit(
                     let v = s.expr.cast::<Raw>().read_unaligned();
                     let dx = s.expr.byte_add(index.value_bytes).cast::<f64>();
                     visit(
-                        (&raw const v).cast(),
+                        v,
                         dx.read_unaligned(),
-                        dx.add(1).cast(),
+                        std::ffi::CStr::from_ptr(dx.add(1).cast()),
                         n,
                     );
                     n += 1;

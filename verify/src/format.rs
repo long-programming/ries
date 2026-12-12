@@ -1,44 +1,8 @@
 //! Extract decimal digits in the selected search precision and render the CLI notation.
 use crate::{
     native::powi,
-    scalar::{native_precision, Machine, Real},
-    stack::Raw,
+    scalar::{Machine, Real},
 };
-
-/// # Safety
-/// The value matches the selected native precision. The caller provides a
-/// separate writable buffer of length bytes, which may be uninitialized.
-#[no_mangle]
-pub unsafe extern "C" fn ries_format_native(
-    m: &Machine,
-    out: *mut u8,
-    length: i32,
-    sign: u8,
-    precision: i32,
-    value: &Raw,
-) {
-    if length <= 0 {
-        return;
-    }
-    let len = length as usize;
-    let text = if len < 8 {
-        "!".repeat(len - 1)
-    } else {
-        native_precision!(
-            m,
-            N,
-            render(
-                m,
-                N::load(*value, m),
-                len,
-                sign,
-                precision.clamp(1, 35) as usize
-            )
-        )
-    };
-    std::ptr::copy_nonoverlapping(text.as_ptr(), out, text.len());
-    out.add(text.len()).write(0);
-}
 
 pub(crate) fn render<N: Real>(
     m: &Machine,

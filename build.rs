@@ -1,25 +1,18 @@
-use std::{env, fs};
+use std::env;
 
 fn main() {
-    let mut build = cc::Build::new();
-    build.file("ries.c").warnings(false).opt_level(2);
-    let _ = build.try_flags_from_environment("CPPFLAGS");
-    if env::var_os("CARGO_FEATURE_DOUBLE").is_none() {
-        build.define("RIES_WANT_LDBL", None);
-    } else {
-        build.flag("-URIES_WANT_LDBL");
-    }
-    for entry in fs::read_dir("verify").unwrap() {
-        let path = entry.unwrap().path();
-        if matches!(path.extension().and_then(|s| s.to_str()), Some("h")) {
-            println!("cargo:rerun-if-changed={}", path.display());
+    // Honor projects that still pass the original preprocessor setting.
+    println!("cargo:rerun-if-env-changed=RIES_MAX_EXPRESSION_LENGTH");
+    for key in ["CPPFLAGS", "CFLAGS"] {
+        println!("cargo:rerun-if-env-changed={key}");
+        if env::var_os("RIES_MAX_EXPRESSION_LENGTH").is_none() {
+            for flag in env::var(key).unwrap_or_default().split_whitespace() {
+                if let Some(limit) = flag.strip_prefix("-DRIES_MAX_EXPRESSION_LENGTH=") {
+                    println!("cargo:rustc-env=RIES_MAX_EXPRESSION_LENGTH={limit}");
+                }
+            }
         }
     }
-    println!("cargo:rerun-if-changed=ries.c");
-    if std::path::Path::new("msal_math64.c").exists() {
-        println!("cargo:rerun-if-changed=msal_math64.c");
-    }
-    build.compile("ries_engine");
     for key in ["LDFLAGS", "LDLIBS"] {
         println!("cargo:rerun-if-env-changed={key}");
         for flag in shlex::split(&env::var(key).unwrap_or_default())

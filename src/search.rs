@@ -9,7 +9,7 @@ use ries_verify::{print_progress, search_advice, search_exhausted, Engine, Pass}
 use ries_verify::{print_summary, Legend, Outcome, Promotion, SearchStats};
 use ries_verify::{ries_index_free, ries_index_new, ries_index_visit, ExprIndex};
 use ries_verify::{Checks, Evaluation, Machine, Matching, Raw, Stack};
-use std::ffi::{c_void, CStr};
+use std::ffi::CStr;
 
 #[derive(Clone, Copy, Default)]
 struct Side {
@@ -72,11 +72,6 @@ fn finish_pass(
     }
 }
 
-extern "C" {
-    static ries_value_bytes: usize;
-    static machine: Machine;
-}
-
 // Keep byte-oriented symbol names on the same buffered stream as printf.
 pub(crate) fn emit(text: &[u8]) {
     for chunk in text.chunks(c_int::MAX as usize) {
@@ -93,11 +88,13 @@ unsafe fn complexity(expr: &CStr) -> i16 {
 }
 
 unsafe fn evaluation(show: bool) -> Evaluation<'static> {
+    // Parsing and any adjustment of the target have finished.
+    let machine = &*std::ptr::addr_of!(crate::options::MACHINE);
     let debug = &*std::ptr::addr_of!(debug_flags);
     let max_length = MAX_ELEN as usize;
     Evaluation {
-        machine: &machine,
-        stack: Stack::new(max_length, (debug[b'm' as usize] != 0).then_some(&machine)),
+        machine,
+        stack: Stack::new(max_length, (debug[b'm' as usize] != 0).then_some(machine)),
         symbols: &*std::ptr::addr_of!(display_symbols),
         max_length,
         debug,
@@ -118,14 +115,14 @@ pub(super) unsafe fn evaluate() {
     }
 }
 
-unsafe fn print_index_value(value: *const c_void, dx: f64, expr: *const u8, n: usize) {
+unsafe fn print_index_value(machine: &Machine, value: Raw, dx: f64, expr: &CStr, n: usize) {
     printf(
         c"%8zu %10s {%3d} = ".as_ptr(),
         n,
-        expr,
-        i32::from(complexity(CStr::from_ptr(expr.cast()))),
+        expr.as_ptr(),
+        i32::from(complexity(expr)),
     );
-    machine.print_value(*value.cast::<Raw>(), k_nominal_digits, true);
+    machine.print_value(value, k_nominal_digits, true);
     if dx != 0. {
         printf(c", dx = %.*g".as_ptr(), k_usable_digits - 8, dx);
     }
@@ -145,23 +142,22 @@ fn allocation_failure() -> ! {
 // Single-threaded CLI. A memory limit may stop a search before the first pass.
 static mut OUTCOME: Outcome = Outcome::empty();
 static mut SNAPSHOT: Option<Search> = None;
-#[allow(non_upper_case_globals)]
-static mut value_index: *mut ExprIndex = std::ptr::null_mut();
+static mut VALUE_INDEX: *mut ExprIndex = std::ptr::null_mut();
 
 // Both a complete search and an early stop release the same index.
 extern "C" fn free_index() {
-    unsafe { ries_index_free(value_index) }
+    unsafe { ries_index_free(VALUE_INDEX) }
 }
 unsafe fn init_index(reports: &Promotion) {
     let mut bytes = 0;
-    value_index = ries_index_new(
-        ries_value_bytes,
+    VALUE_INDEX = ries_index_new(
+        crate::options::INITIAL.value_bytes(),
         reports.max_len,
         BLOCK_BYTES,
         reports.remaining(),
         &mut bytes,
     );
-    if value_index.is_null() {
+    if VALUE_INDEX.is_null() {
         reports.full()
     }
     libc::atexit(free_index);
@@ -279,6 +275,7 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
     }
     init_index(&reports);
     let eval = evaluation(false);
+    let machine = eval.machine;
     let debug = eval.debug;
     let monitor = debug[b'M' as usize] != 0;
     let (min, max) = (*std::ptr::addr_of!(crate::options::INPUTS)).bounds();
@@ -307,12 +304,12 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
     };
     let mut engine = Engine {
         checks,
-        machine: &machine,
+        machine,
         stack: Stack::new(
             eval.max_length,
-            (debug[b'm' as usize] != 0).then_some(&machine),
+            (debug[b'm' as usize] != 0).then_some(machine),
         ),
-        index: value_index,
+        index: VALUE_INDEX,
         matching: Matching::new(
             eval,
             &mut reports,
@@ -374,12 +371,10 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
                 outcome.count.get() as c_long,
             );
             let depth = ries_index_visit(
-                value_index,
-                if debug_flags[b'0' as usize] != 0 {
-                    Some(print_index_value)
-                } else {
-                    None
-                },
+                VALUE_INDEX,
+                (debug_flags[b'0' as usize] != 0).then_some(|value, dx, expr: &CStr, n| {
+                    print_index_value(machine, value, dx, expr, n)
+                }),
             );
             printf(
                 c"Current tree stats:\n       Nodes: %ld\n  Page depth: %u\n".as_ptr(),
