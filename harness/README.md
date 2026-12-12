@@ -356,7 +356,9 @@ The component includes the C argument functions, startup calls, debug flag stora
 
 ## Rust search state and build settings
 
-Each invocation owns its settings, symbols, verifier and expression index. Early stops return through the search so that Rust drops those resources. The settings, display and interpreter modules forbid unsafe code. Low-level code still uses `unsafe` for argument parsing, C output, native arithmetic and packed index records.
+Each invocation owns its settings, symbols, verifier and expression index. Early stops return through the search so that Rust drops those resources. Profile arguments are read one word at a time and commands own their bytes. The index lends records to the matcher for the duration of a probe. Matching, root refinement, promotion, traversal, numeric operations and CLI diagnostics now forbid unsafe code. Low-level code still uses `unsafe` for packed storage, native arithmetic, number conversion and OS interfaces.
+
+The original matrix and both fuzz seeds above produced identical output in each precision mode before and after this safety refactor (`0d4dd3f` vs `7819e96`, 8,704 searches with `--strict`). The comparison excludes elapsed time.
 
 Both search modes use binary64 derivatives. The default expression length limit is 21 symbols. To change it, run `RIES_MAX_EXPRESSION_LENGTH=29 make`. The build also accepts `-DRIES_MAX_EXPRESSION_LENGTH=29` in `CPPFLAGS`.
 
@@ -367,5 +369,7 @@ Both search modes use binary64 derivatives. The default expression length limit 
 | Original C (`a50fa1f`) | 12,589 | 462,229 | 6,669 |
 | Rust before search state changes (`5871cfa`) | 8,161 | 268,386 | 7,568 |
 | Rust with per-search state (`e677af6`) | 8,168 | 272,445 | 7,613 |
+| Rust with tighter form bounds and residual retries (`2437ac5`) | 8,188 | 273,477 | 7,627 |
+| Rust with borrowed records and owned commands (`7819e96`) | 8,037 | 268,200 | 7,488 |
 
 The C count includes the historical header. Rust counts include the build script, verifier and both extended arithmetic backends. All counts exclude tests, the benchmark harness and third-party code.
