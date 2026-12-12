@@ -294,10 +294,19 @@ mod tests {
         let mut v = Verifier::new("1", false, Some("1")).unwrap();
         let radians = v.offset("x", "1IS", 0.).unwrap().to_f64();
         assert!((radians - (1f64.sin() - 1.0)).abs() < 1e-16);
-        for n in ["0.2", "-0.25", "20"] {
+        for n in [
+            "0.2",
+            "-0.25",
+            "-0.36787944117144232159552377016146",
+            "20",
+            "1e-300",
+            "1e300",
+            "1e4000",
+        ] {
             let z = Float::with_val(256, Float::parse(n).unwrap());
             let w = eval("xW", &z, None).unwrap();
-            assert!((w.clone() * w.exp() - z).abs() < 1e-60);
+            assert!(w >= -1);
+            assert!(((w.clone() * w.exp() - &z) / &z).abs() < 1e-60, "{n}");
         }
     }
 }
