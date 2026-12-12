@@ -2649,7 +2649,6 @@ all three have to be within 10^-6 of each other.
 #include <string.h>
 #include "verify/display.h"
 #include "verify/report.h"
-#include "verify/forms.h"
 #include <float.h>
 #include <stdint.h>
 #include <limits.h>
@@ -2737,8 +2736,6 @@ typedef int b001;
 /  for the statistics RIES keeps.                                         */
 typedef double stats_count;
 
-/* time_flt is a floating-point value used to hold a time measurement. */
-typedef double time_flt;
 
 /* SYMBOL_RANGE is the dimension of an array capable of storing one of
    each possible value of typedef symbol. */
@@ -2959,16 +2956,10 @@ const s16 ries_max_elen = MAX_ELEN;
 extern const char *g_argv0;
 
 
-uint64_t pair_comparisons;
-static struct ries_index *value_index;
-size_t search_reserved;
-static size_t search_limit = SIZE_MAX;
+extern struct ries_index *value_index;
+const size_t ries_value_bytes = sizeof(ries_val);
+const size_t ries_block_bytes = ALLOC_SIZE;
 
-struct ries_search search;
-
-
-
-extern const char *g_trig_scale_text;
 
 /* The command-line inputs are initialized by Rust before parsing. */
 extern struct { union ries_raw target, minimum, maximum, scale, cycles; } ries_inputs;
@@ -2977,10 +2968,8 @@ extern struct { union ries_raw target, minimum, maximum, scale, cycles; } ries_i
 #define g_max_equ_val (ries_inputs.maximum.v)
 #define k_sincos_arg_scale (ries_inputs.scale.v)
 #define k_sincos_max_arg (ries_inputs.cycles.v)
-extern ries_tgs g_targ_tags;
 
 extern sym_attr_block sym_attrs[SYMBOL_RANGE];
-extern int g_anagram;
 extern b001 g_no_cv_simplify;
 uint8_t used_atan;
 extern b001 S_option;
@@ -2992,19 +2981,18 @@ extern ries_tgs g_restrict_trig_args;
 extern b001 g_explicit_multiply; /* Always show '*' symbol for multiplication */
 
 int ries_register_symbols(int pi_units, int radians);
-void ries_print_weights(void);
 
-ries_val k_pi = (ries_val)3.14159265358979323846264338327950288419716L;
+#define k_pi (machine.constants[2].v)
 
 /* Constants that parametrize functions */
 
-b001 g_trig_scale_default;
+
 
 extern ries_dif k_precision_ulp, k_min_best_match;
 extern ries_dif k_max_match_dist; /* Default is to scale by 0.01 of the target
                                     value */
 extern ries_dif g_init_match_dist, k_vanished_dx, p_ovr;
-extern ries_dif k_sig_loss, k_derivative_margin;
+extern ries_dif k_sig_loss;
 
 /* Rust derives search and display limits from the configured ABI. */
 #ifdef RIES_VAL_LDBL
@@ -3013,16 +3001,10 @@ const int ries_mantissa_bits = LDBL_MANT_DIG;
 const int ries_mantissa_bits = DBL_MANT_DIG;
 #endif
 extern int k_nominal_digits, k_usable_digits;
-extern double rv_maxint;
 
 /* Variables used by the search algorithm */
 
-long mem_used_KiB;
-
-/* Counters used by the memory monitor to estimate how long it should have taken
-   us to use a given chunk of memory */
-long g_exec_calls;
-long g_cv_calls;
+extern long g_exec_calls, g_cv_calls;
 
 /* debugging options: */
 extern unsigned char debug_flags[128];
@@ -3075,8 +3057,6 @@ void msal_test_spfg(void);
 
 
 
-double ries_elapsed(void);
-int ries_memory_sample(size_t, long, long *, long *, double, double);
 
 void ms_init(metastack *ms);
 
@@ -3239,32 +3219,6 @@ void msal_test_spfg(void)
 -----------------------------------------------------------------------------*/
 #define ERR_EXEC_ILLEGAL_DERIV -22
 #define ERR_EXEC_ZERO_DERIV -23
-
-/*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-  Time measurement, memory allocation, and "thrashing" detection
------------------------------------------------------------------------------*/
-
-extern time_flt g_min_memory;
-extern time_flt g_max_memory;
-extern time_flt g_mem_bad_ratio;
-
-static void memory_limit_reached(void)
-{
-  printf("(Stopping now because the next search allocation would exceed "
-         "the %zu-byte limit, with %zu bytes reserved.)\n", search_limit, search_reserved);
-  print_end(EXIT_SUCCESS);
-}
-
-static void record_reservation(size_t bytes)
-{
-  search_reserved += bytes;
-  mem_used_KiB = (long)(search_reserved / 1024 + (search_reserved % 1024 != 0));
-  if (debug_M && ries_memory_sample(bytes, mem_used_KiB, &g_exec_calls, &g_cv_calls,
-                                     g_mem_bad_ratio, g_min_memory)) {
-    printf("Exiting now because memory has gotten very slow.\n");
-    print_end(EXIT_SUCCESS);
-  }
-}
 
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -3465,7 +3419,6 @@ struct ries_machine machine = {
 #ifdef RIES_PLATFORM_MATH
   .math = native_math, .angle_slope = angle_slope,
 #endif
-  .native_bytes = sizeof(ries_val),
 #if defined(RIES_NATIVE_F64)
   .format = (sizeof(ries_val) == sizeof(double))
 #elif defined(RIES_NATIVE_X87)
@@ -3474,23 +3427,7 @@ struct ries_machine machine = {
 };
 extern int g_got_target;
 
-static void init_machine(void)
-{
-  union ries_raw target = {.v = g_target};
-  machine.constants[3].v = k_sincos_arg_scale;
-  machine.constants[4].v = k_sincos_max_arg;
-  machine.constants[5].v = (ries_val)0.99999L;
-  machine.constants[6].v = (ries_val)-0.367879441171442321595523770161460867445811L; /* -1/e */
-  machine.x=&g_target; machine.x_tag=&g_targ_tags;
-  machine.exp_restrict=g_restrict_exponents; machine.trig_restrict=g_restrict_trig_args;
-  machine.default_scale = k_sincos_arg_scale == k_pi;
-  machine.trace=!!debug_r;
-  g_targ_tags = ries_init_constants(&machine, g_got_target ? &target : NULL,
-                                    g_restrict_subexpr, k_sig_loss);
-  k_pi = machine.constants[2].v;
-  k_sincos_arg_scale = machine.constants[3].v;
-  g_trig_scale_default = machine.default_scale;
-}
+extern void init_machine(void);
 
 
 
@@ -3566,43 +3503,21 @@ static void print_newton_value(const union ries_raw *v, int fixed)
 
 static struct ries_matching matching;
 
-static void free_index(void)
-{
-  ries_index_free(value_index);
-}
-
 static void init_search_storage(void *reports)
 {
   static metastack scratch;
-  size_t index_reserved;
   matching = (struct ries_matching) {
-    evaluation(&scratch, 0), reports, &pair_comparisons,
-    k_min_best_match, k_vanished_dx,
-    !g_no_cv_simplify, record_reservation, print_newton_value, trace_eval, memory_limit_reached, 0
+    evaluation(&scratch, 0), reports, k_min_best_match, k_vanished_dx,
+    !g_no_cv_simplify, print_newton_value, trace_eval
   };
-  if (g_max_memory < (time_flt)SIZE_MAX) { search_limit = (size_t)g_max_memory; }
-  value_index = ries_index_new(&machine, MAX_ELEN, ALLOC_SIZE,
-                               search_limit, &index_reserved);
-  if (!value_index) { memory_limit_reached(); }
-  record_reservation(index_reserved);
-  matching.budget = search_limit - search_reserved;
-  atexit(free_index);
 }
 
-static void print_index_value(const union ries_raw *value, double dx, const symbol *sym, size_t ordinal)
+void print_index_value(const union ries_raw *value, double dx, const symbol *sym, size_t ordinal)
 {
   printf("%8zu %10s {%3d} = ", ordinal, sym, complexity((symbol *)sym));
   spff(k_nominal_digits, value->v);
   if (dx) printf(", dx = %.*g", k_usable_digits - 8, dx);
   printf("\n");
-}
-
-void bt_stats(void)
-{
-  unsigned int depth = ries_index_visit(value_index, debug_0 ? print_index_value : NULL);
-  printf("Current tree stats:\n");
-  printf("       Nodes: %ld\n", search.lhs.inserted + search.rhs.inserted);
-  printf("  Page depth: %u\n", depth);
 }
 
 extern int g_canon_ops;
@@ -3775,44 +3690,8 @@ void ries_evaluate_argument(symbol *expr)
   ries_eval_result(expr, value, dx, tag, err, sp, cost, k_usable_digits, write_output);
 }
 
-struct search_options {
-  int max_len, anagram, default_margin, narrow, trace, dump;
-};
-
-/* Keep the half-unit addition and boundary comparisons at native precision.
-   Only the derivative and match-distance calculations use double. */
-struct target_info {
-  double value;
-  int magnitude, too_large;
-  const char *scale;
-};
-struct target_info ries_shift_target(double half_unit, char *digits)
+void ries_prepare_search(void *reports)
 {
-  int large = FABS(g_target) > rv_maxint;
-  if (g_enable_output) ries_spfg(digits, 100, 0, k_usable_digits, g_target);
-  g_target += g_target < 0 ? -half_unit : half_unit;
-  return (struct target_info) {
-    (double)g_target, (FABS(g_target) > 1) - (FABS(g_target) < 0.25), large,
-    k_sincos_arg_scale == k_pi ? NULL : g_trig_scale_text
-  };
-}
-
-int ries_margin_status(double margin)
-{
-  if (margin >= 1.0/FABS(g_target)) return -1;
-  return FABS((double)g_target) / margin >= 1.0e15 && sym_attrs['x'].sa_alwd > 1;
-}
-
-void ries_prepare_search(struct search_options *options, double budget, const char *target, void *reports)
-{
-  if (g_enable_output) ries_target_banner(target, k_usable_digits, write_output);
-
-  if (debug_z) ries_print_weights();
-  if (debug_y) {
-    printf("Will stop after generating searchmax=%g expressions\n",
-      budget);
-  }
-
 #ifdef RIES_USE_SA_M64
   /* Test of new Lambert W function in msal_math64.c */
   if (debug_z) {
@@ -3827,10 +3706,6 @@ void ries_prepare_search(struct search_options *options, double budget, const ch
 #endif
 
   init_search_storage(reports);
-  *options = (struct search_options) {
-    MAX_ELEN, g_anagram, k_derivative_margin == 0,
-    g_init_match_dist < 0.001 * g_target, debug_y, debug_0
-  };
 }
 
 /*

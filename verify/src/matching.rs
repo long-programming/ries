@@ -14,15 +14,11 @@ use std::ffi::CStr;
 pub struct Matching<'a> {
     pub(super) eval: Evaluation<'a>,
     pub(super) reports: &'a mut Promotion<'a>,
-    comparisons: *mut u64,
     pub(super) margin: f64,
     vanished: f64,
     simplify: i32,
-    pub(super) reserve: extern "C" fn(usize),
     print: Print,
     pub(super) trace_eval: crate::interpreter::Trace,
-    pub(super) full: extern "C" fn() -> !,
-    pub(super) budget: usize,
 }
 
 impl Matching<'_> {
@@ -35,10 +31,8 @@ impl Matching<'_> {
     }
 
     #[inline]
-    unsafe fn dx(&self, expr: Expr) -> f64 {
-        expr.byte_add(self.eval.machine.native_bytes)
-            .cast::<f64>()
-            .read_unaligned()
+    unsafe fn dx(expr: Expr, value_bytes: usize) -> f64 {
+        expr.byte_add(value_bytes).cast::<f64>().read_unaligned()
     }
 
     unsafe fn seen(&self, left: *const u8, right: *const u8) -> bool {
@@ -163,11 +157,11 @@ impl Matching<'_> {
         // Reuse the pass's aligned staging record. The index copies only the
         // prefix occupied by a unique value; the scratch record never escapes.
         let candidate: Expr = storage.as_mut_ptr().cast();
-        let symbols = m.native_bytes + size_of::<f64>();
+        let symbols = index.value_bytes + size_of::<f64>();
         debug_assert!(symbols + expr.len() <= size_of_val(storage));
         candidate.cast::<Raw>().write(top.value);
         candidate
-            .byte_add(m.native_bytes)
+            .byte_add(index.value_bytes)
             .cast::<f64>()
             .write_unaligned(top.dx);
         std::ptr::copy_nonoverlapping(
@@ -180,7 +174,7 @@ impl Matching<'_> {
             hint,
             candidate,
             symbols + expr.len(),
-            self.budget,
+            self.reports.remaining(),
             |a, b| {
                 // Numeric hints can round distinct extended values together.
                 self.value::<N>(a)
@@ -190,8 +184,10 @@ impl Matching<'_> {
         );
         let growth = result.reserved - previous;
         if growth != 0 {
-            (self.reserve)(growth);
-            self.budget -= growth;
+            self.reports.reserve(growth);
+        }
+        if status == -2 {
+            self.reports.full();
         }
         if status < 0 {
             return status;
@@ -201,11 +197,12 @@ impl Matching<'_> {
             if other.is_null() {
                 continue;
             }
-            let other_dx = self.dx(other);
+            let other_dx = Self::dx(other, index.value_bytes);
             if (dx == 0.) == (other_dx == 0.) {
                 continue;
             }
-            *self.comparisons += 1;
+            let comparisons = &self.reports.state.comparisons;
+            comparisons.set(comparisons.get() + 1);
             // A constant's derivative is zero, so the slope of the difference
             // is exactly the derivative on the variable side.
             let (left, right, slope) = if dx == 0. {

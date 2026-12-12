@@ -1,5 +1,5 @@
 //! Paged ordered index and address-stable storage for native-precision expressions.
-use crate::{scalar::Machine, stack::Raw};
+use crate::stack::Raw;
 use std::{
     cmp::Ordering,
     ffi::c_void,
@@ -148,7 +148,7 @@ pub struct ExprIndex {
     children: Pool<[Id; WIDTH + 1]>,
     root: Id,
     depth: u32,
-    value_bytes: usize,
+    pub(super) value_bytes: usize,
     remaining: Option<usize>,
 }
 
@@ -310,18 +310,17 @@ fn layout(value_bytes: usize, max_len: usize) -> (usize, usize) {
 }
 
 /// # Safety
-/// The initialized machine selects the precision. bytes must be writable.
+/// value_bytes describes the native precision. bytes must be writable.
 #[no_mangle]
 pub unsafe extern "C" fn ries_index_new(
-    machine: &Machine,
+    value_bytes: usize,
     max_len: usize,
     block_bytes: usize,
     limit: usize,
     bytes: *mut usize,
 ) -> *mut ExprIndex {
-    let n = machine.native_bytes;
-    let (stride, alignment) = layout(n, max_len);
-    allocate(n, stride, alignment, block_bytes, limit, bytes)
+    let (stride, alignment) = layout(value_bytes, max_len);
+    allocate(value_bytes, stride, alignment, block_bytes, limit, bytes)
 }
 
 unsafe fn allocate(
@@ -390,7 +389,7 @@ impl ExprIndex {
 #[no_mangle]
 pub unsafe extern "C" fn ries_index_visit(
     index: *const ExprIndex,
-    visit: Option<unsafe extern "C" fn(&Raw, f64, *const u8, usize)>,
+    visit: Option<unsafe extern "C" fn(*const c_void, f64, *const u8, usize)>,
 ) -> u32 {
     let index = &*index;
     if let Some(visit) = visit {
@@ -403,7 +402,12 @@ pub unsafe extern "C" fn ries_index_visit(
                 for s in &p.slots[..p.len] {
                     let v = s.expr.cast::<Raw>().read_unaligned();
                     let dx = s.expr.byte_add(index.value_bytes).cast::<f64>();
-                    visit(&v, dx.read_unaligned(), dx.add(1).cast(), n);
+                    visit(
+                        (&raw const v).cast(),
+                        dx.read_unaligned(),
+                        dx.add(1).cast(),
+                        n,
+                    );
                     n += 1;
                 }
                 id = p.next;

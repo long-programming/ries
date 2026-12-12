@@ -326,7 +326,6 @@ pub unsafe fn alphabet() -> Alphabet {
     Alphabet::new(&reg.groups, limits, ries_max_elen, &reg.masks)
 }
 
-#[no_mangle]
-unsafe extern "C" fn ries_print_weights() {
-    alphabet().print_weights();
+pub unsafe fn repeated_x() -> bool {
+    sym_attrs[b'x' as usize].allowed > 1
 }

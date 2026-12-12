@@ -7,9 +7,9 @@ use crate::{
 use libc::{c_char, c_int, c_long, printf};
 use ries_verify::{print_progress, search_advice, search_exhausted, Engine, Pass};
 use ries_verify::{print_summary, Legend, Outcome, Promotion, SearchStats};
+use ries_verify::{ries_index_free, ries_index_new, ries_index_visit, ExprIndex};
 use std::ffi::{c_void, CStr};
 
-#[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Side {
     high: i16,
@@ -19,7 +19,6 @@ struct Side {
     pruned: f64,
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Search {
     rhs: Side,
@@ -72,31 +71,13 @@ fn finish_pass(
     }
 }
 
-#[repr(C)]
-#[derive(Default)]
-struct Options {
-    max_len: c_int,
-    anagram: c_int,
-    default_margin: c_int,
-    narrow: c_int,
-    trace: c_int,
-    dump: c_int,
-}
-
 extern "C" {
-    #[link_name = "search"]
-    static mut SNAPSHOT: Search;
-    static mut search_reserved: usize;
-    static mut pair_comparisons: u64;
+    static ries_value_bytes: usize;
+    static ries_block_bytes: usize;
+    fn print_index_value(value: *const c_void, dx: f64, expr: *const u8, n: usize);
     static mut used_atan: u8;
-    fn ries_prepare_search(
-        options: &mut Options,
-        budget: f64,
-        target: *const c_char,
-        reports: *mut c_void,
-    );
+    fn ries_prepare_search(reports: *mut c_void);
     fn ries_search_engine() -> Engine<'static>;
-    fn bt_stats();
     fn write_output(text: *const u8, size: usize);
 }
 
@@ -106,6 +87,29 @@ pub(crate) extern "C" fn emit(text: *const u8, size: usize) {
 
 // Single-threaded CLI. A memory limit may stop a search before the first pass.
 static mut OUTCOME: Outcome = Outcome::empty();
+static mut SNAPSHOT: Option<Search> = None;
+#[no_mangle]
+static mut value_index: *mut ExprIndex = std::ptr::null_mut();
+
+// Both a complete search and an early stop release the same index.
+extern "C" fn free_index() {
+    unsafe { ries_index_free(value_index) }
+}
+unsafe fn init_index(reports: &Promotion) {
+    let mut bytes = 0;
+    value_index = ries_index_new(
+        ries_value_bytes,
+        reports.max_len,
+        ries_block_bytes,
+        reports.remaining(),
+        &mut bytes,
+    );
+    if value_index.is_null() {
+        reports.full()
+    }
+    libc::atexit(free_index);
+    reports.reserve(bytes);
+}
 
 #[no_mangle]
 pub(super) unsafe extern "C" fn print_end(code: c_int) -> ! {
@@ -114,7 +118,7 @@ pub(super) unsafe extern "C" fn print_end(code: c_int) -> ! {
         lhs: l,
         rhs: r,
         total,
-    } = SNAPSHOT;
+    } = SNAPSHOT.unwrap_or_default();
     let legend = (g_enable_output != 0 && out_expr_format <= 2).then(|| {
         let flags = outcome.atan.get() | used_atan;
         Legend {
@@ -138,10 +142,10 @@ pub(super) unsafe extern "C" fn print_end(code: c_int) -> ! {
             generated: [l.generated, r.generated, total],
             seconds: ries_elapsed(),
             retained: [l.inserted, r.inserted],
-            memory_kib: search_reserved.div_ceil(1024) as i64,
-            memory_bytes: search_reserved as u64,
+            memory_kib: outcome.reserved.get().div_ceil(1024) as i64,
+            memory_bytes: outcome.reserved.get() as u64,
             verifications: outcome.verifications.get(),
-            comparisons: pair_comparisons,
+            comparisons: outcome.comparisons.get(),
         });
     print_summary(
         outcome.exact.get() && g_restrict_subexpr < 6,
@@ -161,8 +165,7 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
     } else {
         2000.0
     };
-    let mut options = Options::default();
-    let Some(digits) = crate::target::prepare(program) else {
+    let Some(narrow) = crate::target::prepare(program) else {
         return 1;
     };
     let outcome = &*std::ptr::addr_of!(OUTCOME);
@@ -170,6 +173,12 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
     let mut reports = Promotion {
         verifier: crate::target::g_verifier,
         state: outcome,
+        memory_limit: if g_max_memory.is_nan() {
+            usize::MAX
+        } else {
+            g_max_memory as usize
+        },
+        monitor: (debug_flags[b'M' as usize] != 0).then_some(crate::timing::monitor),
         symbols,
         debug: &*std::ptr::addr_of!(debug_flags),
         weights: std::array::from_fn(|i| sym_attrs[i].weight),
@@ -201,13 +210,20 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
         emit,
         finish: print_end,
     };
-    ries_prepare_search(
-        &mut options,
-        budget,
-        digits.as_ptr(),
-        (&raw mut reports).cast(),
-    );
     let alphabet = crate::symbols::alphabet();
+    let trace = debug_flags[b'y' as usize] != 0;
+    if debug_flags[b'z' as usize] != 0 {
+        alphabet.print_weights();
+    }
+    if trace {
+        printf(
+            c"Will stop after generating searchmax=%g expressions\n".as_ptr(),
+            budget,
+        );
+    }
+    let reports = &raw mut reports;
+    ries_prepare_search(reports.cast());
+    init_index(&*reports);
     let mut engine = ries_search_engine();
     let mut state = Search::default();
     state.lhs.high = 1;
@@ -216,9 +232,9 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
         let lhs = next_pass(&mut state);
         let high = state.side(lhs).high;
         // A match or allocation limit can print the partial summary inside this pass.
-        SNAPSHOT = state;
+        SNAPSHOT = Some(state);
         let pass = engine.generate(&alphabet, high, lhs);
-        if options.trace != 0 {
+        if trace {
             let side = if lhs { c"LHS" } else { c"RHS" };
             printf(
                 c"finished %s from {%d} to {%d}: %g forms expanded, %g expressions.\n".as_ptr(),
@@ -240,19 +256,19 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
             g_one_sided != 0,
             budget,
         );
-        SNAPSHOT = state;
+        SNAPSHOT = Some(state);
         if status == 2 && outcome.count.get() == 0 {
             search_exhausted(
                 state.lhs.high.into(),
                 state.rhs.high.into(),
-                options.max_len,
+                crate::symbols::ries_max_elen.into(),
                 NOS_options,
-                options.anagram,
-                options.default_margin,
+                g_anagram,
+                (k_derivative_margin == 0.).into(),
                 emit,
             );
         }
-        if options.trace != 0 || options.dump != 0 {
+        if trace || debug_flags[b'0' as usize] != 0 {
             printf(
                 c"gen_total %g (lhs %ld rhs %ld) searchmax %g gnm %ld\n".as_ptr(),
                 state.total,
@@ -261,11 +277,23 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
                 budget,
                 outcome.count.get() as c_long,
             );
-            bt_stats();
+            let depth = ries_index_visit(
+                value_index,
+                if debug_flags[b'0' as usize] != 0 {
+                    Some(print_index_value)
+                } else {
+                    None
+                },
+            );
+            printf(
+                c"Current tree stats:\n       Nodes: %ld\n  Page depth: %u\n".as_ptr(),
+                state.lhs.inserted + state.rhs.inserted,
+                depth,
+            );
         }
         if outcome.count.get() == 0 {
             let seconds = ries_elapsed();
-            if options.trace != 0 || (seconds > 2.0 && g_allow_slow_message != 0) {
+            if trace || (seconds > 2.0 && g_allow_slow_message != 0) {
                 print_progress(state.total, seconds, emit);
                 libc::fflush(std::ptr::null_mut());
             }
@@ -276,11 +304,11 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
     };
     search_advice(
         g_levadj,
-        options.trace,
+        trace.into(),
         (g_enable_output != 0 && !exhausted).into(),
         (outcome.count.get() != 0).into(),
         g_exact_exit,
-        options.narrow,
+        narrow.into(),
         emit,
     );
     crate::print_end(0)

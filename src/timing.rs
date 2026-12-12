@@ -1,5 +1,6 @@
 //! Elapsed search time and the optional -DM memory slowdown diagnostic.
-use libc::{c_int, c_long, printf};
+use crate::settings::{g_mem_bad_ratio, g_min_memory};
+use libc::{c_long, printf};
 use std::cell::RefCell;
 use std::time::Instant;
 
@@ -8,8 +9,7 @@ thread_local! {
     static MEMORY: RefCell<Monitor> = RefCell::default();
 }
 
-#[no_mangle]
-pub extern "C" fn ries_elapsed() -> f64 {
+pub fn ries_elapsed() -> f64 {
     START.with(|time| time.elapsed().as_secs_f64())
 }
 
@@ -53,18 +53,20 @@ impl Monitor {
 // The CLI is single-threaded. The counters cover the work since the last
 // full MiB of reservations. printf shares the rest of the CLI's output stream.
 #[no_mangle]
-pub extern "C" fn ries_memory_sample(
-    bytes: usize,
-    kib: c_long,
-    exec: &mut c_long,
-    cv: &mut c_long,
-    threshold: f64,
-    minimum: f64,
-) -> c_int {
+static mut g_exec_calls: c_long = 0;
+#[no_mangle]
+static mut g_cv_calls: c_long = 0;
+
+pub unsafe fn monitor(bytes: usize, total: usize) {
+    let kib = total.div_ceil(1024) as c_long;
+    let threshold = g_mem_bad_ratio;
+    let minimum = g_min_memory;
+    let exec = &mut *std::ptr::addr_of_mut!(g_exec_calls);
+    let cv = &mut *std::ptr::addr_of_mut!(g_cv_calls);
     MEMORY.with_borrow_mut(|state| {
         state.bytes += bytes;
         if state.bytes < 1024 * 1024 {
-            return 0;
+            return;
         }
         let now = ries_elapsed();
         let rate = (now - state.last_time) * 1.0e6 / state.bytes as f64;
@@ -110,7 +112,10 @@ pub extern "C" fn ries_memory_sample(
         unsafe {
             libc::putchar(10);
         }
-        stop.into()
+        if stop {
+            libc::puts(c"Exiting now because memory has gotten very slow.".as_ptr());
+            crate::print_end(0);
+        }
     })
 }
 

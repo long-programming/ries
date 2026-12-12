@@ -229,7 +229,6 @@ impl Walker<'_, '_> {
                 .insert::<N>(&mut *self.index, self.record, &value, &self.expr[..=end])
         };
         match status {
-            -2 => (self.matching.full)(),
             -1 => (checks.allocation_failure)(),
             _ => self.inserted += c_long::from(status),
         }
@@ -535,7 +534,7 @@ impl Engine<'_> {
         // Each recursive walk restores its stack before the next form.
         let capacity = limit.max(0) as usize + 1;
         let mut scratch = vec![0; capacity];
-        let bytes = self.machine.native_bytes + size_of::<f64>() + capacity;
+        let bytes = size_of::<Raw>() + size_of::<f64>() + capacity;
         let mut record = vec![Raw::new(0u128); bytes.div_ceil(size_of::<Raw>())];
         let mut min_remaining = vec![0i16; capacity];
         let mut max_remaining = vec![0i16; capacity];

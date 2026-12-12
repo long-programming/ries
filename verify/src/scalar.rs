@@ -12,14 +12,13 @@ type Angle = unsafe extern "C" fn(*const Raw, *const Raw, f64, f64, *mut f64) ->
 #[repr(C)]
 pub struct Machine {
     pub constants: [Raw; 19],
-    x: *const u8,
-    pub x_tag: *const i16,
+    pub(crate) x: Raw,
+    pub x_tag: i16,
     pub tags: [i16; 3],
     pub exp_restrict: i16,
     pub trig_restrict: i16,
     pub default_scale: u8,
     pub format: u8,
-    pub(crate) native_bytes: usize,
     math: Option<Math>,
     angle: Option<Angle>,
     pub trace: u8,
@@ -28,11 +27,7 @@ pub struct Machine {
 impl Machine {
     #[inline]
     pub fn variable(&self) -> Raw {
-        let mut value = Raw::new(0_u128);
-        unsafe {
-            std::ptr::copy_nonoverlapping(self.x.cast(), value.0.as_mut_ptr(), self.native_bytes);
-        }
-        value
+        self.x
     }
 }
 
