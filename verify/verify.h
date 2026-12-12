@@ -5,8 +5,6 @@
 #include <stdint.h>
 
 struct ries_verifier;
-int ries_seen_equation(const struct ries_verifier *, const unsigned char *lhs,
-                       const unsigned char *rhs);
 struct ries_display_symbols;
 struct ries_promotion {
   double minimum, maximum, delta;
