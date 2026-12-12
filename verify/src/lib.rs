@@ -15,6 +15,7 @@ mod forms;
 mod history;
 mod index;
 mod interpreter;
+mod messages;
 mod native;
 mod operations;
 mod passes;
