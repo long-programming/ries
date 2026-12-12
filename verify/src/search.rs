@@ -35,6 +35,7 @@ struct Search {
     rhs: Side,
     lhs: Side,
     total: f64,
+    threads_used: usize,
 }
 
 impl Search {
@@ -145,6 +146,7 @@ impl Settings {
             lhs: l,
             rhs: r,
             total,
+            threads_used,
         } = state;
         let legend = (self.enable_output && self.out_expr_format <= 2).then(|| {
             let flags = outcome.atan.get();
@@ -163,6 +165,7 @@ impl Settings {
             }
         });
         let stats = SearchStats {
+            threads_used,
             complexity: [l.high.into(), r.high.into()],
             pruned: [l.pruned, r.pruned],
             generated: [l.generated, r.generated, total],
@@ -222,6 +225,7 @@ impl Settings {
                 }
                 Ok(StopReason::SlowMemory)
             }
+            Err(Stop::WorkerUnavailable) => Err(SearchError::WorkerUnavailable),
             Err(Stop::Allocation) => Err(SearchError::Allocation),
         };
         let stats = self.summary(&outcome, state, console);
@@ -323,7 +327,6 @@ impl Settings {
             canon: self.canon_ops as i16,
             side: 0,
             debug,
-            counters: monitor.then_some(&counters),
             names: &names,
             nominal: self.nominal_digits,
         };
@@ -342,7 +345,14 @@ impl Settings {
         );
         let index = index.ok_or(Stop::Memory)?;
         reports.reserve(index.reserved())?;
+        // Diagnostics and named expression searches observe the live walk.
+        let threads = if debug.iter().any(|&flag| flag != 0) || !names.is_empty() {
+            1
+        } else {
+            self.threads
+        };
         let mut engine = Engine {
+            counters: monitor.then_some(&counters),
             checks,
             stack,
             index,
@@ -365,7 +375,10 @@ impl Settings {
             let lhs = next_pass(state);
             let high = state.side(lhs).high;
             // Only completed passes contribute to the final totals.
-            let pass = engine.generate(&alphabet, high, lhs)?;
+            // Amortize thread startup over the larger passes.
+            let active = threads.min(1 + state.total as usize / 4096);
+            state.threads_used = active;
+            let pass = engine.generate(&alphabet, high, lhs, active)?;
             if trace {
                 let side = if lhs { "LHS" } else { "RHS" };
                 diag(format!("finished {side} from {{{high}}} to {{{high}}}: {} forms expanded, {} expressions.\n",short(pass.forms),short(pass.generated)));

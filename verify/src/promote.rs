@@ -18,6 +18,7 @@ pub enum Stop {
     Match(crate::StopReason),
     Memory,
     Slow,
+    WorkerUnavailable,
     Allocation,
 }
 
