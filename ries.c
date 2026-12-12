@@ -2654,7 +2654,6 @@ all three have to be within 10^-6 of each other.
 #include "verify/verify.h"
 #include "verify/display.h"
 #include "verify/report.h"
-#include "verify/index.h"
 #include "verify/select.h"
 #include "verify/forms.h"
 #include <float.h>
@@ -2999,6 +2998,7 @@ underflow.
 #define MS_UNDO_MAX ((MAX_ELEN) * 2)
 #define MS_STK_MAX  (((MAX_ELEN)+1) >> 1)
 #include "verify/machine.h"
+#include "verify/index.h"
 typedef struct metastack {
   struct ries_stack state;
   struct ries_operand values[MS_UNDO_MAX+1];
@@ -3215,10 +3215,7 @@ extern unsigned char debug_flags[128];
 #define debug_s debug_flags['s'] /*  report.match: "show work"                    277    */
              /*       (values of all subexpressions)                 */
 #define debug_N debug_flags['N'] /*  eval: sym, x and dx at each step             461    */
-#define debug_n debug_flags['n'] /*  newton: x and dx at each step                136    */
-#define debug_o debug_flags['o'] /*  check.match entry                         539235    */
 #define debug_p debug_flags['p'] /*  infix.preproc                                112    */
-#define debug_Q debug_flags['Q'] /*  cv.simplify                                   51    */
 #define debug_q debug_flags['q'] /*  check.match past 1st-stage test              140    */
 #define debug_m debug_flags['m'] /*  ms_push, ms_pop, ms_peek, ms_undo       10247603    */
 #define debug_r debug_flags['r'] /*  exec                                     1806085    */
@@ -3302,8 +3299,6 @@ void eqn_print_infix(symbol * lhs, symbol * rhs);
 
 s16 eval(symbol * expr, ries_val * val, ries_dif * dx, ries_tgs * tags,
          s16 * sptr, s16 show_work);
-s16 cv_simplify(symbol * lhs, symbol * rhs, ries_val *root, ries_dif *diff_dx,
-  ries_tgs *tags, int do_newton);
 void defsym_used(symbol * expr);
 void print_end(int exit_code);
 void check_exit(int is_exact);
@@ -4200,20 +4195,6 @@ static void print_newton_value(const union ries_raw *v, int fixed)
   else spfg(k_nominal_digits, v->v);
 }
 
-s16 cv_simplify(symbol *lhs, symbol *rhs, ries_val *root, ries_dif *diff_dx,
-                ries_tgs *tags, int do_newton)
-{
-  metastack ms;
-  struct ries_evaluation ctx = evaluation(&ms, 0);
-  struct ries_operand result = {0};
-  s16 err = ries_refine(&ctx, lhs, rhs, &result, !g_no_cv_simplify, debug_Q,
-                        do_newton, debug_n ? print_newton_value : NULL);
-  *root = result.value.v;
-  if (do_newton) *diff_dx = result.dx;
-  if (tags) *tags = result.tag;
-  return err;
-}
-
 void defsym_used(symbol *expr)
 {
   while (*expr) sym_attrs[*expr++].def_needed = 1;
@@ -4328,18 +4309,6 @@ int report_match(symbol *lhs, symbol *rhs, ries_dif delta, int did_newton)
   return 1;
 }
 
-/* The native evaluator and trace printer share the search precision. */
-static s16 refine_candidate(symbol *lhs, symbol *rhs, union ries_raw *root, double *dx)
-{
-  s16 err = cv_simplify(lhs, rhs, &root->v, dx, NULL, 1);
-  if (!err && debug_q) {
-    printf("root: ");
-    spfg(k_nominal_digits, root->v);
-    putchar('\n');
-  }
-  return err;
-}
-
 static struct ries_matching matching;
 
 static int compare_values(expr *a, expr *b)
@@ -4354,12 +4323,13 @@ static void free_index(void)
 
 static void init_search_storage(void)
 {
+  static metastack scratch;
   size_t index_reserved;
   matching = (struct ries_matching) {
-    &machine, g_verifier, &best_match, &pair_comparisons, &insert_count,
+    evaluation(&scratch, 0), g_verifier, &best_match, &pair_comparisons, &insert_count,
     offsetof(expr, der), offsetof(expr, sym), k_min_best_match, k_vanished_dx,
-    g_min_matchsize, g_refinement, debug_o, debug_q, record_reservation,
-    refine_candidate, report_match
+    g_min_matchsize, g_refinement, !g_no_cv_simplify, debug_flags,
+    record_reservation, print_newton_value, report_match
   };
   if (g_max_memory < (time_flt)SIZE_MAX) { search_limit = (size_t)g_max_memory; }
   value_index = ries_index_new(compare_values, sizeof(expr), _Alignof(expr), ALLOC_SIZE,

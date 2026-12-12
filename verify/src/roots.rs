@@ -2,7 +2,7 @@
 //! in the search precision. Derivatives remain double in both modes.
 use crate::{
     interpreter::Evaluation,
-    scalar::{native_precision, Real},
+    scalar::Real,
     stack::{Operand, Raw},
 };
 use libc::{printf, puts};
@@ -74,7 +74,6 @@ pub(crate) fn refine<N: Real>(
     reduce: bool,
     trace: bool,
     print: Option<Print>,
-    do_newton: bool,
 ) -> Result<Operand, i16> {
     if !lhs.ends_with(&[0]) || !rhs.ends_with(&[0]) {
         return Err(-13);
@@ -100,10 +99,6 @@ pub(crate) fn refine<N: Real>(
             .map(|(out, _)| out)
     };
     let mut right = evaluate(rhs, target)?;
-    if !do_newton {
-        right.value = target.pack();
-        return Ok(right);
-    }
     let variable = rhs.to_bytes().contains(&b'x');
     if let Some(show) = print {
         unsafe {
@@ -223,47 +218,6 @@ pub(crate) fn refine<N: Real>(
         dx,
         tag: right.tag,
     })
-}
-
-/// # Safety
-/// The caller supplies distinct writable, NUL-terminated expressions, an
-/// exclusive scratch stack and zeroed result. On failure return the target.
-#[no_mangle]
-pub unsafe extern "C" fn ries_refine(
-    eval: &mut Evaluation,
-    lhs: *mut u8,
-    rhs: *mut u8,
-    result: &mut Operand,
-    reduce: i32,
-    trace: i32,
-    do_newton: i32,
-    print: Option<Print>,
-) -> i16 {
-    let buffer = |p: *mut u8| {
-        let n = CStr::from_ptr(p.cast()).to_bytes_with_nul().len();
-        std::slice::from_raw_parts_mut(p, n)
-    };
-    result.value = eval.machine.variable();
-    let root = native_precision!(
-        eval.machine,
-        N,
-        refine::<N>(
-            eval,
-            buffer(lhs),
-            buffer(rhs),
-            reduce != 0,
-            trace != 0,
-            print,
-            do_newton != 0
-        )
-    );
-    match root {
-        Ok(out) => {
-            *result = out;
-            0
-        }
-        Err(err) => err,
-    }
 }
 
 #[cfg(test)]
