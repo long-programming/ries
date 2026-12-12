@@ -140,11 +140,11 @@ The two affected production Rust files grew from 329 to 377 lines and from 10,77
 To reproduce the historical boundary timing on Linux, use the wrapper and build at the measured revision. The current wrapper times the entire promotion step, including solving and rendering. Run the ordinary executable separately for wall time. The wrapper prints `verifier_cpu_ns` on standard error for a search that performs verification.
 
 ```sh
-make
-cc -O2 -DRIES_WANT_LDBL -I. ries.c harness/profile-verifier.c \
-    -Wl,--wrap=ries_promote target/release/libries_verify.a \
-    -ldl -lpthread -lm -o /tmp/ries-profile-verifier
-taskset -c 8 /tmp/ries-profile-verifier -p -F0 1.25331413731550025 -s -l1
+mkdir -p target/profile
+cc -O2 -I. -c harness/profile-verifier.c -o target/profile/verifier.o
+cargo rustc --locked --release -p ries --bin ries --target-dir target/profile -- \
+    -C link-arg=-Wl,--wrap=ries_promote -C link-arg=target/profile/verifier.o
+taskset -c 8 target/profile/release/ries -p -F0 1.25331413731550025 -s -l1
 ```
 
 ## Profiling the C expression search
