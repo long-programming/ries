@@ -24,6 +24,18 @@ fn double_binary() -> std::path::PathBuf {
 }
 
 #[test]
+fn canonical_division_reports_the_numeric_class_instead_of_stack_depth() {
+    for bin in [binary(), double_binary()] {
+        let out = run(
+            &bin,
+            &["2.50631415926", "-l-3", "--canon-reduction", "nr25", "-Df"],
+        );
+        let trace = search_text(&out).unwrap();
+        assert!(trace.contains("[22/] val=1, dv=0, tg 6"), "{trace}");
+    }
+}
+
+#[test]
 fn postfix_square_uses_the_selected_native_precision() {
     for bin in [binary(), double_binary()] {
         let version = run(&bin, &["--version"]);

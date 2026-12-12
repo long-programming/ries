@@ -117,8 +117,8 @@ impl Stack {
         Ok(value)
     }
 
-    fn undo(&mut self, n: usize) {
-        let start = self.action_len - n;
+    #[inline]
+    pub fn restore(&mut self, start: usize) {
         if let Some(trace) = self.trace {
             for i in (start + 1..=self.action_len).rev() {
                 let was_push = usize::from(self.position(i).top) == i;
@@ -136,14 +136,6 @@ impl Stack {
         }
         self.action_len = start;
     }
-}
-
-/// # Safety
-/// stack and its arrays form one valid exclusive search frame.
-/// count is the number of prior actions returned by the interpreter.
-#[no_mangle]
-pub unsafe extern "C" fn ries_undo(stack: *mut Stack, count: usize) {
-    (*stack).undo(count)
 }
 
 #[cfg(test)]
@@ -175,11 +167,11 @@ mod tests {
         assert_eq!(s.pop().unwrap().dx, 2.);
         s.push(operand(6.)).unwrap();
         assert_eq!(s.pop().err(), Some(-14));
-        s.undo(3);
+        s.restore(2);
         assert_eq!(s.pop().unwrap().dx, 3.);
         s.push(operand(9.)).unwrap();
         assert_eq!(s.pop().unwrap().dx, 9.);
-        s.undo(5);
+        s.restore(0);
         assert_eq!(s.pop().err(), Some(-17));
     }
 }

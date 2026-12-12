@@ -3519,7 +3519,6 @@ ries_val ms_peek(metastack *ms, ries_dif *diff, ries_tgs * tag, s16 *sptr);
 double arctan2(double a, double b);
 long double arctan2l(long double a, long double b);
 
-s16 exec(metastack *ms, symbol op, s16 *undo_count, s16 do_dx);
 
 symbol * symstrsym(symbol * exp1, symbol sym);
 unsigned int symstrlen(symbol * s);
@@ -3553,8 +3552,7 @@ int check_match(expr * lhs, expr * rhs);
 void check_exact_match(expr * it, ries_dif new_dx, pe *ex);
 s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 * res1);
 s16 canonval(pe * bpe, metastack * ms, ries_val *p_x, ries_dif *p_dx,
-  ries_tgs *p_tg, s16 * muc_ptr, s16 using_x, const s16 *used);
-void decanon(metastack * ms, s16 muc);
+  ries_tgs *p_tg, s16 using_x, const s16 *used);
 
 
 
@@ -4511,30 +4509,6 @@ Jacobi elliptic functions:
 
  */
 
-/*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-  exec() contains all the code that actually performs computations on
-  subexpressions during the RIES search.
-
------------------------------------------------------------------------------*/
-
-/* exec actually executes an opcode, using a metastack. It returns a
-   nonzero value if there was an error, e.g. divide-by-zero. It also
-   sets undo_count to a number indicating the number of times you have to
-   call ms_undo to put the stack back to the state it was in before calling
-   exec on this opcode.
-
-There is plenty of error checking for zero and negative arguments, but
-no checking for overflow. The reason is that only a few expressions,
-(the simplest is 445^^) are capable of overflowing -- so it is not
-much of an optimization. There is no danger of the program generating
-an exception from overflow.
-
-If the symbol is 'x', the value of exec.x is placed on the stack.
-Normally (as when exec() is called by ge.2 or canon.val) this is the
-target value, but when called by eval() for newton() or the
---eval-expression command it might be set to another value.
- */
 /* The scalar adapter preserves the selected libm (including msal) and
    serves native long-double representations without a direct Rust backend. */
 static int native_math(int op, const union ries_raw *left, const union ries_raw *right,
@@ -4644,13 +4618,7 @@ static void init_machine(void)
   machine.trace=debug_r ? trace_exec : NULL;
 }
 
-s16 exec(metastack *ms, symbol op, s16 *undo_count, s16 do_dx)
-{
-  size_t old = ms->state.action_len;
-  s16 err = ries_step(&machine, &ms->state, op, do_dx);
-  *undo_count = (s16)(ms->state.action_len - old);
-  return err;
-}
+
 
 #define TS_ALLOC_L EXPR_ALLOC
 #define TS_ALLOC_R (EXPR_ALLOC*4)
@@ -4871,8 +4839,7 @@ struct eval_context {
 static short eval_step(void *opaque, unsigned char op, size_t i, int contains_x)
 {
   struct eval_context *ctx = opaque;
-  s16 undo;
-  s16 err = exec(&ctx->ms, op, &undo, (s16)contains_x);
+  s16 err = ries_step(&machine, &ctx->ms.state, op, contains_x);
   if (!err && ctx->trace) {
     char gscratch[DISPLAY_CAP(MAX_ELEN)];
     ries_dif dv; ries_tgs tg; ries_val v;
@@ -5975,7 +5942,7 @@ We check sym_attrs[*].count vs. sym_attrs[*].allowed, but don't bother
 to update the counts because these are the last symbols that will be
 added and we don't add more than one of any symbol.
 
-All parameters except muc_ptr are both inputs and return values.
+The enclosing branch restores the stack on success and on all errors.
 */
 s16 canonval(
   pe * bpe,       /* The expression to operate on */
@@ -5983,14 +5950,10 @@ s16 canonval(
   ries_val *p_x,    /* Value of the expression */
   ries_dif *p_dx,   /* Derivative */
   ries_tgs *p_tg,   /* tags */
-  s16 *muc_ptr,   /* Metastack undo count */
   s16 using_x, const s16 *used
  )
 {
-  s16 muc = 0;
-  s16 uc;
   s16 ip = bpe->elen;
-  s16 sp;
   s16 exec_err;
   ries_val x;
   ries_dif dx;
@@ -5998,7 +5961,6 @@ s16 canonval(
 
   if (debug_M) { g_cv_calls++; }
   if (g_canon_ops == 0) {
-    *muc_ptr = muc;
     return 0;
   }
 
@@ -6015,12 +5977,11 @@ s16 canonval(
   {
     /* Negate */
     bpe->sym[ip++] = 'n';
-    exec_err = exec(ms, bpe->sym[ip-1], &uc, using_x); muc=(s16)(muc+uc);
+    exec_err = ries_step(&machine, &ms->state, bpe->sym[ip-1], using_x);
     if (exec_err) {
-      *muc_ptr = muc;
       return exec_err;
     }
-    x = ms_peek(ms, &dx, &tg, &sp);
+    x = ms_peek(ms, &dx, &tg, NULL);
     if (debug_F & g_dbg_side) {
       bpe->sym[ip] = 0;
       printf("   neg -> ip %d, el %d [%s] val=%g, dv=%g, tg %x\n",
@@ -6035,12 +5996,11 @@ s16 canonval(
   {
     /* Take the reciprocal */
     bpe->sym[ip++] = 'r';
-    exec_err = exec(ms, bpe->sym[ip-1], &uc, using_x); muc=(s16)(muc+uc);
+    exec_err = ries_step(&machine, &ms->state, bpe->sym[ip-1], using_x);
     if (exec_err) {
-      *muc_ptr = muc;
       return exec_err;
     }
-    x = ms_peek(ms, &dx, &tg, &sp);
+    x = ms_peek(ms, &dx, &tg, NULL);
     if (debug_F & g_dbg_side) {
       bpe->sym[ip] = 0;
       printf(" recip -> ip %d, el %d [%s] val=%g, dv=%g, tg %x\n",
@@ -6056,18 +6016,16 @@ s16 canonval(
   {
     /* Divide by 2 */
     bpe->sym[ip++] = '2';
-    exec_err = exec(ms, bpe->sym[ip-1], &uc, using_x); muc=(s16)(muc+uc);
+    exec_err = ries_step(&machine, &ms->state, bpe->sym[ip-1], using_x);
     if (exec_err) {
-      *muc_ptr = muc;
       return exec_err;
     }
     bpe->sym[ip++] = '/';
-    exec_err = exec(ms, bpe->sym[ip-1], &uc, using_x); muc=(s16)(muc+uc);
+    exec_err = ries_step(&machine, &ms->state, bpe->sym[ip-1], using_x);
     if (exec_err) {
-      *muc_ptr = muc;
       return exec_err;
     }
-    x = ms_peek(ms, &dx, &sp, &tg);
+    x = ms_peek(ms, &dx, &tg, NULL);
     if (debug_F & g_dbg_side) {
       bpe->sym[ip] = 0;
       printf("    2/ -> ip %d, el %d [%s] val=%g, dv=%g, tg %x\n",
@@ -6083,18 +6041,16 @@ s16 canonval(
   {
     /* Multiply by 2 */
     bpe->sym[ip++] = '2';
-    exec_err = exec(ms, bpe->sym[ip-1], &uc, using_x); muc=(s16)(muc+uc);
+    exec_err = ries_step(&machine, &ms->state, bpe->sym[ip-1], using_x);
     if (exec_err) {
-      *muc_ptr = muc;
       return exec_err;
     }
     bpe->sym[ip++] = '*';
-    exec_err = exec(ms, bpe->sym[ip-1], &uc, using_x); muc=(s16)(muc+uc);
+    exec_err = ries_step(&machine, &ms->state, bpe->sym[ip-1], using_x);
     if (exec_err) {
-      *muc_ptr = muc;
       return exec_err;
     }
-    x = ms_peek(ms, &dx, &sp, &tg);
+    x = ms_peek(ms, &dx, &tg, NULL);
     if (debug_F & g_dbg_side) {
       bpe->sym[ip] = 0;
       printf("    2* -> ip %d, el %d [%s] val=%g, dv=%g, tg %x\n",
@@ -6106,35 +6062,23 @@ s16 canonval(
      results of our calculations. */
   bpe->elen = ip;
   *p_x = x; *p_dx = dx; *p_tg = tg;
-  *muc_ptr = muc;
   return 0;
 } /* End of canon.val */
-
-void decanon(metastack * ms, s16 muc)
-{
-  ries_undo(&ms->state, (size_t)muc);
-}
 
 struct native_walk {
   metastack ms;
   s16 lhs, len;
 };
 
-static void undo_prefix(void *context, s16 n)
-{
-  struct native_walk *walk = context;
-  ries_undo(&walk->ms.state, (size_t)n);
-}
-
-/* A rejected or completed prefix undoes its own numeric operations. A live
-   prefix returns the number to undo after Rust has explored its children. */
-static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight, const s16 *used)
+/* The Rust walker owns numeric evaluation and restoration of each prefix. */
+static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight,
+                           const s16 *used, s16 err)
 {
   struct native_walk *walk = context;
   metastack *ms = &walk->ms;
   pe partial = {weight, ip, expr};
   pe *bpe = &partial;
-  s16 using_x = walk->lhs, muc = 0, err, cur_sp;
+  s16 using_x = walk->lhs, cur_sp;
   ries_val curtop;
   ries_dif ctdx;
   ries_tgs cttg;
@@ -6143,13 +6087,11 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight, cons
     if (debug_M) { g_exec_calls++; }
     /* if there are errors like [0/] or [1nq], we'll return right away,
        thereby pruning */
-    err = exec(ms, bpe->sym[ip-1], &muc, using_x);
     if (err) {
       if (debug_A & g_dbg_side) {
         bpe->sym[ip] = 0;
         printf("prune partial exec error [%s) got %d\n", bpe->sym, err);
       }
-      ries_undo(&ms->state, (size_t)muc);
       return -1;
     }
 
@@ -6166,7 +6108,6 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight, cons
         spfg(k_usable_digits, curtop); /* printf(fmt_g_usable, curtop); */
         printf("\n");
       }
-      ries_undo(&ms->state, (size_t)muc);
       prune_count += 1.0;
       return -1;
     }
@@ -6181,7 +6122,6 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight, cons
           printf(" %s", tagname(cttg));
           printf("\n");
         }
-        ries_undo(&ms->state, (size_t)muc);
         prune_count += 1.0;
         return -1;
       }
@@ -6200,7 +6140,6 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight, cons
         printf(" %s", tagname(cttg));
         printf("\n");
       }
-      ries_undo(&ms->state, (size_t)muc);
       prune_count += 1.0;
       return -1;
     }
@@ -6224,7 +6163,6 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight, cons
         spfg(k_nominal_digits, curtop); /* printf(fmt_g_nominal, curtop); */
         printf("\n");
       }
-      ries_undo(&ms->state, (size_t)muc);
       prune_count += 1.0;
       return -1;
     }
@@ -6250,7 +6188,6 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight, cons
           printf(" %s", tagname(cttg));
           printf("\n");
         }
-        ries_undo(&ms->state, (size_t)muc);
         prune_count += 1.0;
         return -1;
       }
@@ -6269,7 +6206,6 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight, cons
           printf(" %s", tagname(cttg));
           printf("\n");
         }
-        ries_undo(&ms->state, (size_t)muc);
         prune_count += 1.0;
         return -1;
       }
@@ -6315,7 +6251,6 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight, cons
         printf(" %s", tagname(cttg));
         printf("\n");
       }
-      ries_undo(&ms->state, (size_t)muc);
       prune_count += 1.0;
       return -1;
     } else if (curtop < g_min_equ_val) {
@@ -6324,7 +6259,6 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight, cons
         spfg(k_usable_digits, curtop);
         printf(" too low\n");
       }
-      ries_undo(&ms->state, (size_t)muc);
       prune_count += 1.0;
       return -1;
     } else if (curtop > g_max_equ_val) {
@@ -6333,21 +6267,16 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight, cons
         spfg(k_usable_digits, curtop);
         printf(" too high\n");
       }
-      ries_undo(&ms->state, (size_t)muc);
       prune_count += 1.0;
       return -1;
     } else {
-      s16 uc; /* Metastack undo count for canonval operation */
-      s16 oip;
-      oip = bpe->elen;
       /* Bring value into canonical range */
-      err = canonval(bpe, ms, &curtop, &ctdx, &cttg, &uc, using_x, used);
+      err = canonval(bpe, ms, &curtop, &ctdx, &cttg, using_x, used);
       if (err) {
         if (debug_G & g_dbg_side) {
           bpe->sym[ip] = 0;
           printf("prune canonval exec error [%s) got %d\n", bpe->sym, err);
         }
-        ries_undo(&ms->state, (size_t)uc + muc);
         return -1; /* Don't count this as a valid generated expression. */
       }
       /* Looks good so far, now try to insert in tree */
@@ -6363,8 +6292,7 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight, cons
           spfg(k_usable_digits, curtop); /* printf(fmt_g_usable, curtop); */
           printf(" (duplicate value)\n");
         }
-        /* We do not undo and return 0 here, because we want to count this as a
-           "generated value". So we fall through to the "return 1;" below. */
+        /* A duplicate still counts as a generated expression. */
       } else if (debug_G & g_dbg_side) {
         /* We do this debug print in infix, because it's so useful for things
            like OEIS sequence A005245. */
@@ -6379,17 +6307,11 @@ static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight, cons
         printf(" %s", tagname(cttg));
         printf(" {%d}\n", bpe->cplx);
       }
-
-      /* Undo the canonval ops */
-      decanon(ms, uc);
-      bpe->elen = oip;
     }
 
-    /* undo stack manipulation and return */
-    ries_undo(&ms->state, (size_t)muc);
     return -2; /* Completed expression. */
   }
-  return muc;
+  return 0; /* Continue with the next symbol. */
 }
 
 /* Rust owns form enumeration. These views are valid for this callback. */
@@ -6427,7 +6349,7 @@ static void expand_form(const struct form_search *cfg, const symbol *shape,
   struct ries_walk plan = {shape, arg1, min_remaining, max_remaining, len,
                            cfg->low, cfg->high, cfg->using_x, trace};
   stats_count n = ries_expand(&plan, alphabet, scratch, EXPR_ALLOC, &prune_count,
-                              &walk, evaluate_prefix, undo_prefix);
+                              &walk, evaluate_prefix, &machine, &walk.ms.state);
   if (debug_v) {
     printf("form %s generated %ld expressions", shape, (long)n);
     if (insert_count > start) printf(" and inserted %ld", insert_count - start);

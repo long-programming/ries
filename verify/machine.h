@@ -14,7 +14,6 @@ struct ries_stack {
   size_t action_len, capacity, max_saved, max_actions;
   void (*trace)(unsigned char, size_t, size_t, size_t, const struct ries_operand *);
 };
-void ries_undo(struct ries_stack *, size_t);
 /* Constants are phi, e, pi, trig scale, trig magnitude limit, sin clip, -1/e, digits 1..9, significance threshold, its inverse, exp limit. */
 struct ries_machine {
   union ries_raw constants[19];
