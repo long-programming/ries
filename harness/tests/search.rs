@@ -804,3 +804,36 @@ fn solved_equation_can_repeat_its_own_input_without_refinement() {
         }
     }
 }
+
+#[test]
+fn shallow_search_reaches_negative_roots_and_a_near_pole() {
+    for bin in [binary(), double_binary()] {
+        for (target, options, bound) in [
+            (
+                "-6.146727430799",
+                &["", "-s", "--no-canon-simplify"][..],
+                7.506e-5,
+            ),
+            (
+                "-5.302475984882",
+                &["", "-s", "--no-canon-simplify"],
+                3.743e-4,
+            ),
+            ("-5.302475984882", &["--canon-reduction nr25"], 8.072e-5),
+            ("-6.695627100355", &["--canon-reduction nr25"], 3.337e-5),
+            // 1/(2-x) = exp(exp(pi)) has a derivative above 10^20 at its root.
+            ("1.999999999935", &["-NSTC"], 2.416e-11),
+        ] {
+            for flags in options {
+                let out = command(&bin)
+                    .args(["-F0", target, "-l-2"])
+                    .args(flags.split_whitespace())
+                    .output()
+                    .unwrap();
+                let text = search_text(&out).unwrap();
+                let matches = candidates(text, target).unwrap();
+                assert!(matches.iter().any(|m| m.error < bound), "{flags} {text}");
+            }
+        }
+    }
+}

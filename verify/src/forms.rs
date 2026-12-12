@@ -6,6 +6,7 @@ use std::ffi::CStr;
 pub(super) struct Config {
     pub weight: [[i16; 2]; 3],
     pub target: i16,
+    pub first_weight: [i16; 2],
     pub min_symbol: i16,
     pub limit: i16,
     pub unary: bool,
@@ -39,8 +40,13 @@ impl<F: FnMut(&[u8], &[i16], i16, i16) -> Result<(), Stop>> Generator<'_, F> {
             }
             self.symbols[pos] = b'a' + kind as u8;
             let height = stack + 1 - kind as i16;
-            let min = low.wrapping_add(self.cfg.weight[kind][0]);
-            let max = high.wrapping_add(self.cfg.weight[kind][1]);
+            let [lo, hi] = if pos == 0 && kind == 0 {
+                self.cfg.first_weight
+            } else {
+                self.cfg.weight[kind]
+            };
+            let min = low.wrapping_add(lo);
+            let max = high.wrapping_add(hi);
             let prune = if height < 1 {
                 Some(c"gf_1 prune [%.*s) stack would underflow\n")
             } else if i32::from(min) + i32::from(self.cfg.min_symbol) > i32::from(self.cfg.target) {
@@ -106,6 +112,7 @@ mod tests {
     fn zero_cost_unary_stops_at_length_limit_and_keeps_form_order() {
         let cfg = Config {
             target: 1,
+            first_weight: [0, 1],
             min_symbol: 0,
             limit: 3,
             weight: [[0, 1], [0, 0], [1, 1]],
