@@ -34,6 +34,7 @@ use eval::{eval_with_angles, Angles};
 pub use messages::{search_advice, search_exhausted};
 pub use report::print_progress;
 use rug::Float;
+pub use rules::pruning_rules;
 pub use select::Alphabet;
 pub use walk::{Engine, Pass};
 
