@@ -24,6 +24,20 @@ fn double_binary() -> std::path::PathBuf {
 }
 
 #[test]
+fn decimal_output_carries_across_powers_of_ten_and_scales_small_values() {
+    for bin in [binary(), double_binary()] {
+        for (input, expected) in [
+            ("9.9999999999999999999999999999999999999", "10."),
+            ("1e-301", "1e-301"),
+        ] {
+            let out = run(&bin, &[input, "--eval-expression", "x"]);
+            let trace = search_text(&out).unwrap();
+            assert!(trace.contains(&format!("[x] = {expected};")), "{trace}");
+        }
+    }
+}
+
+#[test]
 fn canonical_reduction_respects_a_digit_already_used_in_the_expression() {
     for bin in [binary(), double_binary()] {
         let out = run(

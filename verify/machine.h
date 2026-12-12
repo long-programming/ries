@@ -26,6 +26,7 @@ struct ries_machine {
   int (*angle_slope)(const union ries_raw *, const union ries_raw *, double, double, double *);
   void (*trace)(unsigned char, int, const struct ries_operand *, const struct ries_operand *, const struct ries_operand *);
 };
+void ries_format_native(const struct ries_machine *, char *, int, unsigned char, int, const union ries_raw *);
 int16_t ries_step(const struct ries_machine *, struct ries_stack *, unsigned char, int);
 struct ries_checks {
   union ries_raw min, max;
