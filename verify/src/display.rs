@@ -5,11 +5,11 @@ use std::ptr;
 const REV_SUB: u8 = 1;
 const REV_DIV: u8 = 2;
 const REV_POW: u8 = 4;
-type Trace = extern "C" fn(*const u8, usize);
+pub(super) type Trace = extern "C" fn(*const u8, usize);
 
 #[repr(C)]
 pub struct Symbols {
-    effects: [u8; 256],
+    pub(super) effects: [u8; 256],
     infix: [*const c_char; 256],
     forth: [*const c_char; 256],
 }
@@ -210,50 +210,75 @@ impl Infix<'_> {
     }
 }
 
-// The caller supplies initialized C strings in the symbol table and writable output
-// buffers of the specified capacities. A zero-capacity compact buffer is optional.
+// The caller supplies initialized C strings in the symbol table and a writable
+// output buffer of the specified capacity for native diagnostics.
 #[no_mangle]
-pub unsafe extern "C" fn ries_format_expression(
+pub unsafe extern "C" fn ries_print_infix(
     input: *const c_char,
     symbols: &Symbols,
-    format: i32,
     explicit_multiply: i32,
     out: *mut u8,
     capacity: usize,
-    compact: *mut u8,
-    compact_capacity: usize,
+    trace: Option<Trace>,
+    limit: usize,
+) -> u8 {
+    let expr = CStr::from_ptr(input).to_bytes();
+    let result = render(
+        expr,
+        symbols,
+        2,
+        explicit_multiply != 0,
+        capacity,
+        trace,
+        limit,
+    );
+    if capacity > 0 {
+        let n = result.text.len().min(capacity - 1);
+        ptr::copy_nonoverlapping(result.text.as_ptr(), out, n);
+        *out.add(n) = 0;
+    }
+    result.atan_flags
+}
+
+#[derive(Default)]
+pub(super) struct Rendered {
+    pub text: Vec<u8>,
+    pub compact: Vec<u8>,
+    pub atan_flags: u8,
+}
+
+// The symbol table holds NUL-terminated native names for the duration of rendering.
+pub(super) unsafe fn render(
+    input: &[u8],
+    symbols: &Symbols,
+    format: i32,
+    explicit_multiply: bool,
+    capacity: usize,
     trace: Option<Trace>,
     trace_limit: usize,
-) -> u8 {
-    let input = CStr::from_ptr(input).to_bytes();
-    let write = |dst: *mut u8, cap: usize, bytes: &[u8]| {
-        if cap > 0 {
-            let n = bytes.len().min(cap - 1);
-            ptr::copy_nonoverlapping(bytes.as_ptr(), dst, n);
-            *dst.add(n) = 0;
-        }
-    };
+) -> Rendered {
+    let mut result = Rendered::default();
     let mut infix = Infix {
         effects: &symbols.effects,
-        explicit_multiply: explicit_multiply != 0,
+        explicit_multiply,
         atan_flags: 0,
     };
     match format {
-        0 => write(out, capacity, input),
+        0 => result.text.extend_from_slice(input),
         1 | 2 => {
             let mut postfix = preprocess(input, &symbols.effects, trace, trace_limit);
             let text = infix.term(&mut postfix).map(|t| t.text).unwrap_or_default();
-            write(compact, compact_capacity, &text);
+
             if format == 1 {
-                write(out, capacity, &text);
+                result.text.clone_from(&text);
             } else {
-                let mut expanded = Vec::new();
-                for op in text {
-                    expanded
+                for &op in &text {
+                    result
+                        .text
                         .extend_from_slice(CStr::from_ptr(symbols.infix[op as usize]).to_bytes());
                 }
-                write(out, capacity, &expanded);
             }
+            result.compact = text;
         }
         3 => {
             let mut words = Vec::new();
@@ -270,9 +295,10 @@ pub unsafe extern "C" fn ries_format_expression(
             while words.last() == Some(&b' ') {
                 words.pop();
             }
-            write(out, capacity, &words);
+            result.text = words;
         }
-        _ => write(out, capacity, &[]),
+        _ => {}
     }
-    infix.atan_flags
+    result.atan_flags = infix.atan_flags;
+    result
 }

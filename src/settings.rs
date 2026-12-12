@@ -19,7 +19,6 @@ settings!(c_int;
     S_option = 0,
     NOS_options = 0,
     g_show_ss = 0,
-    g_reported_exhaustion = 0,
     g_relative_x = 1,
     g_wide_output = 0,
     g_explicit_multiply = 0,
@@ -44,7 +43,6 @@ settings!(f64;
     k_precision_ulp = 0.0,
     k_min_best_match = 0.0,
     g_levadj = 2.0,
-    tlevel = 4.0,
     g_max_matches = 100.0,
     k_max_match_dist = -0.01,
     g_min_memory = 0.0,
@@ -111,10 +109,7 @@ pub unsafe fn apply(command: &Command) -> bool {
             g_wide_output = 1;
             g_relative_x = 1;
         }
-        Level => {
-            g_levadj = command.number;
-            tlevel = 2.0 + g_levadj;
-        }
+        Level => g_levadj = command.number,
         Format if command.modifier >= 0 => out_expr_format = command.modifier,
         CanonReduction if !command.value.is_null() => g_canon_ops = command.modifier,
         _ => return false,

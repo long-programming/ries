@@ -2,20 +2,22 @@
 mod cli;
 mod options;
 mod profile;
+mod search;
 mod settings;
 mod symbols;
+mod timing;
 use cli::Cli;
 use libc::{c_char, c_int};
 use std::{process::ExitCode, ptr};
 
 extern "C" {
+    fn print_end(code: c_int) -> !;
     fn ries_engine_begin(program: *mut c_char);
     fn ries_missing_target();
     fn init2();
     fn ries_show_symbols();
     fn ries_prepare_target_tags();
     fn ries_evaluate_argument(expression: *mut u8);
-    fn ries_engine_search() -> c_int;
 }
 
 // Some native operations exit immediately. Release loaded profiles on those
@@ -28,6 +30,7 @@ extern "C" fn close_cli() {
 }
 
 unsafe fn run(args: &[*mut c_char]) -> c_int {
+    timing::ries_elapsed();
     settings::initialize_precision();
     ries_engine_begin(args[0]);
     if args.len() < 2 {
@@ -58,7 +61,7 @@ unsafe fn run(args: &[*mut c_char]) -> c_int {
         ries_missing_target();
         return 1;
     }
-    ries_engine_search()
+    search::run()
 }
 
 #[cfg(unix)]

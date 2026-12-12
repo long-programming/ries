@@ -2,8 +2,8 @@
 use crate::structure::postfix_splits;
 use std::ffi::{c_char, c_int};
 
-type NegativeRoot = extern "C" fn(*mut u8, *mut u8, c_int) -> c_int;
-type Trace = extern "C" fn(*mut u8, *mut u8, usize, *const c_char, *const c_char);
+pub(super) type NegativeRoot = extern "C" fn(*mut u8, *mut u8, c_int) -> c_int;
+pub(super) type Trace = extern "C" fn(*mut u8, *mut u8, usize, *const c_char, *const c_char);
 
 fn append(rhs: &mut [u8], end: usize, symbols: &[u8]) -> usize {
     let n = symbols.len();
@@ -12,7 +12,7 @@ fn append(rhs: &mut [u8], end: usize, symbols: &[u8]) -> usize {
     end + n
 }
 
-fn solve(
+pub(super) fn solve(
     lhs: &mut [u8],
     effects: &[u8],
     left_lengths: &mut [usize],
@@ -98,31 +98,6 @@ fn solve(
         }
     }
     depth
-}
-
-/// # Safety
-/// Buffers are disjoint and initialized: lhs has len + 1 bytes, effects and
-/// left_lengths have len entries, and rhs has capacity bytes. Both expressions
-/// are NUL-terminated. Callbacks may inspect the strings only during the call.
-#[no_mangle]
-pub unsafe extern "C" fn ries_solve_for_x(
-    lhs: *mut u8,
-    len: usize,
-    effects: *const u8,
-    left_lengths: *mut usize,
-    rhs: *mut u8,
-    capacity: usize,
-    negative_root: NegativeRoot,
-    trace: Option<Trace>,
-) -> isize {
-    solve(
-        std::slice::from_raw_parts_mut(lhs, len + 1),
-        std::slice::from_raw_parts(effects, len),
-        std::slice::from_raw_parts_mut(left_lengths, len),
-        std::slice::from_raw_parts_mut(rhs, capacity),
-        negative_root,
-        trace,
-    )
 }
 
 #[cfg(test)]

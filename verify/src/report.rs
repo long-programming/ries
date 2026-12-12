@@ -267,8 +267,7 @@ pub unsafe extern "C" fn ries_print_summary(
     emit(out.as_ptr(), out.len());
 }
 
-#[no_mangle]
-pub extern "C" fn ries_print_progress(generated: f64, seconds: f64, emit: Output) {
+pub fn print_progress(generated: f64, seconds: f64, emit: Output) {
     let msg = format!(
         "  Still searching: {:>11} expr and {} sec so far...     \r",
         count(generated, 11),
