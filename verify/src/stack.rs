@@ -62,6 +62,20 @@ impl Stack {
     fn position(&self, at: usize) -> Position {
         unsafe { *self.history.add(at) }
     }
+    pub fn peek(&self, announce: bool) -> Option<(Operand, i16)> {
+        let Position { top, depth } = self.position(self.action_len);
+        let index = depth.checked_sub(1)?;
+        let value = unsafe { *self.values.add(usize::from(top)) };
+        if announce {
+            if let Some(trace) = self.trace {
+                unsafe {
+                    trace(5, usize::from(index), self.action_len, 0, &value);
+                }
+            }
+        }
+        Some((value, index as i16))
+    }
+
     #[inline]
     fn record(&mut self, top: u16, depth: u16) {
         self.action_len += 1;
