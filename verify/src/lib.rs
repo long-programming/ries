@@ -2,17 +2,28 @@
 mod decimal;
 mod display;
 mod eval;
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "linux",
+    target_env = "gnu",
+    target_pointer_width = "64"
+))]
+mod extended;
 mod format;
 mod forms;
 mod history;
 mod index;
+mod interpreter;
 mod messages;
 mod native;
+mod operations;
 mod passes;
 mod report;
 mod rules;
+mod scalar;
 mod select;
 mod solve;
+mod stack;
 mod structure;
 mod walk;
 pub use decimal::Decimal;

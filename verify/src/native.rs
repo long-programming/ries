@@ -31,16 +31,6 @@ pub extern "C" fn ries_powi64(base: f64, exponent: i32) -> f64 {
     powi(base, exponent, 1.0, |a, b| a * b, f64::recip)
 }
 
-/// # Safety
-/// A non-null derivative points to a writable double.
-#[no_mangle]
-pub unsafe extern "C" fn ries_square64(a: f64, da: f64, derivative: *mut f64) -> f64 {
-    if !derivative.is_null() {
-        derivative.write(2.0 * a * da);
-    }
-    a * a
-}
-
 // The C caller checks the native format. Only read/write the ten value bytes:
 // the trailing SysV long-double padding can be uninitialized.
 #[cfg(all(
@@ -51,55 +41,16 @@ pub unsafe extern "C" fn ries_square64(a: f64, da: f64, derivative: *mut f64) ->
 ))]
 mod x87 {
     use super::powi;
-    use std::arch::asm;
-
+    use crate::{extended::Extended, stack::Raw};
     type Value = [u8; 10];
-    const ONE: Value = [0, 0, 0, 0, 0, 0, 0, 128, 255, 63];
-
-    macro_rules! binary {
-        ($name:ident, $instruction:literal) => {
-            fn $name(a: Value, b: Value) -> Value {
-                let mut out = [0; 10];
-                unsafe {
-                    asm!("fld tbyte ptr [{a}]", "fld tbyte ptr [{b}]", $instruction, "fstp tbyte ptr [{out}]",
-                        a = in(reg) &a, b = in(reg) &b, out = in(reg) &mut out,
-                        out("st(0)") _, out("st(1)") _, options(nostack, preserves_flags));
-                }
-                out
-            }
-        };
-    }
-    binary!(multiply, "fmulp");
-    binary!(divide, "fdivp");
-
     /// # Safety
     /// base and out point to native x87 values, and may alias.
     #[no_mangle]
     pub unsafe extern "C" fn ries_powi80(base: *const Value, exponent: i32, out: *mut Value) {
-        out.write(powi(base.read(), exponent, ONE, multiply, |v| {
-            divide(ONE, v)
-        }));
-    }
-
-    /// # Safety
-    /// base and out point to x87 values. A non-null derivative is writable.
-    #[no_mangle]
-    pub unsafe extern "C" fn ries_square80(
-        base: *const Value,
-        da: f64,
-        out: *mut Value,
-        derivative: *mut f64,
-    ) {
-        if derivative.is_null() {
-            asm!("fld tbyte ptr [{a}]", "fmul st(0), st(0)", "fstp tbyte ptr [{out}]",
-                a = in(reg) base, out = in(reg) out, out("st(0)") _, options(nostack, preserves_flags));
-        } else {
-            // Keep 2*a*da in native precision through the final store to f64.
-            asm!("fld tbyte ptr [{a}]", "fld st(0)", "fadd st(0), st(0)", "fmul qword ptr [{da}]",
-                "fstp qword ptr [{d}]", "fmul st(0), st(0)", "fstp tbyte ptr [{out}]",
-                a = in(reg) base, da = in(reg) &da, d = in(reg) derivative, out = in(reg) out,
-                out("st(0)") _, out("st(1)") _, options(nostack, preserves_flags));
-        }
+        let value = Raw::new(base.read()).read::<Extended>();
+        let one = Extended::ONE;
+        let result = powi(value, exponent, one, |a, b| a * b, |v| one / v);
+        out.write(Raw::new(result).read());
     }
 }
 
@@ -133,16 +84,5 @@ mod tests {
             }
             assert_eq!(result, [bits, 0, 0, 0, 0, 0, 0, 128, 255, 63]);
         }
-
-        // A premature f64 conversion loses the bit that rounds the derivative.
-        let a = [0, 4, 0, 0, 0, 0, 0, 128, 255, 63];
-        let mut result = [0; 10];
-        let mut d = 0.0;
-        let da = f64::from_bits(1.0f64.to_bits() + 1);
-        unsafe {
-            super::x87::ries_square80(&a, da, &mut result, &mut d);
-        }
-        assert_eq!(d.to_bits(), 2.0f64.to_bits() + 2);
-        assert_eq!(result, [0, 8, 0, 0, 0, 0, 0, 128, 255, 63]);
     }
 }
