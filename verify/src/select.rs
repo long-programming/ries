@@ -29,12 +29,19 @@ pub(super) struct Selection {
 pub struct Alphabet {
     pub(super) filters: [SymbolFilter; 3],
     pub(super) limits: [i16; 256],
+    pub(super) limit: i16,
     pub(super) weight: [[i16; 2]; 3],
 }
 
 impl Alphabet {
-    pub fn new(weight: [[i16; 2]; 3], limits: [i16; 256]) -> Self {
-        let filters = std::array::from_fn(|_| SymbolFilter {
+    /// A symbol's bit position preserves its registration order during a search.
+    pub fn new(
+        groups: &[Vec<(u8, i16)>; 3],
+        limits: [i16; 256],
+        limit: i16,
+        masks: &[u32; 256],
+    ) -> Self {
+        let mut filters = std::array::from_fn(|_| SymbolFilter {
             through: [0; MAX_WEIGHT + 2],
             excluded: [0; 32],
             all: 0,
@@ -42,18 +49,53 @@ impl Alphabet {
             disabled: 0,
             ops: [Op::default(); 32],
         });
+        let mut weight = [[MAX_WEIGHT as i16, 0]; 3];
+        for (kind, group) in groups.iter().enumerate() {
+            for (i, &(op, w)) in group.iter().enumerate() {
+                let bit = 1u32
+                    .checked_shl(i as u32)
+                    .expect("a stack effect supports at most 32 symbols");
+                add(
+                    &mut filters[kind],
+                    bit,
+                    op,
+                    w,
+                    limits[op as usize],
+                    masks[op as usize],
+                );
+                weight[kind][0] = weight[kind][0].min(w);
+                weight[kind][1] = weight[kind][1].max(w);
+            }
+        }
         Self {
             filters,
-            limits,
             weight,
+            limits,
+            limit,
         }
     }
 
-    /// Append in registration order. Bit positions also determine tie order.
-    pub fn add(&mut self, kind: usize, op: u8, weight: i16, rules: u32) {
-        let group = &mut self.filters[kind];
-        let bit = 1 << group.all.count_ones();
-        add(group, bit, op, weight, self.limits[op as usize], rules);
+    // The heaviest form is a unary chain or as many binary operators as
+    // fit with one unary operator for an even expression length.
+    pub fn max_complexity(&self) -> i16 {
+        let [a, b, c] = self.weight.map(|w| i32::from(w[1]));
+        let n = i32::from(self.limit) - 1;
+        (a + n / 2 * (a + c) + n % 2 * b).max(a + n * b) as i16
+    }
+
+    pub fn print_weights(&self) {
+        unsafe {
+            libc::puts(c"Symbol weight ranges:\n seft  num  minw  maxw".as_ptr());
+            for (i, [lo, hi]) in self.weight.iter().enumerate() {
+                libc::printf(
+                    c"   %c   %3d   %3d   %3d\n".as_ptr(),
+                    i32::from(b'a') + i as i32,
+                    self.filters[i].all.count_ones() as i32,
+                    i32::from(*lo),
+                    i32::from(*hi),
+                );
+            }
+        }
     }
 }
 
@@ -110,8 +152,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn registered_weights_bound_both_even_and_odd_length_forms() {
+        for (limit, unary, expected) in [(5, 2, 54), (6, 2, 56), (6, 20, 110)] {
+            let forms = [
+                vec![(b'x', 7), (b'1', 10)],
+                vec![(b'r', unary)],
+                vec![(b'+', 12)],
+            ];
+            let alphabet = Alphabet::new(&forms, [limit; 256], limit, &[0; 256]);
+            assert_eq!(alphabet.max_complexity(), expected);
+            assert_eq!(alphabet.weight[0], [7, 10]);
+        }
+    }
+
+    #[test]
     fn masks_agree_with_individual_symbol_checks() {
-        let [mut group, _, _] = Alphabet::new([[0; 2]; 3], [0; 256]).filters;
+        let [mut group, _, _] = Alphabet::new(&Default::default(), [0; 256], 21, &[0; 256]).filters;
         // Include tied weights, both endpoints and the highest symbol and rule bits.
         let symbols = [
             (1, b'1', 0, 1),

@@ -100,17 +100,10 @@ const RULES: &[(&CStr, u8, u32)] = &[
     (c"e", b'E', ONE),               // [1E] => [e]
 ];
 
-#[no_mangle]
-pub extern "C" fn ries_pruning_rules(
-    allowed: &[i16; 256],
-    limit: i16,
-    radians: i32,
-    trace: i32,
-    masks: &mut [u32; 256],
-) {
-    masks.fill(0);
+pub fn pruning_rules(allowed: &[i16; 256], limit: i16, radians: bool, trace: bool) -> [u32; 256] {
+    let mut masks = [0; 256];
     for &(required, sym, rule) in RULES {
-        if rule == PI && radians == 0 {
+        if rule == PI && !radians {
             continue;
         }
         if required
@@ -119,7 +112,7 @@ pub extern "C" fn ries_pruning_rules(
             .all(|&s| allowed[s as usize] >= limit)
         {
             masks[sym as usize] |= rule;
-            if trace != 0 {
+            if trace {
                 unsafe {
                     printf(
                         c"Using rule %8s %c %4x\n".as_ptr(),
@@ -131,6 +124,7 @@ pub extern "C" fn ries_pruning_rules(
             }
         }
     }
+    masks
 }
 
 fn single(last: u8) -> u32 {
@@ -256,12 +250,11 @@ mod tests {
     #[test]
     fn pruning_requires_an_unrestricted_replacement_and_correct_angle_units() {
         let mut allowed = [21; 256];
-        let mut masks = [0; 256];
-        ries_pruning_rules(&allowed, 21, 1, 0, &mut masks);
+        let masks = pruning_rules(&allowed, 21, true, false);
         assert_ne!(masks[b'S' as usize] & PI, 0);
         assert_ne!(masks[b'+' as usize] & SAME, 0);
         allowed[b'2' as usize] = 1;
-        ries_pruning_rules(&allowed, 21, 0, 0, &mut masks);
+        let masks = pruning_rules(&allowed, 21, false, false);
         assert_eq!(masks[b'S' as usize] & PI, 0);
         assert_eq!(masks[b'+' as usize] & SAME, 0);
         assert_ne!(masks[b'x' as usize] & RHS, 0);

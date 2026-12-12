@@ -3036,7 +3036,6 @@ typedef struct pe {
 
 
 
-uint32_t rule_masks[SYMBOL_RANGE];
 
 typedef struct sym_attr_block {
   symbol seft;       /* the symbol's stack effect */
@@ -3111,14 +3110,8 @@ extern b001 g_wide_output; /* true if wide output mode is selected (perhaps
                           a bitmask in the future, but not yet) */
 extern b001 g_explicit_multiply; /* Always show '*' symbol for multiplication */
 
-struct symbol_group {
-  symbol ops[32];
-  s16 count, min, max;
-};
-struct symbol_group groups[3];
-s16 g_exhaust_cpx;
-void ries_register_symbols(struct symbol_group groups[3], int pi_units,
-                           s16 *maximum);
+int ries_register_symbols(int pi_units, int radians);
+void ries_print_weights(void);
 
 ries_val k_0 = 0.0L;
 ries_val k_1 = 1.0L;
@@ -3206,18 +3199,8 @@ extern unsigned char debug_flags[128];
 #define debug_G debug_flags['G'] /*      insert                          96112     97337 */
 #define debug_0 debug_flags['0'] /*      dump entire database                    1712490 */
              /*    partial expr:                                     */
-#define debug_H debug_flags['H'] /*      rules                          409175    816240 */
-#define debug_I debug_flags['I'] /*      symbols to try                3904331   7759741 */
-#define debug_J debug_flags['J'] /*        prune complexity            2579116   5102516 */
-#define debug_K debug_flags['K'] /*        prune rules                  257302    558199 */
-#define debug_L debug_flags['L'] /*        prune symcount                61994    114453 */
              /*   (use: ries -l2 2.50631415926 '-O-+/^v*qsrlLeEpf' -Dl) */
              /*  ge_1:                                               */
-#define debug_t debug_flags['t'] /*    entry                                    11017    */
-#define debug_u debug_flags['u'] /*    rminw and rmaxw calculation              48895    */
-#define debug_v debug_flags['v'] /*    expressions generated                     5525    */
-#define debug_w debug_flags['w'] /*  gf_1                                       32922    */
-#define debug_x debug_flags['x'] /*  add.rule                                      91    */
 #define debug_y debug_flags['y'] /*  main loop                                    736    */
 #define debug_z debug_flags['z'] /*    init and miscellaneous                      55    */
 #define debug_M debug_flags['M'] /*    memory allocation                           46    */
@@ -4485,11 +4468,8 @@ void init2(void)
   }
 #endif
 
-  ries_register_symbols(groups, k_sincos_arg_scale == k_pi, &g_exhaust_cpx);
-
-  /* Report error and abort if there is only one type A symbol
-     (namely X, which is always included) */
-  if (groups[0].count < 2) {
+  int registration = ries_register_symbols(k_sincos_arg_scale == k_pi, k_sincos_arg_scale == 1);
+  if (registration == 1) {
     printf("%s: You must allow at least one constant symbol.\n",
       g_argv0);
     if (S_option) {
@@ -4499,7 +4479,7 @@ void init2(void)
     print_end(1);
   }
 
-  if (!groups[1].count && !groups[2].count) {
+  if (registration == 2) {
     printf("%s: You must allow at least one operator symbol.\n", g_argv0);
     brief_help();
     print_end(1);
@@ -4510,10 +4490,6 @@ void init2(void)
     display_symbols.infix[i] = sym_attrs[i].sa_name;
     display_symbols.forth[i] = sym_attrs[i].name_forth;
   }
-
-  s16 allowed[SYMBOL_RANGE];
-  for (i = 0; i < SYMBOL_RANGE; i++) allowed[i] = sym_attrs[i].sa_alwd;
-  ries_pruning_rules(allowed, MAX_ELEN, k_sincos_arg_scale == 1.0, debug_x, rule_masks);
 
   /* calculate "overflow" (really roundoff error) limits */
   p_ovr = fabs((ries_dif)g_target) / k_prune_deriv;
@@ -4821,14 +4797,7 @@ int ries_prepare_search(struct search_options *options, double budget)
     ries_target_banner(target, k_usable_digits, write_output);
   }
 
-  /* printing symbol weight limits for debugging */
-  if (debug_z) {
-    printf("Symbol weight ranges:\n");
-    printf(" seft  num  minw  maxw\n");
-    for (int i = 0; i < 3; i++)
-      printf("   %c   %3d   %3d   %3d\n", 'a' + i, groups[i].count, groups[i].min, groups[i].max);
-  }
-
+  if (debug_z) ries_print_weights();
   if (debug_y) {
     printf("Will stop after generating searchmax=%g expressions\n",
       budget);

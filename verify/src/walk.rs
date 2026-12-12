@@ -385,22 +385,17 @@ fn form_trace(message: String) {
 }
 
 impl Engine<'_> {
-    pub fn generate(&mut self, alphabet: &Alphabet, limit: i16, target: i16, lhs: bool) -> Pass {
+    pub fn generate(&mut self, alphabet: &Alphabet, target: i16, lhs: bool) -> Pass {
         self.checks.side = if lhs { 2 } else { 1 };
         native_precision!(
             self.machine,
             N,
-            self.generate_in::<N>(alphabet, limit, target, lhs)
+            self.generate_in::<N>(alphabet, target, lhs)
         )
     }
 
-    fn generate_in<N: Real>(
-        &mut self,
-        alphabet: &Alphabet,
-        limit: i16,
-        target: i16,
-        lhs: bool,
-    ) -> Pass {
+    fn generate_in<N: Real>(&mut self, alphabet: &Alphabet, target: i16, lhs: bool) -> Pass {
+        let limit = alphabet.limit;
         let checks = &self.checks;
         let debug = |flag: u8| checks.debug[flag as usize] != 0;
         let trace = (b'H'..=b'L').fold(0, |bits, flag| {

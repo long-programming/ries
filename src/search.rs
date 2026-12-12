@@ -81,7 +81,6 @@ extern "C" {
     #[link_name = "search"]
     static mut SNAPSHOT: Search;
     static mut g_num_matches: f64;
-    static mut g_exhaust_cpx: i16;
     fn ries_prepare_search(options: &mut Options, budget: f64) -> c_int;
     fn ries_search_engine() -> Engine<'static>;
     fn bt_stats();
@@ -114,7 +113,7 @@ pub(super) unsafe fn run() -> c_int {
         let high = state.side(lhs).high;
         // A match or allocation limit can print the partial summary inside this pass.
         SNAPSHOT = state;
-        let pass = engine.generate(&alphabet, options.max_len as i16, high, lhs);
+        let pass = engine.generate(&alphabet, high, lhs);
         if options.trace != 0 {
             let side = if lhs { c"LHS" } else { c"RHS" };
             printf(
@@ -133,7 +132,7 @@ pub(super) unsafe fn run() -> c_int {
             &mut state,
             lhs,
             pass,
-            g_exhaust_cpx,
+            alphabet.max_complexity(),
             g_one_sided != 0,
             budget,
         );

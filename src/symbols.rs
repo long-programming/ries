@@ -4,6 +4,7 @@ use crate::settings::*;
 use ries_verify::Alphabet;
 use std::ffi::{c_char, c_int, CStr};
 use std::ptr;
+use std::sync::OnceLock;
 
 type Text = &'static CStr;
 // Code, stack effect, weight, infix, Forth, description, terse and normal definitions.
@@ -95,20 +96,15 @@ const EMPTY: Symbol = Symbol {
     override_weight: -1,
 };
 
-#[repr(C)]
-struct Group {
-    ops: [u8; 32],
-    count: i16,
-    min: i16,
-    max: i16,
+struct Registry {
+    groups: [Vec<(u8, i16)>; 3],
+    masks: [u32; 256],
 }
+
+static REGISTRY: OnceLock<Registry> = OnceLock::new();
 
 extern "C" {
     static ries_max_elen: i16;
-    #[link_name = "groups"]
-    static GROUPS: [Group; 3];
-    #[link_name = "rule_masks"]
-    static RULE_MASKS: [u32; 256];
     fn ries_use_pi_units();
 }
 
@@ -250,19 +246,11 @@ fn optional(text: Text) -> *const c_char {
 }
 
 #[no_mangle]
-unsafe extern "C" fn ries_register_symbols(
-    groups: &mut [Group; 3],
-    pi_units: c_int,
-    maximum: &mut i16,
-) {
+unsafe extern "C" fn ries_register_symbols(pi_units: c_int, radians: c_int) -> c_int {
     if sym_attrs[b'x' as usize].allowed != 1 {
         allow(b"x", ries_max_elen);
     }
-    for group in &mut *groups {
-        group.count = 0;
-        group.min = MAX_WEIGHT;
-        group.max = 0;
-    }
+    let mut groups = std::array::from_fn::<_, 3, _>(|_| Vec::new());
     let trig = if pi_units != 0 { PI_TRIG } else { TRIG };
     for &(code, effect, weight, infix, forth, desc, terse, normal) in
         VALUES_AND_UNARY.iter().chain(trig).chain(REMAINING)
@@ -287,36 +275,34 @@ unsafe extern "C" fn ries_register_symbols(
             weight
         };
         if entry.allowed != 0 && matches!(effect, b'a'..=b'c') {
-            let group = &mut groups[(effect - b'a') as usize];
-            group.ops[group.count as usize] = code;
-            group.count += 1;
-            group.min = group.min.min(entry.weight);
-            group.max = group.max.max(entry.weight);
+            groups[(effect - b'a') as usize].push((code, entry.weight));
         }
     }
     sym_attrs[b'.' as usize].infix = c" ".as_ptr();
-
-    // The heaviest valid form is either a unary chain or as many
-    // binary operations as fit, with one unary operation for even lengths.
-    let [a, b, c] = groups.each_ref().map(|g| i32::from(g.max));
-    let n = i32::from(ries_max_elen);
-    let binary = (n - 1) / 2;
-    *maximum = (a + binary * (a + c) + (n - 1) % 2 * b).max(a + (n - 1) * b) as i16;
+    if groups[0].len() < 2 {
+        return 1;
+    } // x needs at least one constant
+    if groups[1].is_empty() && groups[2].is_empty() {
+        return 2;
+    }
+    let limits = std::array::from_fn(|i| sym_attrs[i].allowed);
+    let debug = debug_flags[b'x' as usize] != 0;
+    let masks = ries_verify::pruning_rules(&limits, ries_max_elen, radians != 0, debug);
+    REGISTRY.get_or_init(|| Registry { groups, masks });
+    0
 }
 
-// Registration determines the winner when several symbols have the same value.
+// Integer mode can fall back to rational after registration. Preserve the
+// registered order and rules but apply the final per-symbol allowances.
 pub unsafe fn alphabet() -> Alphabet {
+    let reg = REGISTRY
+        .get()
+        .expect("symbols are registered before search");
     let limits = std::array::from_fn(|i| sym_attrs[i].allowed);
-    let mut alphabet = Alphabet::new(GROUPS.each_ref().map(|g| [g.min, g.max]), limits);
-    for (kind, group) in GROUPS.iter().enumerate() {
-        for &op in &group.ops[..group.count as usize] {
-            alphabet.add(
-                kind,
-                op,
-                sym_attrs[op as usize].weight,
-                RULE_MASKS[op as usize],
-            );
-        }
-    }
-    alphabet
+    Alphabet::new(&reg.groups, limits, ries_max_elen, &reg.masks)
+}
+
+#[no_mangle]
+unsafe extern "C" fn ries_print_weights() {
+    alphabet().print_weights();
 }
