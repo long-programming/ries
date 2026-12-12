@@ -15,10 +15,6 @@ pub struct Extended {
 }
 
 impl Extended {
-    pub const ONE: Self = Self {
-        significand: 1 << 63,
-        sign_exp: 0x3fff,
-    };
     #[inline]
     pub fn widen(v: f64) -> Self {
         let bits = v.to_bits();
@@ -163,9 +159,119 @@ impl Neg for Extended {
     }
 }
 
+// The SysV x86-64 ABI passes long doubles on the stack in 16-byte slots
+// and returns one in st(0). Rust has no x87 ABI type. Keep the actual
+// transcendental operations in the same system libm as the original solver.
+unsafe extern "C" {
+    fn logl();
+    fn log10l();
+    fn expl();
+    fn powl();
+    fn atan2l();
+    fn sinl();
+    fn cosl();
+    fn tanl();
+    fn floorl();
+    fn scalbnl();
+}
+
+impl Extended {
+    // Call only the libm symbols above. The extra slot is ignored by unary
+    // functions. scalbnl receives its integer exponent in edi.
+    unsafe fn libm(self, f: unsafe extern "C" fn(), b: Self, exponent: i32) -> Self {
+        let mut out = MaybeUninit::<Self>::uninit();
+        asm!(
+            "sub rsp, 32",
+            "fld tbyte ptr [{a}]",
+            "fstp tbyte ptr [rsp]",
+            "fld tbyte ptr [{b}]",
+            "fstp tbyte ptr [rsp + 16]",
+            "call {f}",
+            "add rsp, 32",
+            "fstp tbyte ptr [r12]",
+            a = in(reg) &self, b = in(reg) &b, f = in(reg) f,
+            in("edi") exponent, in("r12") out.as_mut_ptr(),
+            clobber_abi("C"),
+        );
+        out.assume_init()
+    }
+
+    pub fn transcendental(self, op: u8, b: Self) -> Self {
+        let zero = Self::widen(0.);
+        let f = match op {
+            b'l' => logl,
+            b'E' => expl,
+            b'^' => powl,
+            b'S' => sinl,
+            b'C' => cosl,
+            b'T' => tanl,
+            b'F' => floorl,
+            b'A' if self == zero && b == zero => return zero,
+            b'A' => atan2l,
+            b'g' => return unsafe { self.libm(log10l, b, 0).libm(floorl, b, 0) },
+            _ => unreachable!(),
+        };
+        unsafe { self.libm(f, b, 0) }
+    }
+
+    fn scale(self, n: i32) -> Self {
+        unsafe { self.libm(scalbnl, self, n) }
+    }
+
+    // The original derivative uses long-double intermediates even for
+    // binary64 searches. Normalize first to avoid squaring an extreme value.
+    pub fn angle_slope(self, b: Self, da: f64, db: f64) -> Result<f64, i16> {
+        let zero = Self::widen(0.);
+        let a = self.magnitude();
+        let scale = if a > b.magnitude() { a } else { b.magnitude() };
+        if scale == zero || scale.sign_exp == 0x7fff || (self == zero && b < zero && da != 0.) {
+            return Err(-22);
+        }
+        let shift = if scale.sign_exp == 0 {
+            16381 + scale.significand.leading_zeros() as i32
+        } else {
+            16382 - i32::from(scale.sign_exp)
+        };
+        let (y, x) = (self.scale(shift), b.scale(shift));
+        let cross = x * Self::widen(da) - y * Self::widen(db);
+        let d = (cross / (x * x + y * y)).scale(shift).narrow();
+        if !d.is_finite() {
+            Err(-22)
+        } else if cross != zero && d == 0. {
+            Err(-23)
+        } else {
+            Ok(d)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_math_keeps_precision_and_argument_order() {
+        let x = Extended::widen;
+        let one = x(1.);
+        let tiny = x(2_f64.powi(-63));
+        assert_eq!(
+            (one + tiny).transcendental(b'l', one).narrow(),
+            tiny.narrow()
+        );
+        assert!(x(2.).transcendental(b'^', x(3.)) == x(8.));
+        assert!(x(-0.).transcendental(b'A', x(-0.)) == x(0.));
+        assert_eq!(x(1.).angle_slope(x(1.), 1., 0.), Ok(0.5));
+        assert_eq!(x(0.).angle_slope(x(-1.), 1., 0.), Err(-22));
+        for exp in [-1000, 1000] {
+            let value = 2f64.powi(exp);
+            assert_eq!(x(value).angle_slope(x(value), value, 0.), Ok(0.5));
+        }
+        let least = Extended {
+            significand: 1,
+            sign_exp: 0,
+        };
+        assert_eq!(least.angle_slope(least, 1., 0.), Err(-22));
+    }
 
     #[test]
     fn widening_and_order_agree_with_binary64_at_boundaries() {
@@ -191,7 +297,7 @@ mod tests {
                 assert_eq!(x.partial_cmp(&y), a.partial_cmp(&b));
             }
         }
-        let one = Extended::ONE;
+        let one = Extended::widen(1.);
         let next = one + Extended::widen(2_f64.powi(-63));
         assert!(next > one && !next.is_integral());
         assert_eq!(next.narrow(), 1.);

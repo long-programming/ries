@@ -35,10 +35,6 @@ pub use messages::{search_advice, search_exhausted};
 pub use report::print_progress;
 use rug::Float;
 pub use select::Alphabet;
-use std::{
-    ffi::{c_char, CStr},
-    ptr,
-};
 pub use walk::{Engine, Pass};
 
 pub struct Verifier {
@@ -52,7 +48,7 @@ pub struct Verifier {
 }
 
 impl Verifier {
-    fn new(text: &str, match_digits: bool, scale: Option<&str>) -> Option<Self> {
+    pub fn new(text: &str, match_digits: bool, scale: Option<&str>) -> Option<Self> {
         let input = Decimal::parse(text)?;
         let text = &input.text;
         // Keep guard bits even for targets containing more than 77 decimal digits.
@@ -210,41 +206,6 @@ struct Limits {
     maximum: f64,
     complexity: i32,
     refine: i32,
-}
-
-/// # Safety
-/// Each non-null string must be NUL-terminated and readable for this call.
-#[no_mangle]
-pub unsafe extern "C" fn ries_verifier_new(
-    text: *const c_char,
-    match_digits: i32,
-    scale: *const c_char,
-) -> *mut Verifier {
-    if text.is_null() {
-        return ptr::null_mut();
-    }
-    let Ok(text) = CStr::from_ptr(text).to_str() else {
-        return ptr::null_mut();
-    };
-    let scale = if scale.is_null() {
-        None
-    } else {
-        let Ok(s) = CStr::from_ptr(scale).to_str() else {
-            return ptr::null_mut();
-        };
-        Some(s)
-    };
-    Verifier::new(text, match_digits != 0, scale)
-        .map_or(ptr::null_mut(), |v| Box::into_raw(Box::new(v)))
-}
-
-/// # Safety
-/// Pass the pointer returned by ries_verifier_new at most once (or null).
-#[no_mangle]
-pub unsafe extern "C" fn ries_verifier_free(verifier: *mut Verifier) {
-    if !verifier.is_null() {
-        drop(Box::from_raw(verifier));
-    }
 }
 
 #[cfg(test)]
