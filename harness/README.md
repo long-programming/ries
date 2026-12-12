@@ -9,6 +9,43 @@ make -s bench REPEATS=3 > results.csv
 
 To compare a candidate executable with the reference build, set `RIES_BIN` to its absolute path. For the double-precision tests, `RIES_DOUBLE_BIN` selects the comparison binary. Both executables must support the RIES CLI and compact postfix output (`-F0`). Searches run with the C locale and a leading `-p` to disable the user's profile.
 
+## Isolated index lookup
+
+To measure just the ordered search on Linux, run the release solver with its optional benchmark enabled. Add `double,` before `ries-verify/bench-index` for binary64.
+
+```sh
+cargo build --locked --release -p ries --features ries-verify/bench-index
+target/release/ries -p -F0 1.25331413731550025 -s -l1
+target/release/ries -p -F0 2.50631415926535897932 -l4
+```
+
+Standard error reports `lookup,phase,count,total_ns`. The hit and miss timers surround the lookup on the growing index. They include per-query clock overhead and exclude insertion, splits, neighbor matching and verification. For the live mean, divide the sum of the two times by the sum of their counts. The replay timer covers a separate read-only pass over the completed index, including loading the keys and computing their hints. It uses the original query order and native precision, repeats short traces to at least 100,000 probes, and checks every key is present. Former misses are now hits. Trace storage needs 16 bytes per successful probe before vector capacity overhead, outside the solver memory limit. Use normal builds to measure whole searches.
+
+[Lookup trials](baselines/2026-12-12-lookup.csv) compare the original traversal with timing enabled (`405d4a0`) against `ce91d52`. We alternated build order across pairs on a Ryzen 9 5950X running Linux. The repeat used logical CPUs 1 and 9 for extended and binary64 while other trials ran on separate cores. Each entry shows the median ns per lookup across trials. Percentages are median changes within pairs.
+
+| Mode | Case | Pairs | Live before → after | Live change | Replay before → after | Replay change |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Extended | Gaussian | 16 | 86.6 → 77.8 | −10.4% | 55.6 → 44.5 | −20.2% |
+| Extended | Deep | 4 | 256.7 → 218.2 | −13.3% | 250.6 → 184.5 | −29.8% |
+| Binary64 | Gaussian | 16 | 38.0 → 38.4 | +1.4% | 12.0 → 13.7 | +13.5% |
+| Binary64 | Deep | 4 | 246.1 → 216.1 | −7.9% | 220.4 → 163.6 | −25.8% |
+
+The shortcut uses a 128 KiB directory once the tree reaches three levels. Each entry covers a range of binary32 hints. Only ranges wholly inside one branch skip the upper pages. Any range containing a separator falls back to the root. Ties still use the native key. Binary64 Gaussian has just 201 probes and never builds the directory. Its repeated tiny replay got slower. Memory-limited searches skip the directory as well.
+
+A separate diagnostic build compared the returned expression pointer or insertion position with a root traversal on every live probe. All agreed. On extended deep, the 5,741,537 hits and 2,684,343 misses visited 21,984,216 pages instead of 40,372,034. On binary64 deep, 8,426,453 probes visited 21,822,947 pages instead of 40,385,405.
+
+[Whole-search trials](baselines/2026-12-12-lookup-search.csv) use uninstrumented releases at `6be8f06` and `ce91d52`. We ran one solver at a time on CPU 8 for the final series, with GNU time and process startup included. System load varied. Deep improved in four of five binary64 pairs. The extended runs were effectively flat. Each short case changed by less than 0.4% within pairs.
+
+| Mode | Case | Pairs | Median before ms | Median after ms | Paired change |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Extended | Gaussian | 20 | 67.46 | 67.56 | +0.35% |
+| Extended | Deep | 5 | 4,612.66 | 4,630.30 | +0.03% |
+| Binary64 | Deep | 5 | 4,681.14 | 4,533.36 | −3.60% |
+
+Both CSVs include the initial busy series for transparency. Load changed abruptly during that series, with the extended deep reference taking 24.6 seconds in the first pair and 5.5 seconds in the second. We repeated all measurements. The concurrent release repeat on CPUs 5 and 10 also showed little extended deep change (−0.16%) and a binary64 deep reduction (−5.18%). The benchmark and release timings measure different workloads. Multiplying the microbenchmark gain by a previous sample share would overstate the end-to-end benefit.
+
+All trials preserved the ordered matches and search counters. MPFR confirmed the same best errors on Gaussian, deep and neighbors in both modes. The index grew from 454 to 534 physical lines (14,014 to 16,666 bytes) including the benchmark hooks. Production source excluding tests, comments and blanks grew from 7,494 to 7,568 lines versus 6,669 for the original C solver. Including blanks and comments, Rust totals 8,161 lines and 268,386 bytes.
+
 ## Compact records and repeated native operations
 
 [Individual trials](baselines/2026-12-12-index-math.csv) compare the Rust release solver at `1f54f17`, the index change at `eb74de9` (merged as `b3912ce`) and both changes together at `6d0faf8`. The cases and hardware are the same as in the profile below. We alternated build order in each series on logical CPU 11, using CPU 15 for the separate math comparison and CPU 31 for the binary64 repeat. The last column is the median of the within-pair time changes. Component percentages come from separate runs and cannot be added.
