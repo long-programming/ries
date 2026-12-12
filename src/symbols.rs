@@ -1,10 +1,17 @@
 //! Command-ordered symbol restrictions and the postfix search alphabet.
 use crate::cli::{Command, OptionId::*};
 use crate::settings::*;
-use ries_verify::Alphabet;
+use ries_verify::{Alphabet, Symbols};
 use std::ffi::{c_char, c_int, CStr};
 use std::ptr;
 use std::sync::OnceLock;
+
+#[no_mangle]
+pub(crate) static mut display_symbols: Symbols = Symbols {
+    effects: [0; 256],
+    infix: [ptr::null(); 256],
+    forth: [ptr::null(); 256],
+};
 
 type Text = &'static CStr;
 // Code, stack effect, weight, infix, Forth, description, terse and normal definitions.
@@ -72,13 +79,12 @@ const REMAINING: &[Builtin] = &[
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Symbol {
+pub(crate) struct Symbol {
     effect: u8,
-    weight: i16,
+    pub(crate) weight: i16,
     allowed: i16,
-    definition: *const c_char,
+    pub(crate) definition: *const c_char,
     description: *const c_char,
-    needed: i16,
     infix: *const c_char,
     forth: *const c_char,
     override_weight: i16,
@@ -90,7 +96,6 @@ const EMPTY: Symbol = Symbol {
     allowed: 0,
     definition: ptr::null(),
     description: ptr::null(),
-    needed: 0,
     infix: c"".as_ptr(),
     forth: ptr::null(),
     override_weight: -1,
@@ -110,7 +115,7 @@ extern "C" {
 // Profile and argv storage outlive the single-threaded search. Native display
 // and evaluation code borrow this table and mark the definitions they use.
 #[no_mangle]
-static mut sym_attrs: [Symbol; 256] = [EMPTY; 256];
+pub(crate) static mut sym_attrs: [Symbol; 256] = [EMPTY; 256];
 
 unsafe fn allow(symbols: &[u8], count: i16) {
     for &symbol in symbols {
@@ -293,6 +298,11 @@ unsafe extern "C" fn ries_register_symbols(pi_units: c_int, radians: c_int) -> c
         }
     }
     sym_attrs[b'.' as usize].infix = c" ".as_ptr();
+    for (i, op) in (&*std::ptr::addr_of!(sym_attrs)).iter().enumerate() {
+        display_symbols.effects[i] = op.effect;
+        display_symbols.infix[i] = op.infix;
+        display_symbols.forth[i] = op.forth;
+    }
     if groups[0].len() < 2 {
         return 1;
     } // x needs at least one constant

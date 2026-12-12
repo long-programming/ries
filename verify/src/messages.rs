@@ -219,34 +219,25 @@ pub fn search_advice(
     emit(out.as_ptr(), out.len());
 }
 
-#[no_mangle]
-pub extern "C" fn ries_stop_message(
-    exact: c_int,
-    restriction: c_int,
-    exact_exit: c_int,
-    zero_distance: c_int,
-    close: c_int,
-    best: f64,
-    limit: c_int,
-    matches: i64,
-    emit: Output,
-) -> c_int {
-    let restricted = exact != 0 && exact_exit != 0;
-    let reason = match restriction {
+pub(super) fn stop(p: &crate::Promotion, exact: bool, close: bool) -> bool {
+    let restricted = exact && p.exact_exit;
+    let matches = p.state.count.get();
+    let limit = matches as f64 >= p.max_matches;
+    let reason = match p.restriction {
         6 if restricted => "-ie option was given.".into(),
         5 if restricted => "-re option was given.".into(),
         4 if restricted => "-ce option was given.".into(),
-        _ if exact != 0 && zero_distance != 0 => "an exact match was found.".into(),
+        _ if exact && p.zero_distance => "an exact match was found.".into(),
         _ if restricted => "--min-match-distance 0 or --max-match-distance 0\n  was given.".into(),
-        _ if close != 0 => format!(
+        _ if close => format!(
             "best match is within {:>7} of target value.",
-            number(best, c"%.*g", 3)
+            number(p.best, c"%.*g", 3)
         ),
-        _ if limit != 0 && matches == 1 => "1 match was found.".into(),
-        _ if limit != 0 => format!("{matches} matches were found."),
-        _ => return 0,
+        _ if limit && matches == 1 => "1 match was found.".into(),
+        _ if limit => format!("{matches} matches were found."),
+        _ => return false,
     };
     let text = format!("  (Stopping now because {reason})\n");
-    emit(text.as_ptr(), text.len());
-    1
+    (p.emit)(text.as_ptr(), text.len());
+    true
 }

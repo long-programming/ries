@@ -1,7 +1,13 @@
 //! Balance the two sides by retained values, then stop at the configured work budget.
-use crate::{settings::*, timing::ries_elapsed};
+use crate::{
+    settings::*,
+    symbols::{display_symbols, ries_max_elen, sym_attrs},
+    timing::ries_elapsed,
+};
 use libc::{c_char, c_int, c_long, printf};
 use ries_verify::{print_progress, search_advice, search_exhausted, Engine, Pass};
+use ries_verify::{print_summary, Legend, Outcome, Promotion, SearchStats};
+use std::ffi::{c_void, CStr};
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -69,8 +75,10 @@ fn finish_pass(
 extern "C" {
     #[link_name = "search"]
     static mut SNAPSHOT: Search;
-    static mut g_num_matches: f64;
-    fn ries_prepare_search();
+    static mut search_reserved: usize;
+    static mut pair_comparisons: u64;
+    static mut used_atan: u8;
+    fn ries_prepare_search(reports: *mut c_void);
     fn ries_search_engine() -> Engine<'static>;
     fn bt_stats();
     fn write_output(text: *const u8, size: usize);
@@ -78,6 +86,55 @@ extern "C" {
 
 pub(crate) extern "C" fn emit(text: *const u8, size: usize) {
     unsafe { write_output(text, size) }
+}
+
+// Single-threaded CLI. A memory limit may stop a search before the first pass.
+static mut OUTCOME: Outcome = Outcome::empty();
+
+#[no_mangle]
+pub(super) unsafe extern "C" fn print_end(code: c_int) -> ! {
+    let outcome = &*std::ptr::addr_of!(OUTCOME);
+    let Search {
+        lhs: l,
+        rhs: r,
+        total,
+    } = SNAPSHOT;
+    let legend = (g_enable_output != 0 && out_expr_format <= 2).then(|| {
+        let flags = outcome.atan.get() | used_atan;
+        Legend {
+            definitions: std::array::from_fn(|i| {
+                if outcome.needed[i].get() {
+                    sym_attrs[i].definition
+                } else {
+                    std::ptr::null()
+                }
+            }),
+            atan1: i32::from(flags & 1),
+            atan2: i32::from(flags >> 1),
+            radians: outcome.radians.get().into(),
+            trig_units: outcome.units.get(),
+        }
+    });
+    let stats =
+        (g_enable_output != 0 && (l.inserted != 0 || r.inserted != 0)).then(|| SearchStats {
+            complexity: [l.high.into(), r.high.into()],
+            pruned: [l.pruned, r.pruned],
+            generated: [l.generated, r.generated, total],
+            seconds: ries_elapsed(),
+            retained: [l.inserted, r.inserted],
+            memory_kib: search_reserved.div_ceil(1024) as i64,
+            memory_bytes: search_reserved as u64,
+            verifications: outcome.verifications.get(),
+            comparisons: pair_comparisons,
+        });
+    print_summary(
+        outcome.exact.get() && g_restrict_subexpr < 6,
+        debug_flags[b's' as usize] != 0,
+        legend.as_ref(),
+        stats.as_ref(),
+        emit,
+    );
+    libc::exit(code)
 }
 
 pub(super) unsafe fn run(program: *const c_char) -> c_int {
@@ -91,6 +148,42 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
     let Some(narrow) = crate::target::prepare(program) else {
         return 1;
     };
+    let outcome = &*std::ptr::addr_of!(OUTCOME);
+    let symbols = &*std::ptr::addr_of!(display_symbols);
+    let mut reports = Promotion {
+        verifier: crate::target::g_verifier,
+        state: outcome,
+        symbols,
+        debug: &*std::ptr::addr_of!(debug_flags),
+        weights: std::array::from_fn(|i| sym_attrs[i].weight),
+        equals: CStr::from_ptr(symbols.infix[b'=' as usize]).to_bytes(),
+        minimum: g_min_matchsize,
+        maximum: g_init_match_dist,
+        best: g_init_match_dist,
+        max_matches: g_max_matches,
+        restriction: g_restrict_subexpr.into(),
+        exact_exit: g_exact_exit != 0,
+        zero_distance: k_max_match_dist == 0.,
+        max_len: ries_max_elen as usize,
+        digits: k_usable_digits as usize,
+        width: if g_relative_x != 0 {
+            44
+        } else if cfg!(feature = "double") {
+            40
+        } else {
+            37
+        },
+        format: out_expr_format,
+        multiply: g_explicit_multiply != 0,
+        refine: g_refinement != 0,
+        solve: g_solve_for_x != 0,
+        output: g_enable_output != 0,
+        relative: g_relative_x != 0,
+        wide: g_wide_output != 0,
+        favor_rhs: g_one_sided != 0 || g_solve_for_x != 0,
+        emit,
+        finish: print_end,
+    };
     let alphabet = crate::symbols::alphabet();
     let trace = debug_flags[b'y' as usize] != 0;
     if debug_flags[b'z' as usize] != 0 {
@@ -102,7 +195,7 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
             budget,
         );
     }
-    ries_prepare_search();
+    ries_prepare_search((&raw mut reports).cast());
     let mut engine = ries_search_engine();
     let mut state = Search::default();
     state.lhs.high = 1;
@@ -136,7 +229,7 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
             budget,
         );
         SNAPSHOT = state;
-        if status == 2 && g_num_matches == 0.0 {
+        if status == 2 && outcome.count.get() == 0 {
             search_exhausted(
                 state.lhs.high.into(),
                 state.rhs.high.into(),
@@ -154,11 +247,11 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
                 state.lhs.inserted,
                 state.rhs.inserted,
                 budget,
-                g_num_matches as c_long,
+                outcome.count.get() as c_long,
             );
             bt_stats();
         }
-        if g_num_matches == 0.0 {
+        if outcome.count.get() == 0 {
             let seconds = ries_elapsed();
             if trace || (seconds > 2.0 && g_allow_slow_message != 0) {
                 print_progress(state.total, seconds, emit);
@@ -173,7 +266,7 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
         g_levadj,
         trace.into(),
         (g_enable_output != 0 && !exhausted).into(),
-        (g_num_matches != 0.0).into(),
+        (outcome.count.get() != 0).into(),
         g_exact_exit,
         narrow.into(),
         emit,
