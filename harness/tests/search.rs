@@ -24,6 +24,27 @@ fn double_binary() -> std::path::PathBuf {
 }
 
 #[test]
+fn postfix_square_uses_the_selected_native_precision() {
+    for bin in [binary(), double_binary()] {
+        let version = run(&bin, &["--version"]);
+        let version = String::from_utf8(version.stdout).unwrap();
+        let expected = if version.contains("15 usable") {
+            "1;"
+        } else {
+            "1.000000000000000"
+        };
+        let out = run(&bin, &["1.0000000000000000555", "--eval-expression", "xs"]);
+        let row = search_text(&out)
+            .unwrap()
+            .lines()
+            .find(|s| s.starts_with("[xs] = "))
+            .unwrap();
+        assert!(row.starts_with(&format!("[xs] = {expected}")), "{row}");
+        assert!(row.contains("d/dx = 2 "), "{row}");
+    }
+}
+
+#[test]
 fn exponential_handles_negative_inputs_and_checks_significance() {
     for bin in [binary(), double_binary()] {
         let out = run(&bin, &["1", "--eval-expression", "1nE", "xnE"]);
@@ -382,6 +403,111 @@ fn output_formats_render_the_same_equation() {
 }
 
 #[test]
+fn wide_output_aligns_exact_and_approximate_matches() {
+    for bin in [binary(), double_binary()] {
+        for (target, value, ratio) in [
+            ("2", "('exact' match)", "infinity"),
+            ("1.57", "= T + 0.000796327", "1972"),
+        ] {
+            let out = run(&bin, &["--wide-output", "-Sx2p*", "-l-2", target]);
+            let text = search_text(&out).unwrap();
+            let row = text
+                .lines()
+                .find(|l| l.contains("(1 part in "))
+                .expect(text);
+            assert_eq!(row.rfind("x = "), Some(49), "{row}");
+            assert_eq!(row.find(value), Some(75), "{row}");
+            assert_eq!(row.find(&format!("(1 part in {ratio})")), Some(98), "{row}");
+        }
+    }
+}
+
+#[test]
+fn symbol_list_reports_custom_names_and_weights() {
+    let out = run(
+        &binary(),
+        &[
+            "-S",
+            "--symbol-names",
+            ":x:quantity",
+            "--symbol-weights",
+            "97:x",
+        ],
+    );
+    let text = search_text(&out).unwrap();
+    let row = "  x    a   97   quantity the variable of the equation";
+    assert!(text.lines().any(|line| line == row), "{text}");
+    assert!(
+        text.find(row) < text.find("Functions of one argument:"),
+        "{text}"
+    );
+}
+
+#[test]
+fn eval_reports_the_previous_steps_before_a_stack_error() {
+    let out = run(&binary(), &["1.25", "--eval-expression", "x1", "x+"]);
+    let text = search_text(&out).unwrap();
+    assert!(
+        text.contains("1 = 1 int\nError: incomplete expression (1 item(s) remain on stack)\n\n")
+    );
+    assert!(text.contains("x = 1.25 (d/dx = 1) rat\nError -17 from eval: Stack underflow\n\n"));
+}
+
+#[test]
+fn infix_rendering_preserves_operand_order_and_names() {
+    let out = run(
+        &binary(),
+        &[
+            "1.2",
+            "--explicit-multiply",
+            "--symbol-names",
+            ":x:t",
+            "--eval-expression",
+            "xn2+",
+            "x2/r",
+            "x1A",
+            "x2A",
+            "x2L",
+            "x23+*",
+        ],
+    );
+    let text = search_text(&out).unwrap();
+    for expected in [
+        "2-t",
+        "2/t",
+        "atan2(t)",
+        "atan2(t,2)",
+        "log_2(t)",
+        "(3+2)*t",
+    ] {
+        assert!(
+            text.lines()
+                .any(|line| line.trim_start().starts_with(&format!("{expected} = "))),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn long_custom_names_render_the_complete_nested_expression() {
+    let name = "abcdefghijklmnopqrstuvwx";
+    let expr = format!("x{}", "q".repeat(20));
+    let out = run(
+        &binary(),
+        &[
+            "1.2",
+            "--symbol-names",
+            &format!(":q:{name}"),
+            "--eval-expression",
+            &expr,
+        ],
+    );
+    let text = search_text(&out).unwrap();
+    let printed = format!("{}x{} = ", format!("{name}(").repeat(20), ")".repeat(20));
+    assert!(text.contains(&printed), "{text}");
+}
+
+#[test]
 fn invalid_output_formats_fail_before_search() {
     for option in [
         "-F9",
@@ -423,4 +549,18 @@ fn nested_profiles_keep_arguments_alive_after_returning_to_the_cli() {
         .unwrap();
     let text = search_text(&out).unwrap();
     assert!(text.contains("2 x = circle pi"), "{text}");
+}
+
+#[test]
+fn solved_equation_can_repeat_its_own_input_without_refinement() {
+    for bin in [binary(), double_binary()] {
+        for fmt in ["-F0", "-F1", "-F2", "-F3"] {
+            let out = run(
+                &bin,
+                &["0.5", "--one-sided", "-Sx2r", "--no-refinement", "-s", fmt],
+            );
+            let text = search_text(&out).unwrap();
+            assert_eq!(text.matches("('exact' match)").count(), 1, "{text}");
+        }
+    }
 }
