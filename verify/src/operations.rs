@@ -125,6 +125,52 @@ fn nonzero(d: f64, variable: bool) -> Result<f64, i16> {
     }
 }
 
+#[cold]
+fn trace<N: Real>(
+    op: u8,
+    dx: bool,
+    binary: bool,
+    inputs: Option<(Term<N>, Term<N>)>,
+    out: Term<N>,
+) {
+    use libc::printf;
+    let code = i32::from(op);
+    unsafe {
+        if let Some((a, b)) = inputs {
+            if dx && binary {
+                printf(
+                    c"exec %8.5g (%8.5g)%x '%c' %8.5g (%8.5g)%x -> %10.6g d/dx=%10.6g\n".as_ptr(),
+                    a.v.double(),
+                    a.d,
+                    i32::from(a.tag),
+                    code,
+                    b.v.double(),
+                    b.d,
+                    i32::from(b.tag),
+                    out.v.double(),
+                    out.d,
+                );
+                return;
+            }
+            printf(c"exec %14.10g".as_ptr(), a.v.double());
+            if dx {
+                printf(c" (%14.10g)".as_ptr(), a.d);
+            }
+            printf(c"%x '%c'".as_ptr(), i32::from(a.tag), code);
+            if binary {
+                printf(c" %14.10g%x".as_ptr(), b.v.double(), i32::from(b.tag));
+            }
+        } else {
+            printf(c" '%c'".as_ptr(), code);
+        }
+        printf(c" -> %14.10g".as_ptr(), out.v.double());
+        if dx {
+            printf(c" d/dx=%14.10g".as_ptr(), out.d);
+        }
+        printf(c" tag %x\n".as_ptr(), i32::from(out.tag));
+    }
+}
+
 fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(), i16> {
     let num = |v| N::new(v, m);
     let cfg = |i| N::load(m.constants[i], m);
@@ -134,11 +180,11 @@ fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(),
         d: 0.0,
         tag: NONE,
     };
+    let binary = matches!(op, b'+' | b'-' | b'*' | b'/' | b'^' | b'v' | b'L' | b'A');
     let (mut left, mut right) = (blank, blank);
     let result = if op == b' ' {
         blank
     } else {
-        let binary = matches!(op, b'+' | b'-' | b'*' | b'/' | b'^' | b'v' | b'L' | b'A');
         if binary {
             right = Term::unpack(s.pop()?, m);
             let b = right.v;
@@ -466,11 +512,8 @@ fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(),
     if op != b' ' {
         s.push(result.pack())?;
     }
-    if let Some(trace) = m.trace {
-        let out = result.pack();
-        unsafe {
-            trace(op, i32::from(dx), &left.pack(), &right.pack(), &out);
-        }
+    if m.trace != 0 {
+        trace(op, dx, binary, Some((left, right)), result);
     }
     Ok(())
 }
@@ -508,16 +551,9 @@ pub(crate) fn step<N: Real>(
             tag,
         };
         s.push(result)?;
-        if let Some(trace) = m.trace {
-            let blank = Operand {
-                value: Raw::new(0u128),
-                dx: 0.,
-                tag: NONE,
-            };
+        if m.trace != 0 {
             result.tag = NONE;
-            unsafe {
-                trace(op, i32::from(dx), &blank, &blank, &result);
-            }
+            trace::<N>(op, dx, false, None, Term::unpack(result, m));
         }
         return Ok(());
     }
