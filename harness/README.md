@@ -417,6 +417,19 @@ Per-thread CPU timer sampling on four-thread extended deep attributed 69% of 246
 
 Branches alone now allocate child directories. Leaves use a contiguous fast path for nearby records. Native records omit padding while preserving the full significand, exponent and derivative. Duplicate keys avoid unnecessary derivative reads. With stack inlining, Cachegrind counted 327.34 → 292.13 million instructions for serial double `-p -l1 2.50631415926535897932`. A duplicate cache, wider routing tables and thin LTO did not give consistent enough timing gains to justify their costs. Another 8,704 strict parity comparisons allowed only the expected memory accounting change. Lower index storage can extend searches under a fixed memory cap.
 
+### Optional catalog overhead
+
+With the catalog off, `e4e0260` passed 8,704 strict comparisons against `9da1cbc` in the two precisions. The [four-thread measurements](baselines/2026-12-12-catalog.csv) use the same machine, flags and alternating order as above. The first series (`installed`) compares `db0bbe8` with `e4e0260` over six trials for default and Gaussian and four for deep. The second (`recheck`) adds `9da1cbc` to four more deep trials.
+
+| Deep median wall ms | Original parallel | Packed index | Packed index with catalog off |
+| --- | ---: | ---: | ---: |
+| Extended, first series | 2923 | — | 3348 |
+| Extended, recheck | 2318 | 2277 | 2174 |
+| Double, first series | 2644 | — | 2691 |
+| Double, recheck | 2195 | 2085 | 2057 |
+
+Timing varied substantially. The initial slowdown reversed on recheck, with no consistent penalty relative to the packed index alone. Peak RSS fell about 20% extended and 11% double relative to the original parallel build in both series. The catalog adds 25,120 bytes to the stripped extended executable and 231 production Rust lines. The generated data, maintenance script and tests are counted separately from production Rust.
+
 ### Production source measurements
 
 | Revision | Physical lines | Bytes | Lines excluding comments and blanks |
@@ -429,5 +442,6 @@ Branches alone now allocate child directories. Leaves use a contiguous fast path
 | Rust with the shared engine and public API (`3732293`) | 8,466 | 283,309 | 7,822 |
 | Rust with deterministic parallel generation (`9cee4c5`) | 8,699 | 291,448 | 8,031 |
 | Rust with packed records and branch-only child directories (`9da1cbc`) | 8,715 | 292,412 | 8,047 |
+| Rust with optional constant catalog and relationship search (`e4e0260`) | 8,963 | 300,943 | 8,278 |
 
 The C count includes the historical header. Rust counts include the build scripts, verifier and both extended arithmetic backends. All counts exclude tests, the benchmark harness and third-party code.

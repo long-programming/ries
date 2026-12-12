@@ -30,6 +30,7 @@ pub struct Machine {
     pub(crate) default_scale: u8,
     pub(crate) format: u8,
     pub(crate) trace: u8,
+    pub(crate) extras: Vec<(&'static crate::Constant, Raw)>,
 }
 
 impl Machine {
@@ -45,6 +46,7 @@ impl Machine {
             default_scale: 0,
             format: if double { 1 } else { 2 },
             trace: 0,
+            extras: Vec::new(),
         }
     }
     pub const fn value_bytes(&self) -> usize {

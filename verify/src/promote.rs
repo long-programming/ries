@@ -80,6 +80,12 @@ pub struct Promotion<'a> {
 }
 
 impl Promotion<'_> {
+    pub(super) fn uses_catalog(&self) -> bool {
+        crate::CATALOG
+            .iter()
+            .any(|c| self.symbols.effects[c.code as usize] == b'a')
+    }
+
     /// The value index and equation history draw from a single budget.
     pub fn remaining(&self) -> usize {
         self.memory_limit - self.state.reserved.get()

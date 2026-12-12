@@ -20,7 +20,7 @@ clean:
 
 test: ries $(DOUBLE_BINARY)
 	cargo test --locked --workspace
-	cargo test --locked -p ries --features double --test library --test parallel
+	cargo test --locked -p ries --features double --test library --test parallel --test catalog
 
 bench: ries
 	cargo run --locked --quiet -p ries-harness -- $(REPEATS)

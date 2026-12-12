@@ -177,8 +177,11 @@ impl Settings {
             comparisons: outcome.comparisons.get(),
         };
         if console {
+            if !self.machine.extras.is_empty() && self.enable_output {
+                emit(b"\n  Catalog matches use finite decimals. Residuals exclude source uncertainty.\n");
+            }
             print_summary(
-                outcome.exact.get() && self.restrict_subexpr < 6,
+                outcome.exact.get() && self.restrict_subexpr < 6 && self.machine.extras.is_empty(),
                 self.debug[b's' as usize] != 0,
                 legend.as_ref(),
                 (self.enable_output && (l.inserted != 0 || r.inserted != 0)).then_some(&stats),

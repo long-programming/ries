@@ -73,7 +73,9 @@ pub(super) fn print_match(
         spaces(&mut line, 2 + root_width.saturating_sub(root.len()));
     }
     let start = line.len();
-    if delta == 0.0 {
+    if delta == 0.0 && row.uses_catalog() {
+        line.extend(b"(decimal match)");
+    } else if delta == 0.0 {
         line.extend(b"('exact' match)");
     } else if !row.relative {
         line.extend(b"for x = ");
@@ -282,6 +284,9 @@ pub fn print_help(emit: Output) {
 
 Target value is required and may be any number. Options include:
   -l3   Search further (``level-3 search'')
+  --list-constants   List optional constants, digits, codes and sources
+  --constants NAMES  Add comma-separated names or all (default none)
+  --relations        Search selected pairs or the whole catalog (default -l-1)
   --threads N   Use up to N threads for expression generation (default 1)
   -x    Show matched values as ``x = value'' rather than ``x = T + epsilon''
   -s    (Sort of) solve by transforming to ``x = ...'' form

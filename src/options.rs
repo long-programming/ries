@@ -12,6 +12,7 @@ use std::io::{self, Write};
 
 pub struct Options {
     pub program: CString,
+    pub catalog: crate::catalog::Selection,
     pub settings: Settings,
 }
 
@@ -188,6 +189,15 @@ impl Options {
             }};
         }
         match cmd.option {
+            ListConstants => {
+                crate::catalog::list();
+                std::process::exit(0);
+            }
+            Constants => {
+                let names = value.and_then(|v| v.to_str().ok()).unwrap_or_default();
+                if let Err(e) = self.catalog.add(names) { invalid!(e); }
+            }
+            Relations => self.catalog.relations = true,
             Threads => {
                 let count = value.and_then(|s| s.to_str().ok()?.parse::<usize>().ok());
                 let Some(n) = count.filter(|n| (1..=ries_verify::MAX_THREADS).contains(n)) else {
