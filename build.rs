@@ -11,7 +11,7 @@ fn main() {
     }
     for entry in fs::read_dir("verify").unwrap() {
         let path = entry.unwrap().path();
-        if matches!(path.extension().and_then(|s| s.to_str()), Some("h" | "inc")) {
+        if matches!(path.extension().and_then(|s| s.to_str()), Some("h")) {
             println!("cargo:rerun-if-changed={}", path.display());
         }
     }

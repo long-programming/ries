@@ -2652,7 +2652,6 @@ all three have to be within 10^-6 of each other.
 #include <stdlib.h>
 #include <string.h>
 #include "verify/verify.h"
-#include "verify/cli.h"
 #include "verify/display.h"
 #include "verify/report.h"
 #include "verify/index.h"
@@ -3113,7 +3112,6 @@ typedef struct sym_attr_block {
   s16    preempt_weight;
 } sym_attr_block;
 
-#define MIN_SYMBOL_WEIGHT 0.0
 #define MAX_SYM_NAME_LEN 24
 
 const s16 ries_max_elen = MAX_ELEN;
@@ -3132,7 +3130,7 @@ struct ries_search search;
 
 
 
-static const char *g_target_text;
+extern const char *g_target_text;
 static const char *g_trig_scale_text;
 static struct ries_verifier *g_verifier;
 static unsigned long g_verifications;
@@ -3228,16 +3226,16 @@ extern ries_dif k_max_match_dist; /* Default is to scale by 0.01 of the target
 ries_dif g_init_match_dist;
 extern b001 g_match_all_digits;
 
-ries_dif k_sig_loss = 0.01;
+extern ries_dif k_sig_loss;
 
 #define DEFAULT_K_VANISHED_DX 1.0e-6
 ries_dif k_vanished_dx = DEFAULT_K_VANISHED_DX;
 ries_dif k_biggest_safe_target = 10.0 / DEFAULT_K_VANISHED_DX;
 
-ries_dif k_derivative_margin = 0;
+extern ries_dif k_derivative_margin;
 ries_dif k_prune_deriv = 1.0e-10;
 
-ries_dif g_min_matchsize = 0;
+extern ries_dif g_min_matchsize;
 extern b001 g_exact_exit;
 extern b001 g_refinement;
 
@@ -3342,7 +3340,7 @@ long g_exec_calls;
 long g_cv_calls;
 
 /* debugging options: */
-static unsigned char debug_flags[128];
+extern unsigned char debug_flags[128];
 /* numbers from "ries -l2 2.5063141592653589 -DJ | wc -l"   */
 #define debug_S debug_flags['S'] /*  try.solve                                    100    */
 #define debug_s debug_flags['s'] /*  report.match: "show work"                    277    */
@@ -3395,9 +3393,8 @@ extern s16 g_enable_output;  /* Enable normal ries output */
 extern s16 g_eval_expr;
 
 /* For the --find.expression command */
-#define MAX_FIND_EXPR 16
 extern s16 g_num_find_expr;
-extern symbol *g_find_expr[MAX_FIND_EXPR];
+extern symbol *g_find_expr[];
 
 
 /* -------------- prototypes ---------------------------------------------- */
@@ -3827,7 +3824,7 @@ void msal_test_spfg(void)
 
 extern time_flt g_min_memory;
 extern time_flt g_max_memory;
-time_flt g_mem_bad_ratio = 2.0;
+extern time_flt g_mem_bad_ratio;
 
 static void memory_limit_reached(void)
 {
@@ -5640,7 +5637,7 @@ extern int g_got_target;
 /* The Rust parser supplies a validated, NUL-terminated decimal and the
    position of its last mantissa digit. Keep both conversions native so
    --mad can detect a digit that rounds away in this build. */
-static int read_native_target(char *text, size_t last)
+int read_native_target(char *text, size_t last)
 {
   ries_val target, neighbor;
   errno = 0;
@@ -5659,335 +5656,39 @@ void ries_use_pi_units(void)
   g_trig_scale_default = B_TRUE;
 }
 
-/* Preserve the precision and scanf grammar of the current native build. */
-static ries_val native_option_value(const struct ries_command *command)
+/* Native option values are compared and printed at the search precision.
+   Return -1 for a conversion error and 0 for an invalid bound. */
+int ries_equate_value(char *input, int maximum, char *digits)
 {
-  ries_val value = 0;
-  if (!command->value || sscanf(command->value, RV_SS_FMT, &value) != 1) {
-    printf("%s: %s should be followed by a numeric argument.\n\n", g_argv0, command->spelling);
-    brief_help();
-    print_end(-1);
+  ries_val value;
+  if (!input || sscanf(input, RV_SS_FMT, &value) != 1) return -1;
+  if (maximum) {
+    if (value <= g_min_equ_val) return 0;
+    g_max_equ_val = value;
+  } else {
+    if (value >= g_max_equ_val) return 0;
+    g_min_equ_val = value;
   }
-  return value;
+  ries_spfg(digits, 100, 0, k_usable_digits, value);
+  return 1;
 }
 
-/* Rust resolves spelling, order and operands. Apply each option immediately
-   to the live search settings, including native long-double conversions. */
-void ries_apply_option(const struct ries_command *command)
+int ries_trig_value(char *input, int cycles, char *digits)
 {
-  enum ries_option option = command->option;
-  char *spelling = command->spelling, *value = command->value;
-  size_t count = command->count;
-  char *const *words = command->words;
-  int modifier = command->modifier;
-
-  switch (option) {
-    default: abort(); /* Already handled by Rust. */
-    case CanonReduction:
-      printf("%s: --canon-reduction requires a set of reduction types, e.g. 'nr25'\n\n", g_argv0);
-      goto usage;
-    case DerivativeMargin: {
-      double t = command->number;
-      if (t < 0) {
-        printf("%s: --derivative-margin must be positive (I got %g).\n"
-            "\n", g_argv0, t);
-        goto usage;
-      } else if (t > 1.0e-4) {
-        /* Too large */
-        printf("%s: --derivative-margin value should be at most 1.0e-4.\n"
-            "\n", g_argv0);
-        goto usage;
-      } else {
-        k_derivative_margin = t;
-        printf("Allowing d/dx to be as small as value times %g.\n",
-            k_derivative_margin);
-      }
-      return;
-    }
-    case EvalExpression:
-    case FindExpression: {
-      if (count) {
-        /* This is used to check FORTH expression syntax; it is a complement
-           to --find-expression and some of the other command options
-           like -F0 and -DGg */
-        for (size_t iarg = 0; iarg < count; ++iarg) {
-          if (g_num_find_expr >= MAX_FIND_EXPR) {
-            printf("%s: %s takes at most %d arguments.\n", g_argv0, spelling, MAX_FIND_EXPR);
-            goto usage;
-          }
-          g_find_expr[g_num_find_expr] = (symbol *) words[iarg];
-          g_num_find_expr++;
-        }
-        g_enable_output = 0;
-        if (option == EvalExpression) { g_eval_expr = 1; }
-      } else {
-        printf("%s: %s should be followed by compact "
-            "postfix expression(s).\n"
-            "\n", g_argv0, spelling);
-        goto usage;
-      }
-      return;
-    }
-    case MaxEquateValue: {
-      ries_val t = native_option_value(command);
-      if (t <= g_min_equ_val) {
-        printf("%s: --max-equate-value argument cannot be greater than "
-            "--min-equate-value argument.\n", g_argv0);
-        goto usage;
-      }
-      g_max_equ_val = t;
-      printf("Equations will have both sides at most ");
-      spfg(k_usable_digits, g_max_equ_val);
-      printf("\n");
-      return;
-    }
-    case MaxMatchDistance: {
-      double t = command->number;
-      k_max_match_dist = t;
-      g_match_all_digits = B_FALSE; /* Cannot use both options together */
-      if (k_max_match_dist < 0) {
-        printf(
-            "First match must be closer than %g times your target value.\n",
-            -k_max_match_dist);
-      } else if (k_max_match_dist == 0) {
-        printf("Only give an 'exact' match (if any) then exit.\n");
-      } else {
-        printf("First match must be closer than %g.\n", k_max_match_dist);
-      }
-      return;
-    }
-    case InsufficientMatches:
-      printf("%s: -n or --max-matches argument should be 1 or more.\n"
-             "examples:  -n7  or  --max-matches 7\n\n", g_argv0);
-      goto usage;
-    case MaxMemory: {
-      double t = command->number;
-      g_max_memory = fabs(t);
-      printf("Will not use more than %g bytes of memory.\n",
-          g_max_memory);
-      return;
-    }
-    case MemoryAbortThreshold: {
-      double t = command->number;
-      if (t > 1.0) {
-        g_mem_bad_ratio = t;
-        printf("Memory slowness abort ratio: %g.\n",
-            g_mem_bad_ratio);
-      } else {
-        printf("%s: --memory-abort-threshold should be at least 1.0,"
-            " and values less than about 1.5 are unlikely to be of"
-            " much use.\n"
-            "\n", g_argv0);
-        goto usage;
-      }
-      return;
-    }
-    case MinEquateValue: {
-      ries_val t = native_option_value(command);
-      if (t >= g_max_equ_val) {
-        printf("%s: --min-equate-value argument cannot be greater than "
-            "--max-equate-value argument.\n", g_argv0);
-        goto usage;
-      }
-      g_min_equ_val = t;
-      printf("Equations will have both sides at least ");
-      spfg(k_usable_digits, g_min_equ_val);
-      printf("\n");
-      return;
-    }
-    case MinMatchDistance: {
-      double t = command->number;
-      g_min_matchsize = t;
-      if (g_min_matchsize == 0.0) {
-        printf("Will exit if an 'exact' match is found.\n");
-        g_exact_exit = B_TRUE;
-      } else if (g_min_matchsize < -0.1) {
-        printf("%s: --min-match-distance argument can be negative but not "
-            "less than -0.1\n"
-            "\n", g_argv0);
-        goto usage;
-      } else if (g_min_matchsize < 0.0) {
-        printf("Using a minimum match distance of %g times your "
-            "target value.\n", g_min_matchsize);
-      } else {
-        printf("Using minimum match distance: %g\n", g_min_matchsize);
-      }
-      return;
-    }
-    case MaxTrigCycles: {
-      ries_val t = native_option_value(command);
-      if ((t > 0.0) && (t <= 100.0)) {
-        k_sincos_max_arg = (ries_val) t;
-        printf("Arguments of trig functions will be restricted to ");
-        spfg(k_usable_digits, k_sincos_max_arg * 0.5);
-        printf(" cycles on either side of zero.\n");
-      } else {
-        printf("%s: --max-trig-cycles must be between 0.0 and 100.0\n\n",
-                                                                  g_argv0);
-        goto usage;
-      }
-      return;
-    }
-    case MinMemory: {
-      double t = command->number;
-      g_min_memory = fabs(t);
-      printf("Memory-hogging safeguard disabled for the first %g bytes.\n",
-          g_min_memory);
-      return;
-    }
-    case NumericAnagram:
-      printf("%s: --numeric-anagram should be followed by a string of digits.\n\n", g_argv0);
-      goto usage;
-    case RelativeRoots: {
-      /* Show "x = T + epsilon" rather than absolute values  */
-      if (g_match_all_digits) {
-        printf("Note: Ignoring '%s' because '--match-all-digits' is set.\n",
-            spelling);
-      } else {
-        g_relative_x = B_TRUE;
-      }
-      return;
-    }
-    case ShowWork: {
-      /* Same as -Ds (sets debug_s flag) */
-      ries_enable_debug(debug_flags, "s");
-      return;
-    }
-    case SignificanceLossMargin: {
-      double t = command->number;
-      if ((t >= 0.0) && (t < 100.0)) {
-        t = pow(10.0, -t);
-        k_sig_loss = t;
-        printf("Using significance loss margin: %g\n", k_sig_loss);
-      } else {
-        printf("%s: --significance-loss-margin must be between 0.0 "
-            "and 100.0\n"
-            "\n", g_argv0);
-        goto usage;
-      }
-      return;
-    }
-    case RenameSymbol:
-      printf("%s: Symbol name can be at most %d characters\n"
-             "(I got '%s')\n", g_argv0, MAX_SYM_NAME_LEN, value);
-      print_end(-1);
-      return;
-    case ReweightSymbol:
-      printf("%s: Symbol weight may not be %f or less.\n", g_argv0, MIN_SYMBOL_WEIGHT);
-      print_end(-1);
-      return;
-    case InvalidSymbolName:
-      printf("%s: --symbol-names argument syntax is :<sym>:name, for example\n"
-             "  :-:deme   to set name of '-' to 'deme'\n"
-             "  Instead I got '%s'\n", g_argv0, spelling);
-      print_end(-1);
-      return;
-    case InvalidSymbolWeight:
-      printf("%s: --symbol-weights argument syntax is NUMBER:<sym>, for example\n"
-             "  12:^   to set weight of '^' to 12\n"
-             "  Instead I got '%s'\n", g_argv0, spelling);
-      print_end(-1);
-      return;
-    case SymbolNames:
-      printf("%s: --symbol-names should be followed by one or more tuples\n"
-             "  of the form <sym>:name, for example:\n"
-             "  :-:deme   to set name of '-' to 'deme'\n", g_argv0);
-      print_end(-1);
-      return;
-    case SymbolWeights:
-      printf("%s: --symbol-weights should be followed by one or more tuples\n"
-             "  of the form NUMBER:<sym>, for example 12:^   to set weight of '^' to 12\n",
-             g_argv0);
-      print_end(-1);
-      return;
-    case TrigArgumentScale: {
-      ries_val t = native_option_value(command);
-      if ((t >= 0.0) && (t < 100.0)) {
-        k_sincos_arg_scale = (ries_val) t;
-        g_trig_scale_text = value;
-        g_trig_scale_default = (k_sincos_arg_scale == k_pi);
-        printf("Argument of trig functions will be scaled by ");
-        spfg(k_usable_digits, k_sincos_arg_scale); /* printf(fmt_g_usable, k_sincos_arg_scale); */
-        printf("\n");
-      } else {
-        printf("%s: --trig-argument-scale must be between 0.0 "
-          "and 100.0\n"
-          "\n", g_argv0);
-        goto usage;
-      }
-      return;
-    }
-    case Version: {
-      show_version(value);
-      exit(0);
-      return;
-    }
-    case Debug: {
-      /* Debugging options */
-      ries_enable_debug(debug_flags, value);
-      return;
-    }
-    case Format:
-      printf("%s: -F requires an output format from 0 to 3.\n\n", g_argv0);
-      goto usage;
-    case AbsoluteRoots: {
-      /* Show values of x rather than "x = T + epsilon" */
-      if (g_wide_output) {
-        /* -x is incompatible with wide mode (which shows both types of x
-           value output) */
-        printf("Note: '%s' option with '--wide' is redundant.\n",
-            spelling);
-      } else {
-        g_relative_x = B_FALSE;
-      }
-      return;
-    }
-    case Target: {
-      if (ries_parse_decimal(spelling, read_native_target)) {
-        g_got_target = 1;
-        g_target_text = spelling;
-      } else {
-        printf("%s: Invalid decimal target or unknown option '%s'\n\n", g_argv0, spelling);
-        goto usage;
-      }
-      return;
-    }
-    case InvalidNumber:
-      printf("%s: %s should be followed by a numeric argument.\n\n", g_argv0, spelling);
-      break;
-    case InvalidMaxMatches:
-      printf("%s: --max-matches should be followed by a numeric argument.\n"
-             "examples:  -n7  or  --max-matches 7\n\n", g_argv0);
-      break;
-    case InvalidMemoryThreshold:
-      printf("%s: --memory-abort-threshold should be followed by a numeric\n"
-             "argument larger than 1.0 (larger than 1.5 is recommended).\n\n", g_argv0);
-      break;
-    case InvalidLevel:
-      printf("%s: -l parameter requires a number, e.g. '-l3'\n\n", g_argv0);
-      break;
-    case MissingDefault:
-      printf("%s: got -p option, but could not find .ries_profile or ries_profile.txt\nin home directory.\n", g_argv0);
-      break;
-    case MissingInclude:
-      printf("%s: --include requires a filename, e.g. '--include trig.ries'\n\n", g_argv0);
-      break;
-    case EmptyInclude:
-      printf("%s: -p parameter requires a filename, e.g. '-ptrig.ries'\n\n", g_argv0);
-      break;
-    case ProfileOpen:
-      fprintf(stderr, "%s: Could not open '%s' or '%s.ries' for reading.\n\n\n", g_argv0, value, value);
-      break;
-    case ProfileRead:
-      fprintf(stderr, "%s: Could not read profile '%s'.\n", g_argv0, value);
-      break;
-    case ProfileDepth:
-      printf("%s: -p parameters nested too deep (max %d levels).\n\n", g_argv0, modifier);
-      break;
+  ries_val value;
+  if (!input || sscanf(input, RV_SS_FMT, &value) != 1) return -1;
+  if (cycles) {
+    if (!(value > 0 && value <= 100)) return 0;
+    k_sincos_max_arg = value;
+    value *= 0.5;
+  } else {
+    if (!(value >= 0 && value < 100)) return 0;
+    k_sincos_arg_scale = value;
+    g_trig_scale_text = input;
+    g_trig_scale_default = value == k_pi;
   }
-usage:
-  brief_help();
-  print_end(-1);
+  ries_spfg(digits, 100, 0, k_usable_digits, value);
+  return 1;
 }
 
 /* We use precise and sized datatypes (e.g. 16-bit integer), and

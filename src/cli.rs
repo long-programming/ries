@@ -5,7 +5,74 @@ use std::{
     ptr, slice,
 };
 
-include!(concat!(env!("OUT_DIR"), "/cli-options.rs"));
+#[derive(Clone, Copy)]
+pub enum OptionId {
+    AnyExponents,
+    AnySubexpressions,
+    AnyTrigArgs,
+    CanonReduction,
+    CanonSimplify,
+    DerivativeMargin,
+    EvalExpression,
+    ExplicitMultiply,
+    MatchAllDigits,
+    MaxEquateValue,
+    MaxMatchDistance,
+    MaxMatches,
+    MaxMemory,
+    MemoryAbortThreshold,
+    MinEquateValue,
+    MinMatchDistance,
+    MaxTrigCycles,
+    MinMemory,
+    NoCanonSimplify,
+    NoRefinement,
+    NoSlowMessages,
+    NoSolveForX,
+    NumericAnagram,
+    OneSided,
+    RationalExponents,
+    RationalTrigArgs,
+    RelativeRoots,
+    ShowWork,
+    SignificanceLossMargin,
+    SymbolNames,
+    SymbolWeights,
+    TrigArgumentScale,
+    TrySolveForX,
+    Version,
+    WideOutput,
+    AlgebraicSubexpressions,
+    ConstructibleSubexpressions,
+    Debug,
+    EnableSymbols,
+    Format,
+    IntegerSubexpressions,
+    Level,
+    LiouvillianSubexpressions,
+    DisableSymbols,
+    OnceSymbols,
+    RationalSubexpressions,
+    OnlySymbols,
+    AbsoluteRoots,
+    Target,
+    FindExpression,
+    MissingDefault,
+    MissingInclude,
+    EmptyInclude,
+    ProfileOpen,
+    ProfileRead,
+    ProfileDepth,
+    InvalidNumber,
+    InvalidMaxMatches,
+    InsufficientMatches,
+    InvalidMemoryThreshold,
+    InvalidLevel,
+    RenameSymbol,
+    ReweightSymbol,
+    InvalidSymbolName,
+    InvalidSymbolWeight,
+}
 use OptionId::*;
 
 type Arg = *mut c_char;
@@ -99,7 +166,6 @@ unsafe fn format(value: Arg) -> c_int {
     }
 }
 
-#[repr(C)]
 pub struct Command {
     pub option: OptionId,
     pub spelling: Arg,
@@ -383,12 +449,9 @@ impl Cli {
     }
 }
 
-/// # Safety
-/// flags holds all 128 ASCII slots and text is a C string.
-#[no_mangle]
-pub unsafe extern "C" fn ries_enable_debug(flags: &mut [u8; 128], text: *const c_char) {
+pub fn enable_debug(flags: &mut [u8; 128], text: &[u8]) {
     // Lowercase a–l select the right side, uppercase A–L the left side.
-    for &c in CStr::from_ptr(text).to_bytes() {
+    for &c in text {
         match c {
             b'a'..=b'l' => flags[c.to_ascii_uppercase() as usize] |= 1,
             b'A'..=b'L' => flags[c as usize] |= 2,
@@ -405,10 +468,8 @@ mod tests {
     #[test]
     fn debug_flags_accumulate_per_side_and_ignore_unknown_bytes() {
         let mut flags = [0; 128];
-        unsafe {
-            ries_enable_debug(&mut flags, c"acAkq!Zm".as_ptr());
-            ries_enable_debug(&mut flags, c"kLQ0".as_ptr());
-        }
+        enable_debug(&mut flags, b"acAkq!Zm");
+        enable_debug(&mut flags, b"kLQ0");
         assert_eq!(
             (
                 flags[b'A' as usize],

@@ -1,6 +1,6 @@
 //! Command-ordered symbol restrictions and the postfix search alphabet.
+use crate::cli::{Command, OptionId::*};
 use crate::settings::*;
-use ries_verify::cli::{Command, OptionId::*};
 use std::ffi::{c_char, c_int, CStr};
 use std::ptr;
 
@@ -137,7 +137,7 @@ const CONSTRUCTIBLE: i16 = 4;
 const RATIONAL: i16 = 5;
 const INTEGER: i16 = 6;
 const MAX_WEIGHT: i16 = 100;
-const MAX_NAME: usize = 24;
+pub const MAX_NAME: usize = 24;
 
 // Also called when integer mode falls back to rational after reading the target.
 #[no_mangle]
