@@ -414,6 +414,27 @@ fn search_respects_small_reservation_limits() {
     }
 }
 
+// A larger index header used to stop just before this match on Linux.
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+fn capped_search_retains_last_match_in_both_modes() {
+    for bin in [binary(), double_binary()] {
+        let out = run(
+            &bin,
+            &[
+                "--max-memory",
+                "100500",
+                "--no-refinement",
+                "-n70",
+                "-s",
+                "-l0",
+                "3.688",
+            ],
+        );
+        assert!(search_text(&out).unwrap().contains("x = 1/sqrt(pi)+pi"));
+    }
+}
+
 #[test]
 fn malformed_decimal_is_rejected_before_search() {
     let out = run(&binary(), &["12x", "-n1"]);
