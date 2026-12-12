@@ -1,4 +1,7 @@
-export CFLAGS CPPFLAGS LDFLAGS LDLIBS
+# The GMP and MPFR dependencies still use the native toolchain.
+CC ?= cc
+CFLAGS ?= -O2
+export CC CFLAGS CPPFLAGS LDFLAGS LDLIBS
 DOUBLE_BINARY = harness/target/ries-double
 
 .PHONY: clean test bench FORCE

@@ -19,4 +19,6 @@ jobs:
         with:
           path: ~/.cache/gmp-mpfr-sys
           key: gmp-mpfr-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            gmp-mpfr-${{ runner.os }}-${{ runner.arch }}-
       - run: make test
