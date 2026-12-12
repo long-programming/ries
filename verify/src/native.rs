@@ -53,7 +53,8 @@ mod tests {
         for (exponent, bits) in [(2, 2), (3, 3)] {
             use crate::{extended::Extended, stack::Raw};
             let v = unsafe { Raw::new(x).read::<Extended>() };
-            let result = unsafe { Raw::new(powi(v, exponent, Extended::ONE)).read::<[u8; 10]>() };
+            let result =
+                unsafe { Raw::new(powi(v, exponent, Extended::widen(1.))).read::<[u8; 10]>() };
             assert_eq!(result, [bits, 0, 0, 0, 0, 0, 0, 128, 255, 63]);
         }
     }
