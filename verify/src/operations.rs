@@ -1,6 +1,6 @@
 //! Postfix operations, first derivatives and numeric class propagation.
-use crate::scalar::{Machine, Portable, Real};
-use crate::stack::{Operand, Stack};
+use crate::scalar::{Machine, Real};
+use crate::stack::{Operand, Raw, Stack};
 
 const NONE: i16 = 0;
 const TRAN: i16 = 1;
@@ -64,7 +64,7 @@ fn nonzero(d: f64, variable: bool) -> Result<f64, i16> {
     }
 }
 
-fn step<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(), i16> {
+fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(), i16> {
     let num = |v| N::new(v, m);
     let cfg = |i| N::load(m.constants[i], m);
     let zero = num(0.0);
@@ -417,15 +417,20 @@ fn step<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(), i16
     Ok(())
 }
 
-/// # Safety
-/// The initialized machine, its callbacks and the caller's exclusive stack
-/// storage remain valid for the duration of the call.
-#[no_mangle]
-pub unsafe extern "C" fn ries_step(m: *const Machine, s: *mut Stack, op: u8, dx: i32) -> i16 {
-    let (m, s) = (&*m, &mut *s);
+/// A Newton iteration supplies its local x. Other callers use the search target.
+#[inline]
+pub(crate) fn step<N: Real>(
+    m: &Machine,
+    s: &mut Stack,
+    op: u8,
+    dx: bool,
+    x: Option<&Raw>,
+) -> Result<(), i16> {
     let literal = match op {
         b'1'..=b'9' => Some((m.constants[7 + usize::from(op - b'1')], 0., INT)),
-        b'x' => Some((m.variable(), 1., *m.x_tag)),
+        b'x' => Some((x.copied().unwrap_or_else(|| m.variable()), 1., unsafe {
+            *m.x_tag
+        })),
         b'f' | b'e' | b'p' => {
             let i = if op == b'f' {
                 0
@@ -444,31 +449,19 @@ pub unsafe extern "C" fn ries_step(m: *const Machine, s: *mut Stack, op: u8, dx:
             dx: dx_value,
             tag,
         };
-        if let Err(err) = s.push(result) {
-            return err;
-        }
+        s.push(result)?;
         if let Some(trace) = m.trace {
             let blank = Operand {
-                value: crate::stack::Raw::new(0u128),
+                value: Raw::new(0u128),
                 dx: 0.,
                 tag: NONE,
             };
             result.tag = NONE;
-            trace(op, dx, &blank, &blank, &result);
+            unsafe {
+                trace(op, i32::from(dx), &blank, &blank, &result);
+            }
         }
-        return 0;
+        return Ok(());
     }
-    match m.format {
-        1 => step::<f64>(m, s, op, dx != 0),
-        #[cfg(all(
-            target_arch = "x86_64",
-            target_os = "linux",
-            target_env = "gnu",
-            target_pointer_width = "64"
-        ))]
-        2 => step::<crate::extended::Extended>(m, s, op, dx != 0),
-        _ => step::<Portable>(m, s, op, dx != 0),
-    }
-    .err()
-    .unwrap_or(0)
+    operator::<N>(m, s, op, dx)
 }

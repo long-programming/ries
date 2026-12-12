@@ -24,6 +24,28 @@ fn double_binary() -> std::path::PathBuf {
 }
 
 #[test]
+fn canonical_reduction_respects_a_digit_already_used_in_the_expression() {
+    for bin in [binary(), double_binary()] {
+        let out = run(
+            &bin,
+            &[
+                "2.50631415926",
+                "-l-3",
+                "-Sx12nr*/+",
+                "-O2",
+                "--canon-reduction",
+                "nr25",
+                "-DFf",
+            ],
+        );
+        let trace = search_text(&out).unwrap();
+        assert!(trace.contains("el 1 [2] val=2, dv=0"));
+        assert!(trace.contains("[11+2/] val=1, dv=0"));
+        assert!(!trace.contains("[22/]"));
+    }
+}
+
+#[test]
 fn canonical_division_reports_the_numeric_class_instead_of_stack_depth() {
     for bin in [binary(), double_binary()] {
         let out = run(
