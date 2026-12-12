@@ -12,7 +12,7 @@ extern "C" {
     static ries_max_elen: i16;
     static ries_math_details: Option<extern "C" fn()>;
     static mut machine: Machine;
-    fn ries_debug_machine();
+    static ries_debug_layout: [usize; 4];
 }
 
 #[no_mangle]
@@ -47,7 +47,35 @@ pub unsafe fn finish() {
         g_targ_tags = m.x_tag;
     });
     if debug_flags[b'z' as usize] != 0 {
-        ries_debug_machine();
+        let [block, partial, stack, expression] = ries_debug_layout;
+        let max = usize::try_from(ries_max_elen).unwrap();
+        let sym = size_of::<crate::symbols::Symbol>();
+        let engine = size_of::<ries_verify::Engine>();
+        let sizes = format!(
+            "Struct sizes:
+  ALLOC_SIZE == {block}
+  candidate verification: Rust/MPFR (at least 256 bits)
+  MAX_ELEN == {max}, TS_ALLOC_L == {}, TS_ALLOC_R == {}
+  sizeof(sym_attr_block) == {sym}
+  sizeof(struct ries_engine) == {engine}
+  sizeof(pe) == {partial}
+  sizeof(metastack) == {stack}
+  sizeof(expr) == {expression}
+",
+            max + 1,
+            (max + 1) * 4
+        );
+        emit(sizes.as_ptr(), sizes.len());
+        printf(
+            c"init_num: nominal %d digits, usable %d\ninit_num: ulps are %g, %g ; kmbm=%g\n"
+                .as_ptr(),
+            k_nominal_digits,
+            k_usable_digits,
+            k_precision_ulp,
+            k_precision_ulp * 0.5,
+            k_min_best_match,
+        );
+        with_inputs(|_, m| m.print_constants(k_nominal_digits as usize, emit));
     }
     let (pi_units, radians, zero) = with_inputs(|inputs, m| inputs.startup(m));
     crate::symbols::register(pi_units, radians, ries_math_details.is_some());

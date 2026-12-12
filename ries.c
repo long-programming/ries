@@ -3013,8 +3013,6 @@ extern struct { union ries_raw target, minimum, maximum, scale, cycles; } ries_i
 #define g_target (ries_inputs.target.v)
 #define g_min_equ_val (ries_inputs.minimum.v)
 #define g_max_equ_val (ries_inputs.maximum.v)
-#define k_sincos_arg_scale (ries_inputs.scale.v)
-#define k_sincos_max_arg (ries_inputs.cycles.v)
 
 extern sym_attr_block sym_attrs[SYMBOL_RANGE];
 extern b001 g_no_cv_simplify;
@@ -3027,16 +3025,15 @@ extern ries_tgs g_restrict_trig_args;
 extern b001 g_explicit_multiply; /* Always show '*' symbol for multiplication */
 
 
-#define k_pi (machine.constants[2].v)
 
 /* Constants that parametrize functions */
 
 
 
-extern ries_dif k_precision_ulp, k_min_best_match;
+extern ries_dif k_min_best_match;
 extern ries_dif k_max_match_dist; /* Default is to scale by 0.01 of the target
                                     value */
-extern ries_dif g_init_match_dist, k_vanished_dx, p_ovr;
+extern ries_dif k_vanished_dx, p_ovr;
 extern ries_dif k_sig_loss;
 
 /* Rust derives search and display limits from the configured ABI. */
@@ -3505,7 +3502,6 @@ struct ries_machine machine = {
   .format = 2
 #endif
 };
-#define TS_ALLOC_L EXPR_ALLOC
 #define TS_ALLOC_R (EXPR_ALLOC*4)
 
 /* Each unary adds at most four bytes, each binary eight including parentheses.
@@ -3746,39 +3742,8 @@ struct ries_engine ries_search_engine(void)
   };
 }
 
-/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-  Routines for initializing the data structures and variables used for the
-  search.
-*/
-
-static void check_constant(const char *name, ries_val value, ries_val reference)
-{
-  printf("init_num: %s ", name);
-  spfg(k_nominal_digits, value);
-  printf(" chk ");
-  spfg(k_nominal_digits, reference);
-  printf(" diff %g\n", dbl(reference - value));
-}
-
-void ries_debug_machine(void)
-{
-    printf("Struct sizes:\n");
-    printf("  ALLOC_SIZE == %ld\n", ((long) ALLOC_SIZE));
-    printf("  candidate verification: Rust/MPFR (at least 256 bits)\n");
-  printf("  MAX_ELEN == %d, TS_ALLOC_L == %d, TS_ALLOC_R == %d\n",
-      ((int) MAX_ELEN), ((int) TS_ALLOC_L), ((int) TS_ALLOC_R));
-    printf("  sizeof(sym_attr_block) == %d\n", (int) sizeof(sym_attr_block));
-    printf("  sizeof(struct ries_engine) == %d\n", (int) sizeof(struct ries_engine));
-    printf("  sizeof(pe) == %d\n", (int) sizeof(pe));
-    printf("  sizeof(metastack) == %d\n", (int) sizeof(metastack));
-    printf("  sizeof(expr) == %d\n", (int) sizeof(expr));
-    printf("init_num: nominal %d digits, usable %d\n", k_nominal_digits, k_usable_digits);
-    printf("init_num: ulps are %g, %g ; kmbm=%g\n",
-           k_precision_ulp, k_precision_ulp * 0.5, k_min_best_match);
-    check_constant("k_phi", machine.constants[0].v, (ries_val)1.61803398874989484820458683436563811772030L);
-    check_constant("k_e", machine.constants[1].v, (ries_val)2.71828182845904523536028747135266249775724L);
-    check_constant("k_pi", k_pi, (ries_val)3.14159265358979323846264338327950288419716L);
-}
+/* Size diagnostics for the remaining native allocations. */
+const size_t ries_debug_layout[4] = {ALLOC_SIZE, sizeof(pe), sizeof(metastack), sizeof(expr)};
 
 void ries_engine_begin(void)
 {
