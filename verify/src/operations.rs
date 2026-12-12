@@ -24,6 +24,67 @@ const TRIG_TYPE: i16 = -21;
 const BAD_DX: i16 = -22;
 const ZERO_DX: i16 = -23;
 
+// Preserve the original evaluation order and round every intermediate
+// in the selected native precision.
+fn init_constants<N: Real>(m: &mut Machine, target: Option<&Raw>, class: i16, loss: f64) -> i16 {
+    let num = |v| N::new(v, m);
+    let one = num(1.0);
+    let two = num(2.0);
+    let phi = (num(5.0).sqrt(m) + one) / two;
+    // Taylor's expansion of e and Newton's series for pi/2, in reverse.
+    let mut e = one / num(31.0);
+    for i in (1..31).rev() {
+        e = one + e / num(f64::from(i));
+    }
+    let mut pi = num(1.57);
+    for i in (1..103).rev() {
+        let i = num(f64::from(i));
+        pi = one + (i / (one + two * i)) * pi;
+    }
+    pi = two * pi;
+    let scale = N::load(m.constants[3], m);
+    let cycles = N::load(m.constants[4], m);
+    let default = scale <= num(0.);
+    let restriction = class.min(RAT);
+    let tag = match target {
+        None => NONE,
+        Some(value) => {
+            let v = N::load(*value, m);
+            if v.integral(m) {
+                INT
+            } else if (v * num(4.0)).integral(m) {
+                RAT
+            } else {
+                restriction
+            }
+        }
+    };
+    m.tags = [CONS, TCEL, TCEL].map(|t| t.max(restriction));
+    m.constants[..5]
+        .copy_from_slice(&[phi, e, pi, if default { pi } else { scale }, pi * cycles].map(N::pack));
+    m.default_scale |= u8::from(default);
+    for digit in 1..=9 {
+        m.constants[6 + digit] = N::new(digit as f64, m).pack();
+    }
+    for (i, value) in [loss, 1.0 / loss, 690.0].into_iter().enumerate() {
+        m.constants[16 + i] = N::new(value, m).pack();
+    }
+    tag
+}
+
+/// # Safety
+/// The machine contains valid native callbacks and inputs in slots 3..=6.
+/// When supplied, the target has the same representation as those inputs.
+#[no_mangle]
+pub unsafe extern "C" fn ries_init_constants(
+    m: &mut Machine,
+    target: Option<&Raw>,
+    class: i16,
+    loss: f64,
+) -> i16 {
+    native_precision!(m, N, init_constants::<N>(m, target, class, loss))
+}
+
 #[derive(Copy, Clone)]
 struct Term<N> {
     v: N,
