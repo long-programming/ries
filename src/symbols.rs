@@ -1,6 +1,7 @@
 //! Command-ordered symbol restrictions and the postfix search alphabet.
 use crate::cli::{Command, OptionId::*};
 use crate::settings::*;
+use ries_verify::Alphabet;
 use std::ffi::{c_char, c_int, CStr};
 use std::ptr;
 
@@ -104,6 +105,10 @@ struct Group {
 
 extern "C" {
     static ries_max_elen: i16;
+    #[link_name = "groups"]
+    static GROUPS: [Group; 3];
+    #[link_name = "rule_masks"]
+    static RULE_MASKS: [u32; 256];
     fn ries_use_pi_units();
 }
 
@@ -248,7 +253,6 @@ fn optional(text: Text) -> *const c_char {
 unsafe extern "C" fn ries_register_symbols(
     groups: &mut [Group; 3],
     pi_units: c_int,
-    minimum: &mut i16,
     maximum: &mut i16,
 ) {
     if sym_attrs[b'x' as usize].allowed != 1 {
@@ -291,7 +295,6 @@ unsafe extern "C" fn ries_register_symbols(
         }
     }
     sym_attrs[b'.' as usize].infix = c" ".as_ptr();
-    *minimum = groups.iter().map(|g| g.min).min().unwrap();
 
     // The heaviest valid form is either a unary chain or as many
     // binary operations as fit, with one unary operation for even lengths.
@@ -299,4 +302,21 @@ unsafe extern "C" fn ries_register_symbols(
     let n = i32::from(ries_max_elen);
     let binary = (n - 1) / 2;
     *maximum = (a + binary * (a + c) + (n - 1) % 2 * b).max(a + (n - 1) * b) as i16;
+}
+
+// Registration determines the winner when several symbols have the same value.
+pub unsafe fn alphabet() -> Alphabet {
+    let limits = std::array::from_fn(|i| sym_attrs[i].allowed);
+    let mut alphabet = Alphabet::new(GROUPS.each_ref().map(|g| [g.min, g.max]), limits);
+    for (kind, group) in GROUPS.iter().enumerate() {
+        for &op in &group.ops[..group.count as usize] {
+            alphabet.add(
+                kind,
+                op,
+                sym_attrs[op as usize].weight,
+                RULE_MASKS[op as usize],
+            );
+        }
+    }
+    alphabet
 }

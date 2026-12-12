@@ -1,7 +1,6 @@
 //! Next-symbol selection for a single postfix stack effect.
-const MAX_WEIGHT: usize = 100; // MAX_SYMBOL_WEIGHT in select.h
+const MAX_WEIGHT: usize = 100;
 
-#[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub(super) struct Op {
     pub sym: u8,
@@ -10,8 +9,7 @@ pub(super) struct Op {
     pub rules: u32,
 }
 
-#[repr(C)]
-pub struct SymbolFilter {
+pub(super) struct SymbolFilter {
     // through[w + 1] contains all symbols of weight at most w (0..=100).
     through: [u32; MAX_WEIGHT + 2],
     excluded: [u32; 32],
@@ -28,15 +26,38 @@ pub(super) struct Selection {
     pub(super) forbidden: u32,
 }
 
-#[no_mangle]
-pub extern "C" fn ries_filter_add(
-    group: &mut SymbolFilter,
-    bit: u32,
-    symbol: u8,
-    weight: i16,
-    limit: i16,
-    mut rules: u32,
-) {
+pub struct Alphabet {
+    pub(super) filters: [SymbolFilter; 3],
+    pub(super) limits: [i16; 256],
+    pub(super) weight: [[i16; 2]; 3],
+}
+
+impl Alphabet {
+    pub fn new(weight: [[i16; 2]; 3], limits: [i16; 256]) -> Self {
+        let filters = std::array::from_fn(|_| SymbolFilter {
+            through: [0; MAX_WEIGHT + 2],
+            excluded: [0; 32],
+            all: 0,
+            x: 0,
+            disabled: 0,
+            ops: [Op::default(); 32],
+        });
+        Self {
+            filters,
+            limits,
+            weight,
+        }
+    }
+
+    /// Append in registration order. Bit positions also determine tie order.
+    pub fn add(&mut self, kind: usize, op: u8, weight: i16, rules: u32) {
+        let group = &mut self.filters[kind];
+        let bit = 1 << group.all.count_ones();
+        add(group, bit, op, weight, self.limits[op as usize], rules);
+    }
+}
+
+fn add(group: &mut SymbolFilter, bit: u32, symbol: u8, weight: i16, limit: i16, mut rules: u32) {
     group.ops[bit.trailing_zeros() as usize] = Op {
         sym: symbol,
         weight,
@@ -90,14 +111,7 @@ mod tests {
 
     #[test]
     fn masks_agree_with_individual_symbol_checks() {
-        let mut group = SymbolFilter {
-            through: [0; MAX_WEIGHT + 2],
-            excluded: [0; 32],
-            all: 0,
-            x: 0,
-            disabled: 0,
-            ops: [Op::default(); 32],
-        };
+        let [mut group, _, _] = Alphabet::new([[0; 2]; 3], [0; 256]).filters;
         // Include tied weights, both endpoints and the highest symbol and rule bits.
         let symbols = [
             (1, b'1', 0, 1),
@@ -106,7 +120,7 @@ mod tests {
             (1 << 31, b'p', 100, 1 << 31),
         ];
         for (bit, symbol, weight, rules) in symbols {
-            ries_filter_add(&mut group, bit, symbol, weight, 21, rules);
+            add(&mut group, bit, symbol, weight, 21, rules);
         }
         let bounds = [-1, 0, 1, 9, 10, 11, 99, 100, 101];
         for low in bounds {

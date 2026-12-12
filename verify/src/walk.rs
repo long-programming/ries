@@ -1,11 +1,11 @@
 //! Depth-first traversal of the eligible symbols of a postfix form.
+use crate::forms::{self, Config};
 use crate::operations::step;
 use crate::rules::prefix_attrs;
 use crate::scalar::{native_precision, Machine, Real};
-use crate::select::{select, Op, Selection, SymbolFilter};
+use crate::select::{select, Alphabet, Op, Selection};
 use crate::stack::{Operand, Raw, Stack};
 use std::ffi::{c_char, c_int, c_long};
-use std::slice;
 
 #[repr(C)]
 pub struct Checks<'a> {
@@ -17,12 +17,11 @@ pub struct Checks<'a> {
     canon: i16,
     find: i16,
     side: i16,
-    limits: &'a [i16; 256],
     debug: &'a [u8; 128],
     exec_calls: *mut c_long,
     cv_calls: *mut c_long,
     prune: extern "C" fn(i32, *const u8, &Operand),
-    visit: extern "C" fn(*mut u8, i16, i16, &Operand, i32),
+    visit: extern "C" fn(*mut u8, i16, i16, &Operand, i32) -> i32,
 }
 
 impl Checks<'_> {
@@ -32,25 +31,30 @@ impl Checks<'_> {
 }
 
 #[repr(C)]
-pub struct Plan {
-    shape: *const u8,
-    arg1: *const i16,
-    min_remaining: *const i16,
-    max_remaining: *const i16,
-    len: i16,
-    low: i16,
-    high: i16,
-    lhs: i16,
-    trace: u8,
+pub struct Engine<'a> {
+    checks: Checks<'a>,
+    machine: &'a Machine,
+    stack: &'a mut Stack,
+}
+
+#[derive(Default)]
+pub struct Pass {
+    pub forms: f64,
+    pub generated: f64,
+    pub pruned: f64,
+    pub inserted: c_long,
 }
 
 struct Walker<'a> {
-    plan: &'a Plan,
+    target: i16,
+    lhs: bool,
+    trace: u8,
+    inserted: c_long,
     shape: &'a [u8],
     arg1: &'a [i16],
     min_remaining: &'a [i16],
     max_remaining: &'a [i16],
-    groups: &'a [SymbolFilter; 3],
+    alphabet: &'a Alphabet,
     expr: &'a mut [u8],
     used: [i16; 256],
     exhausted: [u32; 3],
@@ -69,21 +73,21 @@ impl Walker<'_> {
         let kind = (self.shape[pos] - b'a') as usize;
         let min = self.min_remaining[pos + 1];
         let max = self.max_remaining[pos + 1];
-        let flags = self.plan.trace;
-        let first_lhs = pos == 0 && self.plan.lhs != 0;
+        let flags = self.trace;
+        let first_lhs = pos == 0 && self.lhs;
         let attrs = prefix_attrs(
             self.shape,
             &self.expr[..pos],
             self.arg1[pos],
-            self.plan.lhs == 0,
+            !self.lhs,
             flags & 1 != 0,
         );
-        let group = &self.groups[kind];
+        let group = &self.alphabet.filters[kind];
         let exhausted = self.exhausted[kind];
         let selection = select(
             group,
-            i32::from(self.plan.low) - i32::from(max) - i32::from(weight),
-            i32::from(self.plan.high) - i32::from(min) - i32::from(weight),
+            i32::from(self.target) - i32::from(max) - i32::from(weight),
+            i32::from(self.target) - i32::from(min) - i32::from(weight),
             attrs,
             exhausted,
             first_lhs,
@@ -122,7 +126,7 @@ impl Walker<'_> {
                 self.exhausted[kind] |= bit;
             }
             let start = self.stack.action_len;
-            let error = step::<N>(self.machine, self.stack, op.sym, self.plan.lhs != 0, None);
+            let error = step::<N>(self.machine, self.stack, op.sym, self.lhs, None);
             if !self.checks.exec_calls.is_null() {
                 unsafe { *self.checks.exec_calls += 1 };
             }
@@ -155,7 +159,7 @@ impl Walker<'_> {
         let checks = self.checks;
         let x = N::load(top.value, self.machine);
         let num = |v| N::new(v, self.machine);
-        let lhs = self.plan.lhs != 0;
+        let lhs = self.lhs;
         // A constant on top of a deeper stack may still be combined with x.
         let reason = if x == num(0.0) {
             Some((b'B', 0))
@@ -179,7 +183,7 @@ impl Walker<'_> {
         }
         self.expr[len] = 0;
         if checks.find != 0 {
-            (checks.visit)(self.expr.as_mut_ptr(), len as i16, weight, &top, 1);
+            (checks.visit)(self.expr.as_mut_ptr(), len as i16, weight, &top, 0);
         }
         if lhs && top.dx.abs() < checks.vanished {
             return self.reject(len, &top, b'B', 6);
@@ -213,7 +217,13 @@ impl Walker<'_> {
                 }
             }
         };
-        (checks.visit)(self.expr.as_mut_ptr(), end as i16, weight, &value, 0);
+        self.inserted += c_long::from((checks.visit)(
+            self.expr.as_mut_ptr(),
+            end as i16,
+            weight,
+            &value,
+            i32::from(checks.side),
+        ));
         1.0
     }
 
@@ -255,7 +265,7 @@ impl Walker<'_> {
                 || end + ops.len() >= self.expr.len()
                 || ops
                     .iter()
-                    .any(|&op| self.used[op as usize] >= self.checks.limits[op as usize])
+                    .any(|&op| self.used[op as usize] >= self.alphabet.limits[op as usize])
             {
                 continue;
             }
@@ -268,7 +278,7 @@ impl Walker<'_> {
                 continue;
             }
             for &op in ops {
-                step::<N>(self.machine, self.stack, op, self.plan.lhs != 0, None)?;
+                step::<N>(self.machine, self.stack, op, self.lhs, None)?;
                 self.expr[end] = op;
                 end += 1;
             }
@@ -306,7 +316,7 @@ impl Walker<'_> {
         min: i16,
         max: i16,
     ) {
-        let flags = self.plan.trace;
+        let flags = self.trace;
         let symbol = i32::from(op.sym);
         let weight = i32::from(weight);
         let next = (pos + 1) as i32;
@@ -330,7 +340,7 @@ impl Walker<'_> {
                         weight,
                         next,
                         i32::from(min),
-                        i32::from(self.plan.high),
+                        i32::from(self.target),
                     );
                 }
             } else if choice.light & bit != 0 {
@@ -340,7 +350,7 @@ impl Walker<'_> {
                         weight,
                         next,
                         i32::from(max),
-                        i32::from(self.plan.low),
+                        i32::from(self.target),
                     );
                 }
             } else if choice.forbidden & bit != 0 {
@@ -356,7 +366,7 @@ impl Walker<'_> {
                         attrs & op.rules,
                     );
                 }
-            } else if self.plan.lhs != 0 && pos == 0 && op.sym != b'x' {
+            } else if self.lhs && pos == 0 && op.sym != b'x' {
                 if flags & 8 != 0 {
                     printf(c"prune LHS must start with 'x'\n".as_ptr());
                 }
@@ -367,39 +377,109 @@ impl Walker<'_> {
     }
 }
 
-/// # Safety
-/// The plan and filters remain live through this traversal. scratch is a
-/// separate initialized buffer with room for canonicalization and a final NUL.
-/// stack and its arrays are exclusive to the traversal. The callbacks may
-/// inspect the expression and operand only during their call.
-#[no_mangle]
-pub unsafe extern "C" fn ries_expand(
-    plan: &Plan,
-    groups: &[SymbolFilter; 3],
-    scratch: *mut u8,
-    capacity: usize,
-    pruned: *mut f64,
-    checks: &Checks,
-    machine: &Machine,
-    stack: &mut Stack,
-) -> f64 {
-    let len = plan.len as usize;
-    let mut walker = Walker {
-        plan,
-        shape: slice::from_raw_parts(plan.shape, len),
-        arg1: slice::from_raw_parts(plan.arg1, len),
-        min_remaining: slice::from_raw_parts(plan.min_remaining, len + 1),
-        max_remaining: slice::from_raw_parts(plan.max_remaining, len + 1),
-        groups,
-        expr: slice::from_raw_parts_mut(scratch, capacity),
-        used: [0; 256],
-        exhausted: groups.each_ref().map(|g| g.disabled),
-        rejected: 0.0,
-        checks,
-        machine,
-        stack,
-    };
-    let count = native_precision!(machine, N, walker.children::<N>(0, 0));
-    *pruned += walker.rejected;
-    count
+// Use the same output stream as native diagnostic callbacks.
+fn form_trace(message: String) {
+    unsafe {
+        printf(c"%.*s".as_ptr(), message.len() as i32, message.as_ptr());
+    }
+}
+
+impl Engine<'_> {
+    pub fn generate(&mut self, alphabet: &Alphabet, limit: i16, target: i16, lhs: bool) -> Pass {
+        self.checks.side = if lhs { 2 } else { 1 };
+        native_precision!(
+            self.machine,
+            N,
+            self.generate_in::<N>(alphabet, limit, target, lhs)
+        )
+    }
+
+    fn generate_in<N: Real>(
+        &mut self,
+        alphabet: &Alphabet,
+        limit: i16,
+        target: i16,
+        lhs: bool,
+    ) -> Pass {
+        let checks = &self.checks;
+        let debug = |flag: u8| checks.debug[flag as usize] != 0;
+        let trace = (b'H'..=b'L').fold(0, |bits, flag| {
+            bits | (u8::from(checks.tracing(flag)) << (flag - b'H'))
+        });
+        let cfg = Config {
+            target,
+            limit,
+            min_symbol: alphabet.weight.iter().map(|w| w[0]).min().unwrap(),
+            weight: alphabet.weight,
+            unary: alphabet.filters[1].all != 0,
+            binary: alphabet.filters[2].all != 0,
+            trace: debug(b'w'),
+        };
+        let mut pass = Pass::default();
+        // Each recursive walk restores its stack before the next form.
+        let capacity = limit.max(0) as usize + 1;
+        let mut scratch = vec![0; capacity];
+        let mut min_remaining = vec![0i16; capacity];
+        let mut max_remaining = vec![0i16; capacity];
+        pass.forms = forms::generate(&cfg, |shape, arg1, min, max| {
+            let len = shape.len();
+            let name = || std::str::from_utf8(shape).expect("forms contain only a, b and c");
+            if debug(b't') {
+                let form = name();
+                form_trace(format!("ge_1 on form {{{form}}}\n{target:3} >= {min:3} <= {{{form}}} <= {max:3} >= {target:3}\n"));
+            }
+            if debug(b'u') {
+                form_trace(format!("setting up rminw and rmaxw arrays for form [{}] (length {len}):\n  position {len} (no sym): rminw[{len}] = 0, rmaxw[{len}] = 0.\n", name()));
+            }
+            min_remaining[len] = 0;
+            max_remaining[len] = 0;
+            for i in (0..len).rev() {
+                let [a, b] = cfg.weight[(shape[i] - b'a') as usize];
+                min_remaining[i] = min_remaining[i + 1].wrapping_add(a);
+                max_remaining[i] = max_remaining[i + 1].wrapping_add(b);
+                if debug(b'u') {
+                    form_trace(format!(
+                        "  position {i}, seft {}:  rminw[{i}] = {}, rmaxw[{i}] = {}.\n",
+                        char::from(shape[i]),
+                        min_remaining[i],
+                        max_remaining[i]
+                    ));
+                }
+            }
+            let mut walker = Walker {
+                target,
+                lhs,
+                trace,
+                shape,
+                arg1,
+                min_remaining: &min_remaining,
+                max_remaining: &max_remaining,
+                alphabet,
+                expr: &mut scratch,
+                used: [0; 256],
+                exhausted: alphabet.filters.each_ref().map(|g| g.disabled),
+                rejected: 0.,
+                inserted: 0,
+                checks,
+                machine: self.machine,
+                stack: self.stack,
+            };
+            let generated = walker.children::<N>(0, 0);
+            pass.generated += generated;
+            pass.pruned += walker.rejected;
+            pass.inserted += walker.inserted;
+            if debug(b'v') {
+                let inserted = match walker.inserted {
+                    0 => String::new(),
+                    n => format!(" and inserted {n}"),
+                };
+                form_trace(format!(
+                    "form {} generated {} expressions{inserted}.\n",
+                    name(),
+                    generated as c_long
+                ));
+            }
+        });
+        pass
+    }
 }

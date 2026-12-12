@@ -34,10 +34,12 @@ use eval::{eval_with_angles, Angles};
 pub use messages::{search_advice, search_exhausted};
 pub use report::print_progress;
 use rug::Float;
+pub use select::Alphabet;
 use std::{
     ffi::{c_char, CStr},
     ptr,
 };
+pub use walk::{Engine, Pass};
 
 pub struct Verifier {
     history: history::History,

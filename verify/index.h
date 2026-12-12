@@ -12,7 +12,6 @@ struct ries_matching {
   struct ries_verifier *verifier;
   const double *best;
   uint64_t *comparisons;
-  long *inserted;
   size_t derivative, symbols;
   double margin, vanished, minimum;
   int refine, simplify;
