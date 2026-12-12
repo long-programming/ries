@@ -196,6 +196,10 @@ impl<'a> Matching<'a> {
                     .unwrap_or(std::cmp::Ordering::Equal)
             },
         );
+        #[cfg(feature = "bench-index")]
+        if status >= 0 {
+            index.timings.queries.push(top.value);
+        }
         let growth = result.reserved - previous;
         if growth != 0 {
             self.reports.reserve(growth);

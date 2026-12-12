@@ -14,6 +14,14 @@ const NONE: Id = Id::MAX;
 const WIDTH: usize = 32;
 pub(super) const NEAR: usize = 2;
 const CHUNK: usize = 64;
+// Each non-root branch has at least WIDTH/2 children. A deeper
+// tree would require more leaves than we can address with Id.
+const LEVELS: usize = (Id::BITS / (WIDTH / 2).ilog2()) as usize;
+type Path = [(Id, usize); LEVELS];
+
+#[cfg(feature = "bench-index")]
+#[path = "../../harness/lookup.rs"]
+mod lookup;
 
 #[derive(Clone, Copy)]
 struct Slot {
@@ -152,6 +160,8 @@ impl Drop for Arena {
 }
 
 pub struct ExprIndex {
+    #[cfg(feature = "bench-index")]
+    pub(super) timings: lookup::Timings,
     arena: Arena,
     pages: Pages,
     root: Id,
@@ -265,22 +275,13 @@ impl ExprIndex {
         }
     }
 
-    unsafe fn insert(
-        &mut self,
+    #[inline]
+    fn locate(
+        &self,
         hint: f32,
-        write: impl FnOnce(Expr),
-        used: usize,
-        out: &mut Neighbors,
+        path: &mut Path,
         compare: impl Fn(Expr) -> Ordering,
-    ) -> Option<i32> {
-        if self.root == NONE {
-            self.root = self.page()?;
-            self.depth = 1;
-        }
-        // Each non-root branch has at least WIDTH/2 children. A deeper
-        // tree would require more leaves than we can address with Id.
-        const LEVELS: usize = (Id::BITS / (WIDTH / 2).ilog2()) as usize;
-        let mut path = [(NONE, 0); LEVELS];
+    ) -> Result<Expr, (Id, usize)> {
         let mut depth = 0;
         let mut id = self.root;
         loop {
@@ -293,10 +294,7 @@ impl ExprIndex {
                 match compare(p.exprs[pos]) {
                     Ordering::Less => pos += 1,
                     Ordering::Greater => break,
-                    Ordering::Equal => {
-                        out.near[0] = p.exprs[pos];
-                        return Some(0);
-                    }
+                    Ordering::Equal => return Ok(p.exprs[pos]),
                 }
             }
             if p.children[0] != NONE {
@@ -305,20 +303,48 @@ impl ExprIndex {
                 id = p.children[pos];
                 continue;
             }
-            if p.len == WIDTH {
-                let right = self.split(id, &path[..depth])?;
-                if pos > WIDTH / 2 {
-                    id = right;
-                    pos -= WIDTH / 2;
-                }
-            }
-            let expr = self.arena.reserve(used, &mut self.remaining)?;
-            write(expr);
-            out.stored = expr;
-            self.adjacent(id, pos, &mut out.near);
-            self.pages[id].insert(pos, Slot { expr, hint });
-            return Some(1);
+            return Err((id, pos));
         }
+    }
+
+    unsafe fn insert(
+        &mut self,
+        hint: f32,
+        write: impl FnOnce(Expr),
+        used: usize,
+        out: &mut Neighbors,
+        compare: impl Fn(Expr) -> Ordering,
+    ) -> Option<i32> {
+        if self.root == NONE {
+            self.root = self.page()?;
+            self.depth = 1;
+        }
+        let mut path = [(NONE, 0); LEVELS];
+        #[cfg(feature = "bench-index")]
+        let start = std::time::Instant::now();
+        let found = self.locate(hint, &mut path, compare);
+        #[cfg(feature = "bench-index")]
+        self.timings.record(start.elapsed(), found.is_ok());
+        let (mut id, mut pos) = match found {
+            Ok(expr) => {
+                out.near[0] = expr;
+                return Some(0);
+            }
+            Err(place) => place,
+        };
+        if self.pages[id].len == WIDTH {
+            let right = self.split(id, &path[..self.depth as usize - 1])?;
+            if pos > WIDTH / 2 {
+                id = right;
+                pos -= WIDTH / 2;
+            }
+        }
+        let expr = self.arena.reserve(used, &mut self.remaining)?;
+        write(expr);
+        out.stored = expr;
+        self.adjacent(id, pos, &mut out.near);
+        self.pages[id].insert(pos, Slot { expr, hint });
+        Some(1)
     }
 }
 
@@ -376,6 +402,8 @@ unsafe fn allocate(
             bytes: block_bytes,
             reserved: 0,
         },
+        #[cfg(feature = "bench-index")]
+        timings: lookup::Timings::default(),
         pages: Pages::new(),
         root: NONE,
         depth: 0,
@@ -449,6 +477,8 @@ pub unsafe fn ries_index_visit(
 /// # Safety
 /// Pass the pointer from ries_index_new exactly once.
 pub unsafe fn ries_index_free(index: *mut ExprIndex) {
+    #[cfg(feature = "bench-index")]
+    (*index).replay();
     drop(Box::from_raw(index));
 }
 
