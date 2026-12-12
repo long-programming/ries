@@ -6,7 +6,7 @@ use std::ffi::{c_char, c_int, CStr};
 use std::ptr;
 use std::sync::OnceLock;
 
-#[no_mangle]
+#[allow(non_upper_case_globals)]
 pub(crate) static mut display_symbols: Symbols = Symbols {
     effects: [0; 256],
     infix: [ptr::null(); 256],
@@ -77,7 +77,6 @@ const REMAINING: &[Builtin] = &[
     (b'=', 0, 10, c"=", c"", c"", c"", c""),
 ];
 
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct Symbol {
     effect: u8,
@@ -108,13 +107,8 @@ struct Registry {
 
 static REGISTRY: OnceLock<Registry> = OnceLock::new();
 
-extern "C" {
-    pub(crate) static ries_max_elen: i16;
-}
-
-// Profile and argv storage outlive the single-threaded search. Native display
-// and evaluation code borrow this table and mark the definitions they use.
-#[no_mangle]
+// Profile and argv storage outlive the single-threaded search.
+#[allow(non_upper_case_globals)]
 pub(crate) static mut sym_attrs: [Symbol; 256] = [EMPTY; 256];
 
 unsafe fn allow(symbols: &[u8], count: i16) {
@@ -131,7 +125,7 @@ unsafe fn allow_all(count: i16) {
 }
 
 pub unsafe fn initialize() {
-    allow_all(ries_max_elen);
+    allow_all(MAX_ELEN);
     allow(b"W", 0);
 }
 
@@ -164,12 +158,12 @@ pub unsafe fn check_integer_mode(too_large: bool) {
 unsafe fn set_restrict_rat() {
     g_restrict_subexpr = RATIONAL;
     allow(b"pefqASCTlvLEWs^", 0);
-    allow(b"+-*/nr", ries_max_elen);
+    allow(b"+-*/nr", MAX_ELEN);
     allow(b"x", 1);
 }
 
 pub unsafe fn apply(command: &Command) -> bool {
-    let full = ries_max_elen;
+    let full = MAX_ELEN;
     let bytes = || CStr::from_ptr(command.value).to_bytes();
     match command.option {
         RenameSymbol if bytes().len() <= MAX_NAME => {
@@ -273,7 +267,7 @@ pub unsafe fn register(pi_units: bool, radians: bool, lambert: bool) {
         crate::options::usage(1);
     }
     if sym_attrs[b'x' as usize].allowed != 1 {
-        allow(b"x", ries_max_elen);
+        allow(b"x", MAX_ELEN);
     }
     let mut groups = std::array::from_fn::<_, 3, _>(|_| Vec::new());
     let trig = if pi_units { PI_TRIG } else { TRIG };
@@ -328,7 +322,7 @@ pub unsafe fn register(pi_units: bool, radians: bool, lambert: bool) {
     }
     let limits = std::array::from_fn(|i| sym_attrs[i].allowed);
     let debug = debug_flags[b'x' as usize] != 0;
-    let masks = ries_verify::pruning_rules(&limits, ries_max_elen, radians, debug);
+    let masks = ries_verify::pruning_rules(&limits, MAX_ELEN, radians, debug);
     REGISTRY.get_or_init(|| Registry { groups, masks });
 }
 
@@ -380,7 +374,7 @@ pub unsafe fn alphabet() -> Alphabet {
         .get()
         .expect("symbols are registered before search");
     let limits = std::array::from_fn(|i| sym_attrs[i].allowed);
-    Alphabet::new(&reg.groups, limits, ries_max_elen, &reg.masks)
+    Alphabet::new(&reg.groups, limits, MAX_ELEN, &reg.masks)
 }
 
 pub unsafe fn repeated_x() -> bool {

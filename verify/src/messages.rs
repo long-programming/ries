@@ -45,53 +45,42 @@ fn tag(code: c_int) -> &'static CStr {
         .unwrap_or(c"none")
 }
 
-#[no_mangle]
-pub extern "C" fn err_string(code: i16) -> *const c_char {
+pub fn err_string(code: i16) -> *const c_char {
     error(code).as_ptr()
 }
 
-#[no_mangle]
-pub extern "C" fn tagname(code: c_int) -> *const c_char {
+pub fn tagname(code: c_int) -> *const c_char {
     tag(code).as_ptr()
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn ries_print_eval_step(
-    expression: *const c_char,
-    value: *const c_char,
+pub(crate) fn eval_step(
+    expr: &[u8],
+    value: &str,
     dx: f64,
     type_tag: c_int,
     digits: c_int,
-    debug: c_int,
+    debug: bool,
     emit: Output,
 ) {
     let mut line = Vec::new();
-    if debug != 0 {
+    if debug {
         line.extend(b"eval ");
     }
-    let expr = CStr::from_ptr(expression).to_bytes();
     spaces(&mut line, 27_usize.saturating_sub(expr.len()));
     line.extend(expr);
     line.extend(b" = ");
-    line.extend(CStr::from_ptr(value).to_bytes());
+    line.extend(value.as_bytes());
     if dx != 0.0 {
         write!(line, " (d/dx = {})", number(dx, c"%.*g", digits - 8)).unwrap();
     }
     line.push(b' ');
     line.extend(tag(type_tag).to_bytes());
     line.push(b'\n');
-    emit(line.as_ptr(), line.len());
+    emit(&line);
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn ries_eval_heading(
-    expression: *const c_char,
-    target: *const c_char,
-    digits: c_int,
-    emit: Output,
-) {
-    let expr = CStr::from_ptr(expression).to_bytes();
-    let x = CStr::from_ptr(target).to_bytes();
+pub(crate) fn eval_heading(expr: &[u8], x: &str, digits: c_int, emit: Output) {
+    let x = x.as_bytes();
     let mut out = b"Evaluating postfix expression '".to_vec();
     out.extend(expr);
     out.push(b'\'');
@@ -101,43 +90,45 @@ pub unsafe extern "C" fn ries_eval_heading(
         spaces(&mut out, (digits as usize + 6).saturating_sub(x.len()));
     }
     out.push(b'\n');
-    emit(out.as_ptr(), out.len());
+    emit(&out);
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn ries_eval_result(
-    expression: *const c_char,
-    value: *const c_char,
-    dx: f64,
-    type_tag: c_int,
-    err: i16,
-    stack: c_int,
-    cost: c_int,
-    digits: c_int,
+pub(crate) fn eval_result(
+    expr: &[u8],
+    result: Result<(crate::stack::Operand, u16), i16>,
+    cost: i16,
+    digits: i32,
     emit: Output,
+    render: impl FnOnce(crate::stack::Raw) -> String,
 ) {
     let mut out = Vec::new();
-    if err != 0 {
-        write!(out, "Error {} from eval: ", err).unwrap();
-        out.extend(error(err).to_bytes());
-    } else if stack > 0 {
-        write!(
+    match result {
+        Err(err) => {
+            write!(out, "Error {} from eval: ", err).unwrap();
+            out.extend(error(err).to_bytes());
+        }
+        Ok((_, depth)) if depth > 1 => write!(
             out,
             "Error: incomplete expression ({} item(s) remain on stack)",
-            stack
+            depth - 1
         )
-        .unwrap();
-    } else {
-        out.push(b'[');
-        out.extend(CStr::from_ptr(expression).to_bytes());
-        out.extend(b"] = ");
-        out.extend(CStr::from_ptr(value).to_bytes());
-        write!(out, "; d/dx = {} ", number(dx, c"%.*g", digits - 8)).unwrap();
-        out.extend(tag(type_tag).to_bytes());
-        write!(out, ", complexity = {{{}}}", cost).unwrap();
+        .unwrap(),
+        Ok((v, _)) => {
+            out.push(b'[');
+            out.extend(expr);
+            write!(
+                out,
+                "] = {}; d/dx = {} ",
+                render(v.value),
+                number(v.dx, c"%.*g", digits - 8)
+            )
+            .unwrap();
+            out.extend(tag(v.tag.into()).to_bytes());
+            write!(out, ", complexity = {{{}}}", cost).unwrap();
+        }
     }
     out.extend(b"\n\n");
-    emit(out.as_ptr(), out.len());
+    emit(&out);
 }
 
 pub fn target_banner(target: &str, digits: c_int, emit: Output) {
@@ -151,7 +142,7 @@ pub fn target_banner(target: &str, digits: c_int, emit: Output) {
         (digits + 6).saturating_sub(t.len()) + 2 + 31_usize.saturating_sub(digits),
     );
     out.extend(b"mrob.com/ries\n\n");
-    emit(out.as_ptr(), out.len());
+    emit(&out);
 }
 
 pub fn search_exhausted(
@@ -173,7 +164,7 @@ pub fn search_exhausted(
     if default_margin != 0 {
         text.push_str("  target too big or small for k_vanished_dx (use --derivative-margin)\n");
     }
-    emit(text.as_ptr(), text.len());
+    emit(text.as_bytes());
 }
 
 pub fn search_advice(
@@ -216,7 +207,7 @@ pub fn search_advice(
             .unwrap();
         }
     }
-    emit(out.as_ptr(), out.len());
+    emit(&out);
 }
 
 pub(super) fn stop(p: &crate::Promotion, exact: bool, close: bool) -> bool {
@@ -238,6 +229,6 @@ pub(super) fn stop(p: &crate::Promotion, exact: bool, close: bool) -> bool {
         _ => return false,
     };
     let text = format!("  (Stopping now because {reason})\n");
-    (p.emit)(text.as_ptr(), text.len());
+    (p.emit)(text.as_bytes());
     true
 }

@@ -314,8 +314,7 @@ fn layout(value_bytes: usize, max_len: usize) -> (usize, usize) {
 
 /// # Safety
 /// value_bytes describes the native precision. bytes must be writable.
-#[no_mangle]
-pub unsafe extern "C" fn ries_index_new(
+pub unsafe fn ries_index_new(
     value_bytes: usize,
     max_len: usize,
     block_bytes: usize,
@@ -398,10 +397,9 @@ impl ExprIndex {
 
 /// # Safety
 /// index is live. visit may inspect, but must not mutate, the native expressions or index.
-#[no_mangle]
-pub unsafe extern "C" fn ries_index_visit(
+pub unsafe fn ries_index_visit(
     index: *const ExprIndex,
-    visit: Option<unsafe extern "C" fn(*const c_void, f64, *const u8, usize)>,
+    visit: Option<unsafe fn(*const c_void, f64, *const u8, usize)>,
 ) -> u32 {
     let index = &*index;
     if let Some(visit) = visit {
@@ -431,8 +429,7 @@ pub unsafe extern "C" fn ries_index_visit(
 
 /// # Safety
 /// Pass the pointer from ries_index_new exactly once.
-#[no_mangle]
-pub unsafe extern "C" fn ries_index_free(index: *mut ExprIndex) {
+pub unsafe fn ries_index_free(index: *mut ExprIndex) {
     drop(Box::from_raw(index));
 }
 

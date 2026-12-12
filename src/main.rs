@@ -12,13 +12,7 @@ use libc::{c_char, c_int};
 use search::print_end;
 use std::{process::ExitCode, ptr};
 
-extern "C" {
-    fn ries_engine_begin();
-    fn ries_evaluate_argument(expression: *mut u8);
-}
-
-// Some native operations exit immediately. Release loaded profiles on those
-// paths as well as after a completed search.
+// Profile storage must survive the search and be released on early exits.
 static mut CLI: *mut Cli = ptr::null_mut();
 extern "C" fn close_cli() {
     unsafe {
@@ -30,7 +24,6 @@ unsafe fn run(args: &[*mut c_char]) -> c_int {
     timing::ries_elapsed();
     settings::initialize_precision();
     settings::g_argv0 = args[0];
-    ries_engine_begin();
     if args.len() < 2 {
         options::missing_target(args[0]);
     }
@@ -49,9 +42,7 @@ unsafe fn run(args: &[*mut c_char]) -> c_int {
         return 0;
     }
     if settings::g_eval_expr != 0 && settings::g_num_find_expr > 0 {
-        for i in 0..settings::g_num_find_expr as usize {
-            ries_evaluate_argument(settings::g_find_expr[i]);
-        }
+        search::evaluate();
         return 0;
     }
     if settings::g_got_target == 0 {
@@ -78,12 +69,12 @@ fn main() -> ExitCode {
 fn main() -> ExitCode {
     // RIES profile filenames use the executable's native narrow CRT encoding.
     extern "C" {
-        fn ries_windows_arguments(count: *mut c_int, args: *mut *mut *mut c_char);
+        fn __p___argc() -> *mut c_int;
+        fn __p___argv() -> *mut *mut *mut c_char;
     }
-    let mut args = ptr::null_mut();
-    let mut count = 0;
     unsafe {
-        ries_windows_arguments(&mut count, &mut args);
+        let args = *__p___argv();
+        let count = *__p___argc();
         ExitCode::from(run(std::slice::from_raw_parts(args, count as usize)) as u8)
     }
 }

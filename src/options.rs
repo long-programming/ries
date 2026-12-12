@@ -9,21 +9,17 @@ use std::ffi::CStr;
 use std::io::{self, Write};
 
 extern "C" {
-    static ries_max_elen: i16;
     static ries_math_details: Option<extern "C" fn()>;
     static mut machine: Machine;
-    static ries_stack_bytes: usize;
-    static ries_block_bytes: usize;
 }
 
-#[no_mangle]
-pub(crate) static mut ries_inputs: Inputs = Inputs::EMPTY;
+pub(crate) static mut INPUTS: Inputs = Inputs::EMPTY;
 #[allow(non_upper_case_globals)]
 pub(crate) static mut g_trig_scale_text: *const c_char = std::ptr::null();
 
 // Borrow the native state only for one option in the single-threaded parser.
 pub(crate) unsafe fn with_inputs<T>(apply: impl FnOnce(&mut Inputs, &mut Machine) -> T) -> T {
-    let inputs = &raw mut ries_inputs;
+    let inputs = &raw mut INPUTS;
     let native = &raw mut machine;
     apply(&mut *inputs, &mut *native)
 }
@@ -48,8 +44,8 @@ pub unsafe fn finish() {
         g_targ_tags = m.x_tag;
     });
     if debug_flags[b'z' as usize] != 0 {
-        let (block, stack) = (ries_block_bytes, ries_stack_bytes);
-        let max = usize::try_from(ries_max_elen).unwrap();
+        let (block, stack) = (BLOCK_BYTES, size_of::<ries_verify::Stack>());
+        let max = MAX_ELEN as usize;
         let sym = size_of::<crate::symbols::Symbol>();
         let engine = size_of::<ries_verify::Engine>();
         let sizes = format!(
@@ -64,7 +60,7 @@ pub unsafe fn finish() {
             max + 1,
             (max + 1) * 4
         );
-        emit(sizes.as_ptr(), sizes.len());
+        emit(sizes.as_bytes());
         printf(
             c"init_num: nominal %d digits, usable %d\ninit_num: ulps are %g, %g ; kmbm=%g\n"
                 .as_ptr(),
@@ -139,7 +135,7 @@ pub unsafe fn apply(cmd: &Command, program: *mut c_char) {
             let profile = (!value.is_null()).then(|| CStr::from_ptr(value));
             let precision = if cfg!(feature = "double") { "double" } else { "long double" };
             ries_verify::print_version(precision, k_nominal_digits, k_usable_digits,
-                i32::from(ries_max_elen), profile, ries_math_details, emit);
+                i32::from(MAX_ELEN), profile, ries_math_details, emit);
             std::process::exit(0);
         }
         ShowWork => debug_flags[b's' as usize] = 1,

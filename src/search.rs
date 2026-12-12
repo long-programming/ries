@@ -1,13 +1,14 @@
 //! Balance the two sides by retained values, then stop at the configured work budget.
 use crate::{
     settings::*,
-    symbols::{display_symbols, ries_max_elen, sym_attrs},
+    symbols::{display_symbols, sym_attrs},
     timing::ries_elapsed,
 };
 use libc::{c_char, c_int, c_long, printf};
 use ries_verify::{print_progress, search_advice, search_exhausted, Engine, Pass};
 use ries_verify::{print_summary, Legend, Outcome, Promotion, SearchStats};
 use ries_verify::{ries_index_free, ries_index_new, ries_index_visit, ExprIndex};
+use ries_verify::{Checks, Evaluation, Machine, Matching, Raw, Stack};
 use std::ffi::{c_void, CStr};
 
 #[derive(Clone, Copy, Default)]
@@ -73,22 +74,78 @@ fn finish_pass(
 
 extern "C" {
     static ries_value_bytes: usize;
-    static ries_block_bytes: usize;
-    fn print_index_value(value: *const c_void, dx: f64, expr: *const u8, n: usize);
-    static mut used_atan: u8;
-    fn ries_prepare_search(reports: *mut c_void);
-    fn ries_search_engine() -> Engine<'static>;
-    fn write_output(text: *const u8, size: usize);
+    static machine: Machine;
 }
 
-pub(crate) extern "C" fn emit(text: *const u8, size: usize) {
-    unsafe { write_output(text, size) }
+// Keep byte-oriented symbol names on the same buffered stream as printf.
+pub(crate) fn emit(text: &[u8]) {
+    for chunk in text.chunks(c_int::MAX as usize) {
+        unsafe {
+            printf(c"%.*s".as_ptr(), chunk.len() as c_int, chunk.as_ptr());
+        }
+    }
+}
+
+unsafe fn complexity(expr: &CStr) -> i16 {
+    expr.to_bytes().iter().fold(0i16, |cost, &op| {
+        cost.wrapping_add(sym_attrs[op as usize].weight)
+    })
+}
+
+unsafe fn evaluation(show: bool) -> Evaluation<'static> {
+    let debug = &*std::ptr::addr_of!(debug_flags);
+    let max_length = MAX_ELEN as usize;
+    Evaluation {
+        machine: &machine,
+        stack: Stack::new(max_length, (debug[b'm' as usize] != 0).then_some(&machine)),
+        symbols: &*std::ptr::addr_of!(display_symbols),
+        max_length,
+        debug,
+        trace: show || debug[b'N' as usize] != 0,
+        multiply: g_explicit_multiply != 0,
+        nominal: k_nominal_digits,
+        digits: k_usable_digits,
+        atan: &(*std::ptr::addr_of!(OUTCOME)).atan,
+        emit,
+    }
+}
+
+pub(super) unsafe fn evaluate() {
+    let mut eval = evaluation(true);
+    for &arg in &g_find_expr[..g_num_find_expr as usize] {
+        let expr = CStr::from_ptr(arg.cast());
+        eval.argument(expr, complexity(expr));
+    }
+}
+
+unsafe fn print_index_value(value: *const c_void, dx: f64, expr: *const u8, n: usize) {
+    printf(
+        c"%8zu %10s {%3d} = ".as_ptr(),
+        n,
+        expr,
+        i32::from(complexity(CStr::from_ptr(expr.cast()))),
+    );
+    machine.print_value(*value.cast::<Raw>(), k_nominal_digits, true);
+    if dx != 0. {
+        printf(c", dx = %.*g".as_ptr(), k_usable_digits - 8, dx);
+    }
+    libc::putchar(10);
+}
+
+fn allocation_failure() -> ! {
+    unsafe {
+        eprintln!(
+            "{}: Out of memory",
+            CStr::from_ptr(g_argv0).to_string_lossy()
+        );
+        print_end(1)
+    }
 }
 
 // Single-threaded CLI. A memory limit may stop a search before the first pass.
 static mut OUTCOME: Outcome = Outcome::empty();
 static mut SNAPSHOT: Option<Search> = None;
-#[no_mangle]
+#[allow(non_upper_case_globals)]
 static mut value_index: *mut ExprIndex = std::ptr::null_mut();
 
 // Both a complete search and an early stop release the same index.
@@ -100,7 +157,7 @@ unsafe fn init_index(reports: &Promotion) {
     value_index = ries_index_new(
         ries_value_bytes,
         reports.max_len,
-        ries_block_bytes,
+        BLOCK_BYTES,
         reports.remaining(),
         &mut bytes,
     );
@@ -111,8 +168,7 @@ unsafe fn init_index(reports: &Promotion) {
     reports.reserve(bytes);
 }
 
-#[no_mangle]
-pub(super) unsafe extern "C" fn print_end(code: c_int) -> ! {
+pub(super) unsafe fn print_end(code: c_int) -> ! {
     let outcome = &*std::ptr::addr_of!(OUTCOME);
     let Search {
         lhs: l,
@@ -120,7 +176,7 @@ pub(super) unsafe extern "C" fn print_end(code: c_int) -> ! {
         total,
     } = SNAPSHOT.unwrap_or_default();
     let legend = (g_enable_output != 0 && out_expr_format <= 2).then(|| {
-        let flags = outcome.atan.get() | used_atan;
+        let flags = outcome.atan.get();
         Legend {
             definitions: std::array::from_fn(|i| {
                 if outcome.needed[i].get() {
@@ -190,7 +246,7 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
         restriction: g_restrict_subexpr.into(),
         exact_exit: g_exact_exit != 0,
         zero_distance: k_max_match_dist == 0.,
-        max_len: ries_max_elen as usize,
+        max_len: MAX_ELEN as usize,
         digits: k_usable_digits as usize,
         width: if g_relative_x != 0 {
             44
@@ -221,10 +277,50 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
             budget,
         );
     }
-    let reports = &raw mut reports;
-    ries_prepare_search(reports.cast());
-    init_index(&*reports);
-    let mut engine = ries_search_engine();
+    init_index(&reports);
+    let eval = evaluation(false);
+    let debug = eval.debug;
+    let monitor = debug[b'M' as usize] != 0;
+    let (min, max) = (*std::ptr::addr_of!(crate::options::INPUTS)).bounds();
+    let checks = Checks {
+        min,
+        max,
+        overflow: p_ovr,
+        vanished: k_vanished_dx,
+        restriction: g_restrict_subexpr,
+        canon: g_canon_ops as i16,
+        side: 0,
+        debug,
+        exec_calls: if monitor {
+            &raw mut crate::timing::g_exec_calls
+        } else {
+            std::ptr::null_mut()
+        },
+        cv_calls: if monitor {
+            &raw mut crate::timing::g_cv_calls
+        } else {
+            std::ptr::null_mut()
+        },
+        names: &g_find_expr[..g_num_find_expr as usize],
+        nominal: k_nominal_digits,
+        allocation_failure,
+    };
+    let mut engine = Engine {
+        checks,
+        machine: &machine,
+        stack: Stack::new(
+            eval.max_length,
+            (debug[b'm' as usize] != 0).then_some(&machine),
+        ),
+        index: value_index,
+        matching: Matching::new(
+            eval,
+            &mut reports,
+            k_min_best_match,
+            k_vanished_dx,
+            g_no_cv_simplify == 0,
+        ),
+    };
     let mut state = Search::default();
     state.lhs.high = 1;
     state.rhs.high = 1;
@@ -261,7 +357,7 @@ pub(super) unsafe fn run(program: *const c_char) -> c_int {
             search_exhausted(
                 state.lhs.high.into(),
                 state.rhs.high.into(),
-                crate::symbols::ries_max_elen.into(),
+                MAX_ELEN.into(),
                 NOS_options,
                 g_anagram,
                 (k_derivative_margin == 0.).into(),

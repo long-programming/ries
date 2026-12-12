@@ -6,24 +6,22 @@ use crate::scalar::{native_precision, Machine, Real};
 use crate::select::{select, Alphabet, Op, Selection};
 use crate::stack::{Operand, Raw, Stack};
 use crate::{format::render, index::ExprIndex, matching::Matching, messages::tagname};
-use std::ffi::{c_char, c_int, c_long, c_void, CStr};
+use std::ffi::{c_char, c_int, c_long, CStr};
 
-#[repr(C)]
 pub struct Checks<'a> {
-    min: Raw,
-    max: Raw,
-    overflow: f64,
-    vanished: f64,
-    restriction: i16,
-    canon: i16,
-    find: i16,
-    side: i16,
-    debug: &'a [u8; 128],
-    exec_calls: *mut c_long,
-    cv_calls: *mut c_long,
-    names: *const *const u8,
-    nominal: i32,
-    allocation_failure: extern "C" fn() -> !,
+    pub min: Raw,
+    pub max: Raw,
+    pub overflow: f64,
+    pub vanished: f64,
+    pub restriction: i16,
+    pub canon: i16,
+    pub side: i16,
+    pub debug: &'a [u8; 128],
+    pub exec_calls: *mut c_long,
+    pub cv_calls: *mut c_long,
+    pub names: &'a [*mut u8],
+    pub nominal: i32,
+    pub allocation_failure: fn() -> !,
 }
 
 impl Checks<'_> {
@@ -32,13 +30,12 @@ impl Checks<'_> {
     }
 }
 
-#[repr(C)]
 pub struct Engine<'a> {
-    checks: Checks<'a>,
-    machine: &'a Machine,
-    stack: &'a mut Stack,
-    index: *mut c_void,
-    matching: *mut c_void,
+    pub checks: Checks<'a>,
+    pub machine: &'a Machine,
+    pub stack: Stack<'a>,
+    pub index: *mut ExprIndex,
+    pub matching: Matching<'a>,
 }
 
 #[derive(Default)]
@@ -65,7 +62,7 @@ struct Walker<'a, 'm> {
     rejected: f64,
     checks: &'a Checks<'a>,
     machine: &'a Machine,
-    stack: &'a mut Stack,
+    stack: &'a mut Stack<'m>,
     index: *mut ExprIndex,
     matching: &'a mut Matching<'m>,
     record: &'a mut [Raw],
@@ -189,7 +186,7 @@ impl Walker<'_, '_> {
             return self.children::<N>(len, weight);
         }
         self.expr[len] = 0;
-        if checks.find != 0 {
+        if !checks.names.is_empty() {
             self.find::<N>(len, weight, &top);
         }
         if lhs && top.dx.abs() < checks.vanished {
@@ -252,14 +249,13 @@ impl Walker<'_, '_> {
             0,
             digits,
         );
-        (self.matching.reports.emit)(text.as_ptr(), text.len());
+        (self.matching.reports.emit)(text.as_bytes());
     }
 
     #[cold]
     fn find<N: Real>(&self, len: usize, weight: i16, top: &Operand) {
         unsafe {
-            for i in 0..self.checks.find as usize {
-                let name = *self.checks.names.add(i);
+            for &name in self.checks.names {
                 if CStr::from_ptr(name.cast()).to_bytes() != &self.expr[..len] {
                     continue;
                 }
@@ -505,7 +501,10 @@ fn form_trace(message: String) {
 }
 
 impl Engine<'_> {
-    pub fn generate(&mut self, alphabet: &Alphabet, target: i16, lhs: bool) -> Pass {
+    /// # Safety
+    /// Keep the index, verifier, counters and all CLI names live and exclusive
+    /// to this single-threaded search for the duration of each pass.
+    pub unsafe fn generate(&mut self, alphabet: &Alphabet, target: i16, lhs: bool) -> Pass {
         self.checks.side = if lhs { 2 } else { 1 };
         native_precision!(
             self.machine,
@@ -579,9 +578,9 @@ impl Engine<'_> {
                 inserted: 0,
                 checks,
                 machine: self.machine,
-                stack: self.stack,
-                index: self.index.cast(),
-                matching: unsafe { &mut *self.matching.cast::<Matching>() },
+                stack: &mut self.stack,
+                index: self.index,
+                matching: &mut self.matching,
                 record: &mut record,
             };
             let generated = walker.children::<N>(0, 0);

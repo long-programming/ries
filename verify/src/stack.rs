@@ -1,13 +1,13 @@
-//! A postfix stack and an undo log, backed by the caller's search frame.
+//! A postfix stack and an undo log, owned by each evaluator.
 use crate::scalar::{native_precision, Machine, Real};
 use std::mem::MaybeUninit;
 
 #[repr(C, align(16))]
 #[derive(Copy, Clone)]
-pub struct Raw(pub [MaybeUninit<u8>; 16]);
+pub struct Raw(pub(crate) [MaybeUninit<u8>; 16]);
 
 impl Raw {
-    pub fn new<T: Copy>(v: T) -> Self {
+    pub(crate) fn new<T: Copy>(v: T) -> Self {
         const {
             assert!(size_of::<T>() <= 16);
         }
@@ -18,8 +18,8 @@ impl Raw {
         raw
     }
 
-    /// The participating C backend determines the initialized members.
-    pub unsafe fn read<T: Copy>(&self) -> T {
+    /// The selected numeric backend determines the initialized members.
+    pub(crate) unsafe fn read<T: Copy>(&self) -> T {
         const {
             assert!(size_of::<T>() <= 16);
         }
@@ -27,7 +27,6 @@ impl Raw {
     }
 }
 
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Operand {
     pub value: Raw,
@@ -38,29 +37,46 @@ pub struct Operand {
 // A push stores its operand once at its action index. Its predecessor is
 // the top immediately before that push. Each action records the resulting
 // stack top and depth, so backtracking any number of actions is constant time.
-#[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Position {
     top: u16,
     depth: u16,
 }
 
-#[repr(C)]
-pub struct Stack {
-    values: *mut Operand,
-    history: *mut Position,
-    pub action_len: usize,
+pub struct Stack<'a> {
+    values: Box<[Operand]>,
+    history: Box<[Position]>,
+    pub(crate) action_len: usize,
     capacity: usize,
     max_saved: usize,
     max_actions: usize,
-    trace: *const Machine,
+    trace: Option<&'a Machine>,
 }
 
-impl Stack {
+impl<'a> Stack<'a> {
+    pub fn new(limit: usize, trace: Option<&'a Machine>) -> Self {
+        assert!((1..=u16::MAX as usize / 2).contains(&limit));
+        let max_actions = limit * 2;
+        let empty = Operand {
+            value: Raw::new(0u128),
+            dx: 0.,
+            tag: 0,
+        };
+        Self {
+            values: vec![empty; max_actions + 1].into_boxed_slice(),
+            history: vec![Position::default(); max_actions + 1].into_boxed_slice(),
+            action_len: 0,
+            capacity: limit.div_ceil(2),
+            max_saved: limit - 1,
+            max_actions,
+            trace,
+        }
+    }
+
     #[cold]
     fn log(&self, action: &std::ffi::CStr, index: u16, v: &Operand, saved: Option<usize>) {
         unsafe {
-            let m = &*self.trace;
+            let m = self.trace.unwrap();
             let value = native_precision!(m, N, N::load(v.value, m).double());
             libc::printf(
                 c"%s %d %g (%g)%x".as_ptr(),
@@ -82,19 +98,15 @@ impl Stack {
 
     #[inline]
     fn position(&self, at: usize) -> Position {
-        unsafe { *self.history.add(at) }
+        self.history[at]
     }
     #[inline]
     fn record(&mut self, top: u16, depth: u16) {
         self.action_len += 1;
-        unsafe {
-            self.history
-                .add(self.action_len)
-                .write(Position { top, depth });
-        }
+        self.history[self.action_len] = Position { top, depth };
     }
     #[inline]
-    pub fn push(&mut self, value: Operand) -> Result<(), i16> {
+    pub(crate) fn push(&mut self, value: Operand) -> Result<(), i16> {
         let Position { depth, .. } = self.position(self.action_len);
         if usize::from(depth) == self.capacity {
             return Err(-16);
@@ -103,12 +115,10 @@ impl Stack {
             return Err(-14);
         }
         let next = self.action_len + 1;
-        unsafe {
-            if !self.trace.is_null() {
-                self.log(c"push", depth, &value, None);
-            }
-            self.values.add(next).write(value);
+        if self.trace.is_some() {
+            self.log(c"push", depth, &value, None);
         }
+        self.values[next] = value;
         self.record(next as u16, depth + 1);
         Ok(())
     }
@@ -123,8 +133,8 @@ impl Stack {
         if saved == self.max_saved || self.action_len == self.max_actions {
             return Err(-14);
         }
-        let value = unsafe { *self.values.add(top.into()) };
-        if !self.trace.is_null() {
+        let value = self.values[usize::from(top)];
+        if self.trace.is_some() {
             self.log(c"pop", depth - 1, &value, Some(saved));
         }
         self.record(self.position(usize::from(top - 1)).top, depth - 1);
@@ -134,21 +144,21 @@ impl Stack {
     #[inline]
     pub fn top(&self) -> Option<(Operand, u16)> {
         let Position { top, depth } = self.position(self.action_len);
-        (depth != 0).then(|| (unsafe { *self.values.add(top.into()) }, depth))
+        (depth != 0).then(|| (self.values[usize::from(top)], depth))
     }
 
     #[inline]
     pub fn peek(&self) -> (Operand, u16) {
         let (value, depth) = self.top().expect("peek requires an evaluated prefix");
-        if !self.trace.is_null() {
+        if self.trace.is_some() {
             self.log(c"peek", depth - 1, &value, None);
         }
         (value, depth)
     }
 
     #[inline]
-    pub fn restore(&mut self, start: usize) {
-        if !self.trace.is_null() {
+    pub(crate) fn restore(&mut self, start: usize) {
+        if self.trace.is_some() {
             for i in (start + 1..=self.action_len).rev() {
                 let push = usize::from(self.position(i).top) == i;
                 unsafe {
@@ -170,17 +180,7 @@ mod tests {
             dx,
             tag: 6,
         };
-        let mut values = [operand(0.); 7];
-        let mut history = [Position::default(); 7];
-        let mut s = Stack {
-            values: values.as_mut_ptr(),
-            history: history.as_mut_ptr(),
-            action_len: 0,
-            capacity: 2,
-            max_saved: 2,
-            max_actions: 6,
-            trace: std::ptr::null(),
-        };
+        let mut s = Stack::new(3, None);
         assert_eq!(s.pop().err(), Some(-17));
         s.push(operand(2.)).unwrap();
         s.push(operand(3.)).unwrap();

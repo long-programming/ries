@@ -2,7 +2,7 @@
 //! duplicate history. A less costly representation of a tie consumes no match.
 use crate::{
     display, format,
-    interpreter::{Evaluation, Trace},
+    interpreter::Evaluation,
     messages,
     report::{self, Output},
     scalar::Real,
@@ -68,7 +68,7 @@ pub struct Promotion<'a> {
     pub wide: bool,
     pub favor_rhs: bool,
     pub emit: Output,
-    pub finish: unsafe extern "C" fn(i32) -> !,
+    pub finish: unsafe fn(i32) -> !,
 }
 
 impl Promotion<'_> {
@@ -95,7 +95,7 @@ impl Promotion<'_> {
             "(Stopping now because the next search allocation would exceed the {}-byte limit, with {} bytes reserved.)\n",
             self.memory_limit, self.state.reserved.get()
         );
-        (self.emit)(message.as_ptr(), message.len());
+        (self.emit)(message.as_bytes());
         (self.finish)(0)
     }
 
@@ -120,7 +120,7 @@ impl Promotion<'_> {
     }
     pub(super) unsafe fn show(&self, input: &[u8]) {
         let text = self.render(input, 2, 0).text;
-        (self.emit)(text.as_ptr(), text.len());
+        (self.emit)(&text);
     }
 
     unsafe fn solve<N: Real>(
@@ -174,7 +174,6 @@ impl Promotion<'_> {
         original: [&CStr; 2],
         delta: f64,
         newton: bool,
-        trace: Trace,
     ) {
         let show = self.trace(b's');
         if self.solve && (self.trace(b'S') || show) {
@@ -186,7 +185,7 @@ impl Promotion<'_> {
         if show || b"Nmr".iter().any(|&op| self.trace(op)) {
             let prev = eval.trace;
             if show {
-                eval.trace = Some(trace);
+                eval.trace = true;
             }
             for expr in original {
                 let _ = eval.evaluate::<N>(expr, None);
@@ -305,7 +304,7 @@ impl crate::matching::Matching<'_> {
                 return false;
             }
         }
-        p.explain::<N>(eval, original, delta, newton, self.trace_eval);
+        p.explain::<N>(eval, original, delta, newton);
         if keep_all && p.solve && v.history.contains(solved_key[0], solved_key[1]) {
             p.duplicate(2, lhs, rhs);
             return false;

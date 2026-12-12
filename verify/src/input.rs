@@ -50,7 +50,7 @@ impl Machine {
                     show(value),
                     show(check)
                 );
-                emit(line.as_ptr(), line.len());
+                emit(line.as_bytes());
             })
         }
     }
