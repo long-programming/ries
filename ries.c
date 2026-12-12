@@ -2652,7 +2652,6 @@ all three have to be within 10^-6 of each other.
 #include <stdlib.h>
 #include <string.h>
 #include "verify/verify.h"
-#include "verify/cli.h"
 #include "verify/display.h"
 #include "verify/report.h"
 #include "verify/index.h"
@@ -2760,67 +2759,8 @@ variants. */
 /* The size of the memory blocks we use */
 #define ALLOC_SIZE 65536L  /* %%% should be at least 8x the VM page size */
 
-/* -------------- typedefs --------------------------------------------------
-/
-/  Our function validate_types() checks the sized integer types at runtime
-/  and may instruct the user to recompile with -DSHORT_IS_S16, etc. so if
-/  one of these is defined, we use it to explicitly define s16.             */
-#ifdef SHORT_IS_S16
-  typedef short s16;
-# define HAVE_S16
-#elif INT_IS_S16
-  typedef int s16;
-# define HAVE_S16
-#endif
-
-#ifdef INT_IS_S32
-  typedef int s32;
-# define HAVE_S32
-#elif LONG_IS_S32
-  typedef long s32;
-# define HAVE_S32
-#endif
-
-/* Without user override, we just guess. short has been 16-bit on virtually
-/  all C compilers since about 1995, so it's a pretty safe guess.
-/  {2012.0522: If we really wanted to glean the definition from the
-/  environment, the cases I know of so far are:
-/
-/    Per the "stdint.h" in http://code.google.com/p/msinttypes/
-/    Visual Studio 6 and Embedded VC++ 4 have a broken __int16
-/    Use "#if (_MSC_VER < 1300)" and declare typedef signed short int16_t;
-/
-/    Per Markus Milleder, stdint.h is not available prior to 2010.
-/    Use "#if (_MSC_VER < 1600)" to see if stdint is not yet provided
-/    and declare typedef signed __int16 int16_t;
-/
-/    In 2010 (mirabile dictu) MSFT finally added stdint.h
-/
-/    In many other environments, but not all, stdint.h is available.
-/    Various GCC flags might allow figuring out which is which.           */
-#ifndef HAVE_S16
-  typedef signed short s16;
-#endif
-
-#ifndef HAVE_S32
-  typedef signed int s32;
-#endif
-
-/* Similarly, these might be replaced by stdbool.h in the future. We would
-/  need to use #ifdefs and #define overrides.
-/  There are two possible issues:
-/  * As with stdint.h, we need to provide for MSVC (see
-/    stackoverflow.com/questions/8548521/ )
-/  * Defining "true" to a specific numeric value (like "1"), or comparing a
-/    booolean to a specific numeric value, causes failures:
-/      b001 flag1, flag2;
-/      flag1 = true;        // Default option
-/      flag2 = (argc > 2);  // More than two arguments
-/      ...
-/      if (flag1 == flag2)   // FAIL if comparing 1 to __INT_MIN__
-/    Given that our definitions, the stdbool.h version, and old compilers'
-/    implementations may differ, we check for boolean sanity in
-/    validate_types().                                                      */
+/* Native fields shared with the Rust ABI use exact-width integers. */
+typedef int16_t s16;
 typedef int b001;
 #define B_FALSE (1==0)
 #define B_TRUE (1==1)
@@ -3113,7 +3053,6 @@ typedef struct sym_attr_block {
   s16    preempt_weight;
 } sym_attr_block;
 
-#define MIN_SYMBOL_WEIGHT 0.0
 #define MAX_SYM_NAME_LEN 24
 
 const s16 ries_max_elen = MAX_ELEN;
@@ -3132,7 +3071,7 @@ struct ries_search search;
 
 
 
-static const char *g_target_text;
+extern const char *g_target_text;
 static const char *g_trig_scale_text;
 static struct ries_verifier *g_verifier;
 static unsigned long g_verifications;
@@ -3143,7 +3082,7 @@ static void free_verifier(void)
   ries_verifier_free(g_verifier);
 }
 
-ries_val g_target; /* The value for which we are searching */
+ries_val g_target = 1.0; /* The value for which we are searching */
 ries_tgs g_targ_tags; /* The tags for the target value */
 ries_dif g_mag_ulp;/* Magnitude of one base-10 unit in the last place (ulp),
                       used for --mad option */
@@ -3215,27 +3154,23 @@ ries_val k_sincos_max_arg = 1.0;
 ries_val k_sin_clip = (ries_val)0.99999L;
 ries_val k_2pi = (ries_val)6.28318530717958647692528676655900576839433L;
 ries_dif k_eXlim = 690.0;
-ries_dif k_d_nan;
-ries_dif k_d_inf;
-ries_dif k_d_ninf;
 
-ries_dif k_precision_ulp = 0.0;
-ries_dif k_min_best_match = 1.0e-15;
+extern ries_dif k_precision_ulp, k_min_best_match;
 extern ries_dif k_max_match_dist; /* Default is to scale by 0.01 of the target
                                     value */
 ries_dif g_init_match_dist;
 extern b001 g_match_all_digits;
 
-ries_dif k_sig_loss = 0.01;
+extern ries_dif k_sig_loss;
 
 #define DEFAULT_K_VANISHED_DX 1.0e-6
 ries_dif k_vanished_dx = DEFAULT_K_VANISHED_DX;
 ries_dif k_biggest_safe_target = 10.0 / DEFAULT_K_VANISHED_DX;
 
-ries_dif k_derivative_margin = 0;
+extern ries_dif k_derivative_margin;
 ries_dif k_prune_deriv = 1.0e-10;
 
-ries_dif g_min_matchsize = 0;
+extern ries_dif g_min_matchsize;
 extern b001 g_exact_exit;
 extern b001 g_refinement;
 
@@ -3245,80 +3180,14 @@ ries_dif n_ovr;
 ries_val g_min_equ_val = -9.9e99;
 ries_val g_max_equ_val = 9.9e99;
 
-/* Format strings and precision constants.
-
-The binary formats, and associated precision/significance values, of the
-floating-point types that one is likely to encounter are:
-
-                                          significand
-                                          bin.  decimal
-  IEEE binary64            double          53    15.95
-  8087 80-bit extended     long double     64    19.27
-  double-double                           107    31.21
-  IEEE binary128           quad           113    34.01
-
-The following variables (k_xxx_digits and fmt_g_xxx) are variables
-initialized at runtime because at some point in the future, RIES might
-support one of the higher precisions, selectable at runtime -- and also,
-there might be a new option to select the number of digits that are
-considered "nominal" and "usable", and how many get printed.
-
-*/
-
-/*
-significant digits constants, pre-initialized for IEEE binary64.
-
-The number of "nominal" digits is the significand (decimal) value above,
-rounded to an integer.
-
-The number of "usable" digits is based on the this and our choice of
-k_sig_loss to limit loss of significance. k_sig_loss is 0.01 by default,
-which is 10^-2 so we lose 2 digits of significance.
-
-NOTE: If RIES_VAL_LDBL (or some other precision) is defined, these will get
-set to different values at runtime in init.formats()
- */
-
-int k_nominal_digits = 17;
-int k_usable_digits = 15;
-ries_dif k_ulp = 0.0625;
-float k_mantissa_bits;
-
-ries_val rv_maxint;  /* Largest integer that we can rely on measuring */
-
-/* Formatting strings, pre-initialized for IEEE binary64. 'nominal'
-and 'usable' are as defined above. Note that some binary formats
-(anything that is not compiler-native, like double-double) will not
-use these format strings, but instead only use the k_xxx_digits values
-above, because the library xxprintf() functions only work with
-compiler-native formats.
-
-The 'fixed' strings are designed for fitting any value in a fixed
-number of characters, so output lines up in neat columns. This has to
-be 6 characters wider than the number of significant figures: 1 for
-the sign, 1 for the decimal point, and 4 for an exponent like "e+27"
-or "e-05". These strings from the output of "ries 2.5063 -DG" serve
-as examples:
-
- |123456789.123456789.1| <- 21 characters wide
- +---------------------+ left-justified printf format: "%-21.15g"
- |748.729680171193     | common case: 1+15 = 16 characters
- |0.470252846911253    | leading zero: 1+1+15 = 17 characters
- |-0.000131760338472132| sign and 4 leading zeros: 1+1+1+3+15 = 21 characters
- |-5.80064296934474e-05| sign, decmial, 'e', sign and exponent: 1+1+15+1+1+2
- +---------------------+
-
-*/
-#define FMT_STR_SIZE 32
-char fmt_g_nominal[FMT_STR_SIZE];   /* e.g. "%.17g" */
-char fmt_g_nom_fixed[FMT_STR_SIZE]; /* e.g. "%-23.17g" */
-
-char fmt_g_usable[FMT_STR_SIZE];    /* e.g. "%.15g" */
-char fmt_g_usa_fixed[FMT_STR_SIZE]; /* e.g. "%-21.15g" */
-
-char fmt_g_diff[FMT_STR_SIZE];      /* e.g. "%.7g" */
-char fmt_g_dif_fixed[FMT_STR_SIZE]; /* e.g. "%-13.7g" */
-
+/* Rust derives search and display limits from the configured ABI. */
+#ifdef RIES_VAL_LDBL
+const int ries_mantissa_bits = LDBL_MANT_DIG;
+#else
+const int ries_mantissa_bits = DBL_MANT_DIG;
+#endif
+extern int k_nominal_digits, k_usable_digits;
+extern double rv_maxint;
 
 /* Variables used by the search algorithm */
 ries_val  best_match;
@@ -3340,7 +3209,7 @@ long g_exec_calls;
 long g_cv_calls;
 
 /* debugging options: */
-static unsigned char debug_flags[128];
+extern unsigned char debug_flags[128];
 /* numbers from "ries -l2 2.5063141592653589 -DJ | wc -l"   */
 #define debug_S debug_flags['S'] /*  try.solve                                    100    */
 #define debug_s debug_flags['s'] /*  report.match: "show work"                    277    */
@@ -3393,21 +3262,16 @@ extern s16 g_enable_output;  /* Enable normal ries output */
 extern s16 g_eval_expr;
 
 /* For the --find.expression command */
-#define MAX_FIND_EXPR 16
 extern s16 g_num_find_expr;
-extern symbol *g_find_expr[MAX_FIND_EXPR];
+extern symbol *g_find_expr[];
 
 
 /* -------------- prototypes ---------------------------------------------- */
 
-void ieee_paranoia(void);
-void init_formats(void);
 void show_version(const char *profile);
 void brief_help(void);
 
-void ries_strncpy(char * to, char * fr, int n);
 ries_val ries_intpow(ries_val x, int p);
-void ries_to_digits(ries_val x, char *s, int *expn, int *sign, int precision);
 void ries_spfg(char *s1, int length, char sign_flag, int precision,
   ries_val x);
 void spfg(int prec, ries_val x);
@@ -3422,7 +3286,6 @@ double ries_elapsed(void);
 int ries_memory_sample(size_t, long, long *, long *, double, double);
 
 void ms_init(metastack *ms);
-ries_val ms_peek(metastack *ms, ries_dif *diff, ries_tgs * tag, s16 *sptr);
 
 double arctan2(double a, double b);
 long double arctan2l(long double a, long double b);
@@ -3449,17 +3312,10 @@ int check_match(expr * lhs, expr * rhs);
 
 void check_exact_match(expr * it, ries_dif new_dx, pe *ex);
 s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 * res1);
-s16 canonval(pe * bpe, metastack * ms, ries_val *p_x, ries_dif *p_dx,
-  ries_tgs *p_tg, s16 using_x, const s16 *used);
-
-
-
-
 void show_symset(void);
 void init_numerics(void);
 void init2(void);
 void set_restrict_rat(void);
-void validate_types(void);
 ries_tgs guess_valtype(ries_val v);
 
 /* -------------- functions ----------------------------------------------- */
@@ -3493,19 +3349,6 @@ void brief_help(void)
 
 /* -------------- formatting and conversion ------------------------------- */
 
-/* Copy a string as if by strncpy */
-void ries_strncpy(char * to, char * fr, int n)
-{
-  int i;
-  for(i=0; (i<n) && fr[i]; i++) {
-    to[i] = fr[i];
-  }
-  /* copy the final 0 if we have room */
-  if (i<n) {
-    to[i] = fr[i];
-  }
-}
-
 #if !defined(RIES_VAL_LDBL) || (LDBL_MANT_DIG == DBL_MANT_DIG && LDBL_MAX_EXP == DBL_MAX_EXP)
 # define RIES_NATIVE_F64
 #elif defined(__linux__) && defined(__GLIBC__) && defined(__x86_64__) && !defined(__ILP32__) \
@@ -3536,12 +3379,12 @@ ries_val ries_intpow(ries_val x, int p)
 #endif
 }
 
-/* This routine returns the first N significant digits of an ries_val
+/* This routine returns the first N significant digits of a finite ries_val
    value. It goes to fairly thorough measures to ensure that rounding
    is done properly. You supply a string with a little bit more than
    the needed amount of space, and (if desired) an integer in which to
    store the exponent. */
-void ries_to_digits(ries_val x, char *s, int *expn, int *sign, int precision)
+static void ries_to_digits(ries_val x, char *s, int *expn, int *sign, int precision)
 {
   int dig1 = precision + 1;  /* number of digits to compute */
 
@@ -3550,17 +3393,6 @@ void ries_to_digits(ries_val x, char *s, int *expn, int *sign, int precision)
   int e;  /* exponent */
   int i, d;
   int sgn;
-
-  if (x <= k_d_ninf) {
-    ries_strncpy(s, (char *) "-inf", precision);
-    return;
-  } else if (x >= k_d_inf) {
-    ries_strncpy(s, (char *) "+inf", precision);
-    return;
-  } else if (!((x > k_d_ninf) && (x < k_d_inf))) {
-    ries_strncpy(s, (char *) "NaN", precision);
-    return;
-  }
 
   sgn = 0;
   if (x < 0.0) {
@@ -3695,10 +3527,9 @@ void spfg(int prec, ries_val x)
 given by the parameter 'prec'. */
 void spff(int prec, ries_val x)
 {
-  char tmp[100]; char fmt[FMT_STR_SIZE];
+  char tmp[100];
   ries_spfg(tmp, 100, 0, prec, x);
-  snprintf(fmt, FMT_STR_SIZE, "%%-%ds", prec+6);
-  printf(fmt, tmp);
+  printf("%-*s", prec+6, tmp);
 }
 
 #ifdef RIES_USE_SA_M64
@@ -3824,7 +3655,7 @@ void msal_test_spfg(void)
 
 extern time_flt g_min_memory;
 extern time_flt g_max_memory;
-time_flt g_mem_bad_ratio = 2.0;
+extern time_flt g_mem_bad_ratio;
 
 static void memory_limit_reached(void)
 {
@@ -3899,7 +3730,10 @@ static void record_reservation(size_t bytes)
 static void stack_trace(unsigned char event, size_t sp, size_t actions, size_t saved,
                         const struct ries_operand *v)
 {
-  if (event == 5) { printf("peek %zu %g (%g)%x\n", sp, dbl(v->value.v), v->dx, v->tag); return; }
+  if (event == 5) {
+    printf("peek %zu %g (%g)%x\n", sp, dbl(v->value.v), v->dx, v->tag);
+    return;
+  }
   if (event >= 3) { puts(event == 3 ? "undo-push" : "undo-pop"); return; }
   printf("%s %zu %g (%g)%x '%zu'", event == 1 ? "push" : "pop", sp,
          dbl(v->value.v), v->dx, v->tag, actions);
@@ -3912,18 +3746,6 @@ void ms_init(metastack *ms)
   ms->history[0] = (struct ries_position){0, 0};
   ms->state = (struct ries_stack) { ms->values, ms->history, 0,
                        MS_STK_MAX, MS_UV_MAX, MS_UNDO_MAX, debug_m ? stack_trace : NULL };
-}
-
-ries_val ms_peek(metastack *ms, ries_dif *diff, ries_tgs *tag, s16 *sptr)
-{
-  struct ries_position pos = ms->history[ms->state.action_len];
-  size_t top = pos.depth - 1;
-  struct ries_operand *v = &ms->values[pos.top];
-  if (diff) { *diff = v->dx; }
-  if (tag) { *tag = v->tag; }
-  if (sptr) { *sptr = (s16)top; }
-  if (debug_m) stack_trace(5, top, 0, 0, v);
-  return v->value.v;
 }
 
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -4425,171 +4247,6 @@ void print_end(int exit_code)
   exit(exit_code);
 }
 
-/* Cross-reference to the initialization functions:
-/
-/ validate_types: verifies that s16 is actually 16-bit, etc.
-/ init_formats (aka check_precision, check_types): measures the precision
-/   of the ries_val floating-point type
-/ init_numerics: calculates the values of pi, e, phi, etc.
-/
-*/
-
-/* ieee.paranoia tries to check for IEEE-compliant compile options. Some optiona
-   (such as those mentioned in the error printfs), make it hard to detect
-   overflow, roundoff, etc. For background see:
-
-     www.gnu.org/software/libc/manual/html_node/Infinity-and-NaN.html
-     gcc.gnu.org/onlinedocs/gcc/Optimize-Options.html
- */
-void ieee_paranoia(void)
-{
-  ries_dif a1;
-
-#ifdef __FAST_MATH__
-  fprintf(stderr,
-    "RIES does not work when compiled with the --ffast-math option.\n");
-  exit(-1);
-#endif
-
-  /*
-  Detect IEEE NaN compliance, by generating a NaN and trying to detect it in
-  the manner supported by IEEE 754: a NaN is defined to be "unordered", i.e. it
-  is not equal to, greater than, or less than anything, including even itself.
-
-  Note that in most GCC implementations, the C99 isnan() function exists but
-  is merely defined by a macro, e.g.:
-
-    static __inline__ int __inline_isnanf( float __x ) { return __x != __x; }
-
-  We create a NaN by generating an oveflow value and subtracting it from
-  itself.
-  */
-
-  /* Generate an overflow value by starting with 2 and self-squaring 100
-     times. This overflows if the exponent field is less than 100 bits. */
-  for(k_d_inf=2.0,a1=1.0; a1<100.0; k_d_inf*=k_d_inf,a1++) { }
-  k_d_ninf = 0.0 - k_d_inf;
-
-  /* Subtract this overflowed value from itself: inf-inf is NaN. */
-  k_d_nan = k_d_inf - k_d_inf;
-
-  /* By definition, a NaN is not equal to itself. */
-  if (k_d_nan != k_d_nan) {
-    /* printf("detected NaN\n"); */
-  } else {
-    /* printf("did not detect NaN\n"); */
-    fprintf(stderr,
-"RIES does not work when compiled with options that prevent full IEEE 754\n"
-"compliance, such as the GCC compiler options --ffast-math, -ffinite-math-only,\n"
-"and -funsafe-math-optimizations.\n");
-    exit(-1);
-  }
-}
-
-/* init.formats measures available precision and sets the formatting strings
-   and other values used to format and print numbers.
-     For initialization of constants like pi and e, see init_numerics */
-void init_formats(void)
-{
-  float digits_usable, digits_nominal;
-  ries_val a1, a2, k0, k1, k2;
-  const char * gstr;
-
-  k0 = 0.0; k1 = 1.0; k2 = 2.0;
-  /* The following loop looks for overflow and roundoff error, and counts
-     the number of significant bits. There are several ways computer
-     arithmetic can fail; this code tests three of them:
-   - Normal signed integers will "wrap around" and become negative, failing
-     the "a1>k0" test.
-   - Floating-point numbers overflow to Infinity; this is caught by the
-     "a1-a1==0" test (because Infinity-Infinity is a NaN).
-   - Normal floating-point numbers eventually reach a point where they are
-     so large that adding 1 to X then subtracting X rounds off to 0 (or
-     perhaps 2 or a larger power of 2). The "a2-a1==k1" test catches this.
-   - Arbitrary-precision types might be able to continue intil we fill
-     available memory, or there might be some numerical oddity that our
-     other tests miss. The "k_mantissa_bits<256" test catches these cases.
-   - Dekker-style "double-double" arithmetic manages to pass all of the
-     above tests when working with powers of 2. Therefore, rather than
-     just doubling a1 each time through, every other time we add 2 so that
-     when expressed in binary the mantissa has a "10101010..." pattern. */
-  a1 = k2;           /*  2 */
-  a2 = a1 + k1;      /*  3 */
-  k_mantissa_bits = 1;
-  rv_maxint = 1.0;
-  while ((a2-a1 == k1) && (a1>k0) && (a1-a1==0) && (k_mantissa_bits < 666)) {
-    a1 = a1 + a1;    /*  4  20   84  340 */
-    a2 = a1 + 1;     /*  5  21   85  341 */
-    k_mantissa_bits++;
-    if ((a2-a1 == k1) && (a1>k0) && (a1-a1==0) && (k_mantissa_bits < 666)) {
-      a1 = a1+a1+k2; /* 10  42  170  682 */
-      a2 = a1 + 1;   /* 11  43  171  683 */
-      k_mantissa_bits++;
-    }
-    rv_maxint *= 2.0;
-  }
-  rv_maxint /= 4.0;
-
-  /* NOTE: Cannot use test debug_z flag here because args have not
-     been parsed yet */
-#ifdef RIES_DEBUG_FORMATS
-  printf("init.formats: got %d mantissa bits\n", (int) k_mantissa_bits);
-#endif
-  /* Make sure the answer is "sane" */
-  if ((int)k_mantissa_bits < 20) {
-    printf("init.formats: Precision seems to be only %d binary bits; RIES cannot proceed.\n", (int) k_mantissa_bits);
-    print_end(-1);
-  }
-  if (k_mantissa_bits > (float)(sizeof(ries_val))*9.0) {
-    printf("init.formats: ries_val seems to have %d binary bits, but only uses %d bits!\n",
-      (int) k_mantissa_bits, (int) (sizeof(ries_val) * 8));
-    print_end(-1);
-  }
-  if (k_mantissa_bits > 256.0) {
-    k_mantissa_bits = 256.0;
-  }
-  /* Compute size of the ULP (unit in the last place) for values in
-     [0.5..1.0) */
-  k_ulp = 0.5;
-  for(a1=0.5; a1<k_mantissa_bits; a1+=1.0) {
-    k_ulp *= 0.5;
-  }
-  digits_nominal = (k_mantissa_bits+1.0f) / 3.321928f;
-  digits_usable = (k_mantissa_bits-3.0f) / 3.321928f;
-  k_nominal_digits = (int)floor(digits_nominal + 1.0);
-  k_usable_digits = (int)floor(digits_usable);
-#ifdef RIES_DEBUG_FORMATS
-  printf("  nominal: %f -> %d\n", digits_nominal, k_nominal_digits);
-  printf("   usable: %f -> %d\n", digits_usable, k_usable_digits);
-#endif
-
-  if (sizeof(long double) == sizeof(ries_val)) {
-    gstr = "Lg";
-  } else {
-    gstr = "g";
-  }
-
-  snprintf(fmt_g_nominal, FMT_STR_SIZE, "%%.%d%s", k_nominal_digits, gstr);
-  snprintf(fmt_g_nom_fixed, FMT_STR_SIZE,
-                     "%%-%d.%d%s", k_nominal_digits+6, k_nominal_digits, gstr);
-  snprintf(fmt_g_usable, FMT_STR_SIZE,
-                                             "%%.%d%s", k_usable_digits, gstr);
-  snprintf(fmt_g_usa_fixed, FMT_STR_SIZE,
-                       "%%-%d.%d%s", k_usable_digits+6, k_usable_digits, gstr);
-  snprintf(fmt_g_diff, FMT_STR_SIZE, "%%.%dg", k_usable_digits-8);
-  snprintf(fmt_g_dif_fixed, FMT_STR_SIZE,
-                            "%%-%d.%dg", k_usable_digits-2, k_usable_digits-8);
-
-#ifdef RIES_DEBUG_FORMATS
-  printf("formats: fmt_g_nominal '%s', fmt_g_nom_fixed '%s'\n",
-    fmt_g_nominal, fmt_g_nom_fixed);
-  printf("   fmt_g_usable '%s', fmt_g_usa_fixed '%s'\n",
-    fmt_g_usable, fmt_g_usa_fixed);
-  printf("   fmt_g_diff '%s', fmt_g_dif_fixed '%s'\n",
-    fmt_g_diff, fmt_g_dif_fixed);
-#endif
-} /* End of init.formats */
-
 /* check.exit checks to see if it's time to exit after a new match.
    If the g_exact.exit flag is set we exit because we're done. If not,
    then we test to see if best.match is negative. Once best.match becomes
@@ -4756,7 +4413,7 @@ int check_match(expr * lhs, expr * rhs)
     } else {
       if (debug_q) {
         printf("root: ");
-        spfg(k_nominal_digits, root); /* printf(fmt_g_nominal, root); */
+        spfg(k_nominal_digits, root);
         printf("\n");
       }
     }
@@ -4808,7 +4465,7 @@ static void print_index_value(expr *it, size_t ordinal)
   spff(k_nominal_digits, it->val);
   if (it->der) {
     printf(", dx = ");
-    printf(fmt_g_diff, it->der);
+    printf("%.*g", k_usable_digits - 8, it->der);
   }
   printf("\n");
 }
@@ -4927,410 +4584,70 @@ s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 *res1)
 
 s16    g_dbg_side;
 
-#define CANONVAL_NEGATE     1
-#define CANONVAL_RECIPROCAL 2
-#define CANONVAL_DIV2       4
-#define CANONVAL_MUL2       8
 extern int g_canon_ops;
+static s16 search_limits[SYMBOL_RANGE];
 
-/*
-
-canon.val takes an expression which should be complete, and tries to
-append additional operators to make its value fall within the range
-[1.0,2.0).
-
-There are 4 types of transformations that we try to make, and they are
-partly redundant: [r] and [2*] are only used if the value is in the
-range (-1.0,1.0), but if [r] is used then the value will not be in
-that range anymore, and [2*] will not trigger. This redundancy is
-there to maximize the effectiveness of canon.val when the symbolset has
-been restricted via the -S/-O/-N options.
-
-We check sym_attrs[*].count vs. sym_attrs[*].allowed, but don't bother
-to update the counts because these are the last symbols that will be
-added and we don't add more than one of any symbol.
-
-The enclosing branch restores the stack on success and on all errors.
-*/
-s16 canonval(
-  pe * bpe,       /* The expression to operate on */
-  metastack * ms, /* The expression's metastack */
-  ries_val *p_x,    /* Value of the expression */
-  ries_dif *p_dx,   /* Derivative */
-  ries_tgs *p_tg,   /* tags */
-  s16 using_x, const s16 *used
- )
+/* Diagnostic values use the search build's native decimal formatter. */
+static void trace_prune(int reason, const symbol *expr, const struct ries_operand *top)
 {
-  s16 ip = bpe->elen;
-  s16 exec_err;
-  ries_val x;
-  ries_dif dx;
-  ries_tgs tg;
-
-  if (debug_M) { g_cv_calls++; }
-  if (g_canon_ops == 0) {
-    return 0;
+  static const char *const labels[] = {
+    "partial zero", "partial noninteger", "partial g_restr_sub", "partial overflow",
+    "partial dx~=0", "full.1 dx~=0", "full.2 dx~=0", "equval", "equval"
+  };
+  printf("prune %s [%s%c = ", labels[reason], expr, reason == 5 ? ']' : ')');
+  spfg(reason >= 1 && reason <= 3 ? k_nominal_digits : k_usable_digits, top->value.v);
+  if (reason >= 4 && reason <= 6) {
+    printf(", d/dx = ");
+    printf("%.*g", k_usable_digits - 8, top->dx);
   }
+  if (reason == 1 || reason == 2 || (reason >= 4 && reason <= 6))
+    printf(" %s", tagname(top->tag));
+  if (reason >= 7) printf(" too %s", reason == 7 ? "low" : "high");
+  putchar('\n');
+}
 
-  x = *p_x; dx = *p_dx; tg = *p_tg;
-
-  if (debug_F & g_dbg_side) {
-    printf("canonval: ip %d, el %d [%s] val=%g, dv=%g\n",
-      ip, bpe->elen, bpe->sym, dbl(x), dx);
-  }
-
-  if ((g_canon_ops & CANONVAL_NEGATE)
-    && (used['n'] < sym_attrs['n'].sa_alwd)
-    && (x < 0.0) && (ip < MAX_ELEN))
-  {
-    /* Negate */
-    bpe->sym[ip++] = 'n';
-    exec_err = ries_step(&machine, &ms->state, bpe->sym[ip-1], using_x);
-    if (exec_err) {
-      return exec_err;
-    }
-    x = ms_peek(ms, &dx, &tg, NULL);
-    if (debug_F & g_dbg_side) {
-      bpe->sym[ip] = 0;
-      printf("   neg -> ip %d, el %d [%s] val=%g, dv=%g, tg %x\n",
-       ip, bpe->elen, bpe->sym, dbl(x), dx, tg);
-    }
-  }
-
-  if ((g_canon_ops & CANONVAL_RECIPROCAL)
-    && (used['r'] < sym_attrs['r'].sa_alwd)
-    && (x*x < 1.0) /* faster way to test if (fabs(x) < 1.0) */
-    && (ip < MAX_ELEN))
-  {
-    /* Take the reciprocal */
-    bpe->sym[ip++] = 'r';
-    exec_err = ries_step(&machine, &ms->state, bpe->sym[ip-1], using_x);
-    if (exec_err) {
-      return exec_err;
-    }
-    x = ms_peek(ms, &dx, &tg, NULL);
-    if (debug_F & g_dbg_side) {
-      bpe->sym[ip] = 0;
-      printf(" recip -> ip %d, el %d [%s] val=%g, dv=%g, tg %x\n",
-        ip, bpe->elen, bpe->sym, dbl(x), dx, tg);
-    }
-  }
-
-  if ((g_canon_ops & CANONVAL_DIV2)
-    && (used['/'] < sym_attrs['/'].sa_alwd)
-    && (used['2'] < sym_attrs['2'].sa_alwd)
-    && (x*x >= 4.0) /* faster way to test if (fabs(x) >= 2.0) */
-    && (ip+1 < MAX_ELEN))
-  {
-    /* Divide by 2 */
-    bpe->sym[ip++] = '2';
-    exec_err = ries_step(&machine, &ms->state, bpe->sym[ip-1], using_x);
-    if (exec_err) {
-      return exec_err;
-    }
-    bpe->sym[ip++] = '/';
-    exec_err = ries_step(&machine, &ms->state, bpe->sym[ip-1], using_x);
-    if (exec_err) {
-      return exec_err;
-    }
-    x = ms_peek(ms, &dx, &tg, NULL);
-    if (debug_F & g_dbg_side) {
-      bpe->sym[ip] = 0;
-      printf("    2/ -> ip %d, el %d [%s] val=%g, dv=%g, tg %x\n",
-        ip, bpe->elen, bpe->sym, dbl(x), dx, tg);
-    }
-  }
-
-  if ((g_canon_ops & CANONVAL_MUL2)
-    && (used['*'] < sym_attrs['*'].sa_alwd)
-    && (used['2'] < sym_attrs['2'].sa_alwd)
-    && (x*x < 1.0) /* faster way to test if (fabs(x) < 1.0) */
-    && (ip+1 < MAX_ELEN))
-  {
-    /* Multiply by 2 */
-    bpe->sym[ip++] = '2';
-    exec_err = ries_step(&machine, &ms->state, bpe->sym[ip-1], using_x);
-    if (exec_err) {
-      return exec_err;
-    }
-    bpe->sym[ip++] = '*';
-    exec_err = ries_step(&machine, &ms->state, bpe->sym[ip-1], using_x);
-    if (exec_err) {
-      return exec_err;
-    }
-    x = ms_peek(ms, &dx, &tg, NULL);
-    if (debug_F & g_dbg_side) {
-      bpe->sym[ip] = 0;
-      printf("    2* -> ip %d, el %d [%s] val=%g, dv=%g, tg %x\n",
-        ip, bpe->elen, bpe->sym, dbl(x), dx, tg);
-    }
-  }
-
-  /* We made it through the exec()s without error, so now we'll save the
-     results of our calculations. */
-  bpe->elen = ip;
-  *p_x = x; *p_dx = dx; *p_tg = tg;
-  return 0;
-} /* End of canon.val */
-
-struct native_walk {
-  metastack ms;
-  s16 lhs, len;
-};
-
-/* The Rust walker owns numeric evaluation and restoration of each prefix. */
-static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight,
-                           const s16 *used, s16 err)
+static void visit_value(symbol *expr, s16 len, s16 weight, const struct ries_operand *top, int find)
 {
-  struct native_walk *walk = context;
-  metastack *ms = &walk->ms;
-  pe partial = {weight, ip, expr};
-  pe *bpe = &partial;
-  s16 using_x = walk->lhs, cur_sp;
-  ries_val curtop;
-  ries_dif ctdx;
-  ries_tgs cttg;
-
-  if (ip > 0) {
-    if (debug_M) { g_exec_calls++; }
-    /* if there are errors like [0/] or [1nq], we'll return right away,
-       thereby pruning */
-    if (err) {
-      if (debug_A & g_dbg_side) {
-        bpe->sym[ip] = 0;
-        printf("prune partial exec error [%s) got %d\n", bpe->sym, err);
-      }
-      return -1;
+  pe partial = {weight, len, expr};
+  s16 inserted;
+  if (find) {
+    for (int i = 0; i < g_num_find_expr; i++) {
+      if (symstrcmp(expr, g_find_expr[i]) != 0) continue;
+      printf(" [%s] = ", expr);
+      spfg(k_usable_digits, top->value.v);
+      if (top->dx != 0) printf(", d/dx = %g", top->dx);
+      printf(" %s, complexity = {%d}\n", tagname(top->tag), weight);
     }
-
-    /* Now find out what the current value on the stack is */
-    curtop = ms_peek(ms, &ctdx, &cttg, &cur_sp);
-
-    /* We can always prune zero subexpressions. Any solution that
-       contains a zero subexpression can be reduced to a simpler
-       solution that does not contain a zero subexpression. */
-    if (curtop == k_0) {
-      if (debug_B & g_dbg_side) {
-        bpe->sym[ip] = 0;
-        printf("prune partial zero [%s) = ", bpe->sym);
-        spfg(k_usable_digits, curtop); /* printf(fmt_g_usable, curtop); */
-        printf("\n");
-      }
-      prune_count += 1.0;
-      return -1;
-    }
-
-    /* Prune non-integer subexpressions if the -i option was given. */
-    if (g_restrict_subexpr == TYPE_INT) {
-      if (!TAG_INT_P(cttg)) {
-        if (debug_C & g_dbg_side) {
-          bpe->sym[ip] = 0;
-          printf("prune partial noninteger [%s) = ", bpe->sym);
-          spfg(k_nominal_digits, curtop); /* printf(fmt_g_nominal, curtop); */
-          printf(" %s", tagname(cttg));
-          printf("\n");
-        }
-        prune_count += 1.0;
-        return -1;
-      }
-    }
-
-    /* Similar pruning for less-restrictive values of g_restrict_subexpr.
-       If an option like "-a" is used without modification, this test is
-       redundant because the other restrictions e.g. g_restrict_exponents
-       and the symbolset ensure that functions results remain within the
-       restricted class. */
-    if (cttg < g_restrict_subexpr) {
-      if (debug_C & g_dbg_side) {
-        bpe->sym[ip] = 0;
-        printf("prune partial g_restr_sub [%s) = ", bpe->sym);
-        spfg(k_nominal_digits, curtop);
-        printf(" %s", tagname(cttg));
-        printf("\n");
-      }
-      prune_count += 1.0;
-      return -1;
-    }
-
-    /* %%% here we could do a bt_find to search for the value curtop, and
-       if an exact match is found, confirm that the derivative is also equal,
-       then check if the trailing N opcodes of our PE are equal to that
-       found (if any). If not, our PE is a redundant and possibly more
-       complex way to generate a value, and can be pruned. This should be
-       a significant optimization. It covers the same ground as the AM_
-       rules, but catches many cases they miss (like multiple equivalent
-       sums: 37+, 28+, 19+, 136++, 136n-+, and on and on... */
-
-    /* %%% this could be done more efficiently inside exec() */
-    /* Any subexpression that overflows either in value or in the
-       derivative causes pruning. */
-    if ((curtop >= p_ovr) || (curtop <= n_ovr)) {
-      if (debug_D & g_dbg_side) {
-        bpe->sym[ip] = 0; /* Do not display not-yet-exec'd symbols */
-        printf("prune partial overflow [%s) = ", bpe->sym);
-        spfg(k_nominal_digits, curtop); /* printf(fmt_g_nominal, curtop); */
-        printf("\n");
-      }
-      prune_count += 1.0;
-      return -1;
-    }
-
-    /* ignore any LHS partial-expressions with nonzero but very small
-       derivative (tautology problem from roundoff error) */
-    if (using_x) {
-      /* formerly tested "(fabs(ctdx) > k_0) && (fabs(ctdx) < k_prune_deriv)"
-         pp. 20111228 was "(fabs(ctdx)/(1.0 + fabs(curtop)) < k_prune_deriv)"
-         Test the current top of stack for bogus derivative. We have to
-         test ctdx != 0 to ensure we don't prune constants, like pruning the
-         "2" in "x2+" before the "+" has been executed. The check for
-         full-expression tautologies, e.g. pruning "x^2-x*x", happens
-         in the next block. */
-      if ( (ctdx != k_0) && (FABS(ctdx)/(1.0 + FABS(curtop)) < k_vanished_dx) )
-      {
-        bpe->sym[ip] = 0; /* Do not display not-yet-exec'd symbols */
-        if (debug_B & g_dbg_side) {
-          printf("prune partial dx~=0 [%s) = ", bpe->sym);
-          spfg(k_usable_digits, curtop); /* printf(fmt_g_usable, curtop); */
-          printf(", d/dx = ");
-          printf(fmt_g_diff, ctdx);
-          printf(" %s", tagname(cttg));
-          printf("\n");
-        }
-        prune_count += 1.0;
-        return -1;
-      }
-
-      /* Ignore complete LHS expressions with zero derivative (tautology
-         problem). This catches all normal non-roundoff tautologies, like
-         "-x/x" and "(x-4)-(x-1)" */
-      if ( (cur_sp == 0) && (FABS(ctdx)/(1.0 + FABS(curtop)) < k_vanished_dx) )
-      {
-        bpe->sym[ip] = 0; /* Do not display not-yet-exec'd symbols */
-        if (debug_B & g_dbg_side) {
-          printf("prune full.1 dx~=0 [%s] = ", bpe->sym);
-          spfg(k_usable_digits, curtop); /* printf(fmt_g_usable, curtop); */
-          printf(", d/dx = ");
-          printf(fmt_g_diff, ctdx);
-          printf(" %s", tagname(cttg));
-          printf("\n");
-        }
-        prune_count += 1.0;
-        return -1;
-      }
-    } /* End of "if (using_x)" */
-  } /* End of "if (ip > 0)" */
-
-  /* ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' "
-                         Handling complete expressions
-   If the just-exec'd symbol makes the expression complete, we try to insert
-   it in the database.
-   ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " */
-
-  if (ip == walk->len) {
-    s16 res1;
-    /* it's now as long as it can get. */
-
-    /* We still have values of curtop, dx, and cur_sp from calling
-       ms_peek() above */
-    bpe->sym[ip] = 0; /* Needed by bt.insert */
-
-    /* Implement the --find.expression option */
-    if (g_num_find_expr) {
-      s16 i;
-      for(i=0; i<g_num_find_expr; i++) {
-        if(symstrcmp(bpe->sym, g_find_expr[i]) == 0) {
-          printf(" [%s] = ", bpe->sym);
-          spfg(k_usable_digits, curtop); /* printf(fmt_g_usable, curtop); */
-          if (ctdx != 0) {
-            printf(", d/dx = %g", ctdx);
-          }
-          printf(" %s", tagname(cttg));
-          printf(", complexity = {%d}\n", bpe->cplx);
-        }
-      }
-    }
-
-    if (using_x && (fabs(ctdx) < k_vanished_dx)) {
-      if (debug_B & g_dbg_side) {
-        printf("prune full.2 dx~=0 [%s) = ", bpe->sym);
-        spfg(k_usable_digits, curtop); /* printf(fmt_g_usable, curtop); */
-        printf(", d/dx = ");
-        printf(fmt_g_diff, ctdx);
-        printf(" %s", tagname(cttg));
-        printf("\n");
-      }
-      prune_count += 1.0;
-      return -1;
-    } else if (curtop < g_min_equ_val) {
-      if (debug_B & g_dbg_side) {
-        printf("prune equval [%s) = ", bpe->sym);
-        spfg(k_usable_digits, curtop);
-        printf(" too low\n");
-      }
-      prune_count += 1.0;
-      return -1;
-    } else if (curtop > g_max_equ_val) {
-      if (debug_B & g_dbg_side) {
-        printf("prune equval [%s) = ", bpe->sym);
-        spfg(k_usable_digits, curtop);
-        printf(" too high\n");
-      }
-      prune_count += 1.0;
-      return -1;
-    } else {
-      /* Bring value into canonical range */
-      err = canonval(bpe, ms, &curtop, &ctdx, &cttg, using_x, used);
-      if (err) {
-        if (debug_G & g_dbg_side) {
-          bpe->sym[ip] = 0;
-          printf("prune canonval exec error [%s) got %d\n", bpe->sym, err);
-        }
-        return -1; /* Don't count this as a valid generated expression. */
-      }
-      /* Looks good so far, now try to insert in tree */
-      bpe->sym[bpe->elen] = 0; /* Needed by bt.insert */
-      if (bt_insert(curtop, ctdx, bpe, &res1)) { /* this is in ge_2 */
-        fprintf(stderr, "%s: Out of memory\n", g_argv0);
-        print_end(1);
-      }
-
-      if (res1 == 0) {
-        if (debug_E & g_dbg_side) {
-          printf("reject [%s] = ", bpe->sym);
-          spfg(k_usable_digits, curtop); /* printf(fmt_g_usable, curtop); */
-          printf(" (duplicate value)\n");
-        }
-        /* A duplicate still counts as a generated expression. */
-      } else if (debug_G & g_dbg_side) {
-        /* We do this debug print in infix, because it's so useful for things
-           like OEIS sequence A005245. */
-        printf("ge_2 inserted ");
-        expr_print_infix(bpe->sym, 0);
-        printf(" = ");
-        spfg(k_usable_digits, curtop); /* printf(fmt_g_usable, curtop); */
-        if (ctdx != 0) {
-          printf(", d/dx = ");
-          printf(fmt_g_diff, ctdx);
-        }
-        printf(" %s", tagname(cttg));
-        printf(" {%d}\n", bpe->cplx);
-      }
-    }
-
-    return -2; /* Completed expression. */
+    return;
   }
-  return 0; /* Continue with the next symbol. */
+  if (bt_insert(top->value.v, top->dx, &partial, &inserted)) {
+    fprintf(stderr, "%s: Out of memory\n", g_argv0);
+    print_end(1);
+  }
+  if (!inserted && (debug_E & g_dbg_side)) {
+    printf("reject [%s] = ", expr);
+    spfg(k_usable_digits, top->value.v);
+    printf(" (duplicate value)\n");
+  } else if (inserted && (debug_G & g_dbg_side)) {
+    printf("ge_2 inserted ");
+    expr_print_infix(expr, 0);
+    printf(" = ");
+    spfg(k_usable_digits, top->value.v);
+    if (top->dx != 0) {
+      printf(", d/dx = ");
+      printf("%.*g", k_usable_digits - 8, top->dx);
+    }
+    printf(" %s {%d}\n", tagname(top->tag), weight);
+  }
 }
 
 /* Rust owns form enumeration. These views are valid for this callback. */
 static void expand_form(const struct form_search *cfg, const symbol *shape,
     const s16 *arg1, s16 len, s16 min, s16 max)
 {
-  struct native_walk walk;
+  metastack ms;
   symbol scratch[EXPR_ALLOC] = {0};
   s16 min_remaining[EXPR_ALLOC], max_remaining[EXPR_ALLOC];
-  walk.lhs = cfg->using_x;
-  walk.len = len;
   if (debug_t) {
     printf("ge_1 on form {%s}\n", shape);
     printf("%3d >= %3d <= {%s} <= %3d >= %3d\n", cfg->high, min, shape, max, cfg->low);
@@ -5349,15 +4666,21 @@ static void expand_form(const struct form_search *cfg, const symbol *shape,
              i, shape[i], i, min_remaining[i], i, max_remaining[i]);
     }
   }
-  ms_init(&walk.ms);
+  ms_init(&ms);
   long start = insert_count;
   uint8_t trace = !!(debug_H & g_dbg_side) | (!!(debug_I & g_dbg_side) << 1) |
       (!!(debug_J & g_dbg_side) << 2) | (!!(debug_K & g_dbg_side) << 3) |
       (!!(debug_L & g_dbg_side) << 4);
   struct ries_walk plan = {shape, arg1, min_remaining, max_remaining, len,
                            cfg->low, cfg->high, cfg->using_x, trace};
+  const struct ries_checks checks = {
+    { .v = g_min_equ_val }, { .v = g_max_equ_val }, p_ovr, k_vanished_dx,
+    g_restrict_subexpr, g_canon_ops, g_num_find_expr, g_dbg_side,
+    search_limits, debug_flags, debug_M ? &g_exec_calls : NULL, debug_M ? &g_cv_calls : NULL,
+    trace_prune, visit_value
+  };
   stats_count n = ries_expand(&plan, alphabet, scratch, EXPR_ALLOC, &prune_count,
-                              &walk, evaluate_prefix, &machine, &walk.ms.state);
+                              &checks, &machine, &ms.state);
   if (debug_v) {
     printf("form %s generated %ld expressions", shape, (long)n);
     if (insert_count > start) printf(" and inserted %ld", insert_count - start);
@@ -5395,39 +4718,15 @@ void show_symset(void)
   ries_print_symbols(symbols, write_output);
 }
 
-/* Initialize numerics (values of constants)
-   For initialization of printf format strings, see init_formats */
+/* Initialize transcendental constants. */
 void init_numerics(void)
 {
   if (debug_z) {
     printf("init_num: nominal %d digits, usable %d\n",
       k_nominal_digits, k_usable_digits);
+    printf("init_num: ulps are %g, %g ; kmbm=%g\n",
+           k_precision_ulp, k_precision_ulp * 0.5, k_min_best_match);
   }
-
-  {
-#ifdef REDUNDANT_ULP_INIT
-    /* Figure out the size of the ULP (unit in least position), used to
-       auto-compute some of the constants used for precision, rounding,
-       overflow, and tautology handling. */
-    ries_val k14 = 181.0 / 128.0; /* Approximately sqrt(2) */
-    ries_val ulp = 1.0;  /* Unit in the Last Place */
-    ries_val sum = k14 + ulp;
-    while (sum != k14) {
-      ulp = ulp / 2.0;
-      sum = k14 + ulp;
-    }
-    k_precision_ulp = (ries_dif) ulp;
-#endif
-    k_precision_ulp = 2.0 * k_ulp;
-    /* Before 20120102, RIES was setting k_min_best.match to 1.0e-15,
-       which is 9.0072 times the ULP of IEEE binary64. */
-    k_min_best_match = 9.0072 * (ries_dif) k_precision_ulp;
-    if (debug_z) {
-      printf("init_num: ulps are %g, %g ; kmbm=%g\n",
-               k_precision_ulp, k_ulp, k_min_best_match);
-    }
-  }
-
 
   /* Initialize the transcendental constants */
 
@@ -5594,7 +4893,7 @@ extern int g_got_target;
 /* The Rust parser supplies a validated, NUL-terminated decimal and the
    position of its last mantissa digit. Keep both conversions native so
    --mad can detect a digit that rounds away in this build. */
-static int read_native_target(char *text, size_t last)
+int read_native_target(char *text, size_t last)
 {
   ries_val target, neighbor;
   errno = 0;
@@ -5613,403 +4912,40 @@ void ries_use_pi_units(void)
   g_trig_scale_default = B_TRUE;
 }
 
-/* Preserve the precision and scanf grammar of the current native build. */
-static ries_val native_option_value(const struct ries_command *command)
+/* Native option values are compared and printed at the search precision.
+   Return -1 for a conversion error and 0 for an invalid bound. */
+int ries_equate_value(char *input, int maximum, char *digits)
 {
-  ries_val value = 0;
-  if (!command->value || sscanf(command->value, RV_SS_FMT, &value) != 1) {
-    printf("%s: %s should be followed by a numeric argument.\n\n", g_argv0, command->spelling);
-    brief_help();
-    print_end(-1);
-  }
-  return value;
-}
-
-/* Rust resolves spelling, order and operands. Apply each option immediately
-   to the live search settings, including native long-double conversions. */
-void ries_apply_option(const struct ries_command *command)
-{
-  enum ries_option option = command->option;
-  char *spelling = command->spelling, *value = command->value;
-  size_t count = command->count;
-  char *const *words = command->words;
-  int modifier = command->modifier;
-
-  switch (option) {
-    default: abort(); /* Already handled by Rust. */
-    case CanonReduction:
-      printf("%s: --canon-reduction requires a set of reduction types, e.g. 'nr25'\n\n", g_argv0);
-      goto usage;
-    case DerivativeMargin: {
-      double t = command->number;
-      if (t < 0) {
-        printf("%s: --derivative-margin must be positive (I got %g).\n"
-            "\n", g_argv0, t);
-        goto usage;
-      } else if (t > 1.0e-4) {
-        /* Too large */
-        printf("%s: --derivative-margin value should be at most 1.0e-4.\n"
-            "\n", g_argv0);
-        goto usage;
-      } else {
-        k_derivative_margin = t;
-        printf("Allowing d/dx to be as small as value times %g.\n",
-            k_derivative_margin);
-      }
-      return;
-    }
-    case EvalExpression:
-    case FindExpression: {
-      if (count) {
-        /* This is used to check FORTH expression syntax; it is a complement
-           to --find-expression and some of the other command options
-           like -F0 and -DGg */
-        for (size_t iarg = 0; iarg < count; ++iarg) {
-          if (g_num_find_expr >= MAX_FIND_EXPR) {
-            printf("%s: %s takes at most %d arguments.\n", g_argv0, spelling, MAX_FIND_EXPR);
-            goto usage;
-          }
-          g_find_expr[g_num_find_expr] = (symbol *) words[iarg];
-          g_num_find_expr++;
-        }
-        g_enable_output = 0;
-        if (option == EvalExpression) { g_eval_expr = 1; }
-      } else {
-        printf("%s: %s should be followed by compact "
-            "postfix expression(s).\n"
-            "\n", g_argv0, spelling);
-        goto usage;
-      }
-      return;
-    }
-    case MaxEquateValue: {
-      ries_val t = native_option_value(command);
-      if (t <= g_min_equ_val) {
-        printf("%s: --max-equate-value argument cannot be greater than "
-            "--min-equate-value argument.\n", g_argv0);
-        goto usage;
-      }
-      g_max_equ_val = t;
-      printf("Equations will have both sides at most ");
-      spfg(k_usable_digits, g_max_equ_val);
-      printf("\n");
-      return;
-    }
-    case MaxMatchDistance: {
-      double t = command->number;
-      k_max_match_dist = t;
-      g_match_all_digits = B_FALSE; /* Cannot use both options together */
-      if (k_max_match_dist < 0) {
-        printf(
-            "First match must be closer than %g times your target value.\n",
-            -k_max_match_dist);
-      } else if (k_max_match_dist == 0) {
-        printf("Only give an 'exact' match (if any) then exit.\n");
-      } else {
-        printf("First match must be closer than %g.\n", k_max_match_dist);
-      }
-      return;
-    }
-    case InsufficientMatches:
-      printf("%s: -n or --max-matches argument should be 1 or more.\n"
-             "examples:  -n7  or  --max-matches 7\n\n", g_argv0);
-      goto usage;
-    case MaxMemory: {
-      double t = command->number;
-      g_max_memory = fabs(t);
-      printf("Will not use more than %g bytes of memory.\n",
-          g_max_memory);
-      return;
-    }
-    case MemoryAbortThreshold: {
-      double t = command->number;
-      if (t > 1.0) {
-        g_mem_bad_ratio = t;
-        printf("Memory slowness abort ratio: %g.\n",
-            g_mem_bad_ratio);
-      } else {
-        printf("%s: --memory-abort-threshold should be at least 1.0,"
-            " and values less than about 1.5 are unlikely to be of"
-            " much use.\n"
-            "\n", g_argv0);
-        goto usage;
-      }
-      return;
-    }
-    case MinEquateValue: {
-      ries_val t = native_option_value(command);
-      if (t >= g_max_equ_val) {
-        printf("%s: --min-equate-value argument cannot be greater than "
-            "--max-equate-value argument.\n", g_argv0);
-        goto usage;
-      }
-      g_min_equ_val = t;
-      printf("Equations will have both sides at least ");
-      spfg(k_usable_digits, g_min_equ_val);
-      printf("\n");
-      return;
-    }
-    case MinMatchDistance: {
-      double t = command->number;
-      g_min_matchsize = t;
-      if (g_min_matchsize == 0.0) {
-        printf("Will exit if an 'exact' match is found.\n");
-        g_exact_exit = B_TRUE;
-      } else if (g_min_matchsize < -0.1) {
-        printf("%s: --min-match-distance argument can be negative but not "
-            "less than -0.1\n"
-            "\n", g_argv0);
-        goto usage;
-      } else if (g_min_matchsize < 0.0) {
-        printf("Using a minimum match distance of %g times your "
-            "target value.\n", g_min_matchsize);
-      } else {
-        printf("Using minimum match distance: %g\n", g_min_matchsize);
-      }
-      return;
-    }
-    case MaxTrigCycles: {
-      ries_val t = native_option_value(command);
-      if ((t > 0.0) && (t <= 100.0)) {
-        k_sincos_max_arg = (ries_val) t;
-        printf("Arguments of trig functions will be restricted to ");
-        spfg(k_usable_digits, k_sincos_max_arg * 0.5);
-        printf(" cycles on either side of zero.\n");
-      } else {
-        printf("%s: --max-trig-cycles must be between 0.0 and 100.0\n\n",
-                                                                  g_argv0);
-        goto usage;
-      }
-      return;
-    }
-    case MinMemory: {
-      double t = command->number;
-      g_min_memory = fabs(t);
-      printf("Memory-hogging safeguard disabled for the first %g bytes.\n",
-          g_min_memory);
-      return;
-    }
-    case NumericAnagram:
-      printf("%s: --numeric-anagram should be followed by a string of digits.\n\n", g_argv0);
-      goto usage;
-    case RelativeRoots: {
-      /* Show "x = T + epsilon" rather than absolute values  */
-      if (g_match_all_digits) {
-        printf("Note: Ignoring '%s' because '--match-all-digits' is set.\n",
-            spelling);
-      } else {
-        g_relative_x = B_TRUE;
-      }
-      return;
-    }
-    case ShowWork: {
-      /* Same as -Ds (sets debug_s flag) */
-      ries_enable_debug(debug_flags, "s");
-      return;
-    }
-    case SignificanceLossMargin: {
-      double t = command->number;
-      if ((t >= 0.0) && (t < 100.0)) {
-        t = pow(10.0, -t);
-        k_sig_loss = t;
-        printf("Using significance loss margin: %g\n", k_sig_loss);
-      } else {
-        printf("%s: --significance-loss-margin must be between 0.0 "
-            "and 100.0\n"
-            "\n", g_argv0);
-        goto usage;
-      }
-      return;
-    }
-    case RenameSymbol:
-      printf("%s: Symbol name can be at most %d characters\n"
-             "(I got '%s')\n", g_argv0, MAX_SYM_NAME_LEN, value);
-      print_end(-1);
-      return;
-    case ReweightSymbol:
-      printf("%s: Symbol weight may not be %f or less.\n", g_argv0, MIN_SYMBOL_WEIGHT);
-      print_end(-1);
-      return;
-    case InvalidSymbolName:
-      printf("%s: --symbol-names argument syntax is :<sym>:name, for example\n"
-             "  :-:deme   to set name of '-' to 'deme'\n"
-             "  Instead I got '%s'\n", g_argv0, spelling);
-      print_end(-1);
-      return;
-    case InvalidSymbolWeight:
-      printf("%s: --symbol-weights argument syntax is NUMBER:<sym>, for example\n"
-             "  12:^   to set weight of '^' to 12\n"
-             "  Instead I got '%s'\n", g_argv0, spelling);
-      print_end(-1);
-      return;
-    case SymbolNames:
-      printf("%s: --symbol-names should be followed by one or more tuples\n"
-             "  of the form <sym>:name, for example:\n"
-             "  :-:deme   to set name of '-' to 'deme'\n", g_argv0);
-      print_end(-1);
-      return;
-    case SymbolWeights:
-      printf("%s: --symbol-weights should be followed by one or more tuples\n"
-             "  of the form NUMBER:<sym>, for example 12:^   to set weight of '^' to 12\n",
-             g_argv0);
-      print_end(-1);
-      return;
-    case TrigArgumentScale: {
-      ries_val t = native_option_value(command);
-      if ((t >= 0.0) && (t < 100.0)) {
-        k_sincos_arg_scale = (ries_val) t;
-        g_trig_scale_text = value;
-        g_trig_scale_default = (k_sincos_arg_scale == k_pi);
-        printf("Argument of trig functions will be scaled by ");
-        spfg(k_usable_digits, k_sincos_arg_scale); /* printf(fmt_g_usable, k_sincos_arg_scale); */
-        printf("\n");
-      } else {
-        printf("%s: --trig-argument-scale must be between 0.0 "
-          "and 100.0\n"
-          "\n", g_argv0);
-        goto usage;
-      }
-      return;
-    }
-    case Version: {
-      show_version(value);
-      exit(0);
-      return;
-    }
-    case Debug: {
-      /* Debugging options */
-      ries_enable_debug(debug_flags, value);
-      return;
-    }
-    case Format:
-      printf("%s: -F requires an output format from 0 to 3.\n\n", g_argv0);
-      goto usage;
-    case AbsoluteRoots: {
-      /* Show values of x rather than "x = T + epsilon" */
-      if (g_wide_output) {
-        /* -x is incompatible with wide mode (which shows both types of x
-           value output) */
-        printf("Note: '%s' option with '--wide' is redundant.\n",
-            spelling);
-      } else {
-        g_relative_x = B_FALSE;
-      }
-      return;
-    }
-    case Target: {
-      if (ries_parse_decimal(spelling, read_native_target)) {
-        g_got_target = 1;
-        g_target_text = spelling;
-      } else {
-        printf("%s: Invalid decimal target or unknown option '%s'\n\n", g_argv0, spelling);
-        goto usage;
-      }
-      return;
-    }
-    case InvalidNumber:
-      printf("%s: %s should be followed by a numeric argument.\n\n", g_argv0, spelling);
-      break;
-    case InvalidMaxMatches:
-      printf("%s: --max-matches should be followed by a numeric argument.\n"
-             "examples:  -n7  or  --max-matches 7\n\n", g_argv0);
-      break;
-    case InvalidMemoryThreshold:
-      printf("%s: --memory-abort-threshold should be followed by a numeric\n"
-             "argument larger than 1.0 (larger than 1.5 is recommended).\n\n", g_argv0);
-      break;
-    case InvalidLevel:
-      printf("%s: -l parameter requires a number, e.g. '-l3'\n\n", g_argv0);
-      break;
-    case MissingDefault:
-      printf("%s: got -p option, but could not find .ries_profile or ries_profile.txt\nin home directory.\n", g_argv0);
-      break;
-    case MissingInclude:
-      printf("%s: --include requires a filename, e.g. '--include trig.ries'\n\n", g_argv0);
-      break;
-    case EmptyInclude:
-      printf("%s: -p parameter requires a filename, e.g. '-ptrig.ries'\n\n", g_argv0);
-      break;
-    case ProfileOpen:
-      fprintf(stderr, "%s: Could not open '%s' or '%s.ries' for reading.\n\n\n", g_argv0, value, value);
-      break;
-    case ProfileRead:
-      fprintf(stderr, "%s: Could not read profile '%s'.\n", g_argv0, value);
-      break;
-    case ProfileDepth:
-      printf("%s: -p parameters nested too deep (max %d levels).\n\n", g_argv0, modifier);
-      break;
-  }
-usage:
-  brief_help();
-  print_end(-1);
-}
-
-/* We use precise and sized datatypes (e.g. 16-bit integer), and
-/  in some cases (old compilers) we need to define these with a custom
-/  typedef. This function makes sure the definitions work the way we need
-/  and complains if not. We can also tell the user which ifdef flag to
-/  use when re-compiling.                                                   */
-void validate_types(void)
-{
-#ifdef VT_TEST_CMP1
-  {
-    int i; unsigned u;
-    i = 1; u = ((unsigned) -2);
-    printf("i %08x  u %08x\n", i, u);
-    printf("cmp1 %s\n", (u<i) ? "T" : "nil");
-    printf("cmp1 %s\n", (((signed)u)<i) ? "T" : "nil");
-    printf("cmp1 %s\n", (u<((unsigned)i)) ? "T" : "nil");
-  }
-#endif
-
-  b001 flag1, flag2;
-  flag1 = B_TRUE;
-  flag2 = (1==1);
-
-  if (flag1 == flag2) {
-    /* All is well */
+  ries_val value;
+  if (!input || sscanf(input, RV_SS_FMT, &value) != 1) return -1;
+  if (maximum) {
+    if (value <= g_min_equ_val) return 0;
+    g_max_equ_val = value;
   } else {
-    /* Non-standard compiler and/or non-standard definition of B_TRUE: This
-    /  happens if "b001" is int, "B_TRUE" is 1, and "(1==1)" is __INT_MIN__,
-    /  or something similar. */
-    printf("validate_types: B_TRUE does not match (1==1).\n");
-    print_end(-1);
+    if (value >= g_max_equ_val) return 0;
+    g_min_equ_val = value;
   }
+  ries_spfg(digits, 100, 0, k_usable_digits, value);
+  return 1;
+}
 
-  if (sizeof(s16) != 2) {
-    printf("validate_types: s16 is not 2 bytes (got %d).\n",
-      (int) sizeof(s16));
-    if (sizeof(short) == 2) {
-      printf(
-        "  To fix this error, compile RIES with the flag -DSHORT_IS_S16\n");
-    } else if (sizeof(int) == 2) {
-      printf(
-        "  To fix this error, compile RIES with the flag -DINT_IS_S16\n");
-    } else {
-      printf(
-        "  (presently, sizeof(short)==%d and sizeof(int)==%d)\n",
-        (int) sizeof(short), (int) sizeof(int));
-    }
-    print_end(-1);
+int ries_trig_value(char *input, int cycles, char *digits)
+{
+  ries_val value;
+  if (!input || sscanf(input, RV_SS_FMT, &value) != 1) return -1;
+  if (cycles) {
+    if (!(value > 0 && value <= 100)) return 0;
+    k_sincos_max_arg = value;
+    value *= 0.5;
+  } else {
+    if (!(value >= 0 && value < 100)) return 0;
+    k_sincos_arg_scale = value;
+    g_trig_scale_text = input;
+    g_trig_scale_default = value == k_pi;
   }
-
-  if (sizeof(s32) != 4) {
-    printf("validate_types: s32 is not 4 bytes (got %d).\n",
-      (int) sizeof(s32));
-    if (sizeof(int) == 4) {
-      printf(
-        "  To fix this error, compile RIES with the flag -DINT_IS_S32\n");
-    } else if (sizeof(long) == 4) {
-      printf(
-        "  To fix this error, compile RIES with the flag -DLONG_IS_S32\n");
-    } else {
-      printf(
-        "  (presently, sizeof(int)==%d and sizeof(long)==%d)\n",
-        (int) sizeof(int), (int) sizeof(long));
-    }
-    print_end(-1);
-  }
-} /* End of validate.types */
+  ries_spfg(digits, 100, 0, k_usable_digits, value);
+  return 1;
+}
 
 /* Try to make a guess as to whether a value is integer or rational.
    Due to the main purpose of the rational tags (filtering the types of
@@ -6042,11 +4978,30 @@ ries_tgs guess_valtype(ries_val v)
 
 void ries_engine_begin(char *program)
 {
-  validate_types();
-  ieee_paranoia();
-  init_formats();
+  /* Check the native compiler's arithmetic before any search or parsing. */
+#ifdef __FAST_MATH__
+  fprintf(stderr, "RIES does not work when compiled with the --ffast-math option.\n");
+  exit(-1);
+#endif
+  volatile double nan_value = NAN;
+  if (nan_value == nan_value) {
+    fprintf(stderr,
+"RIES does not work when compiled with options that prevent full IEEE 754\n"
+"compliance, such as the GCC compiler options --ffast-math, -ffinite-math-only,\n"
+"and -funsafe-math-optimizations.\n");
+    exit(-1);
+  }
+#ifdef RIES_DEBUG_FORMATS
+  const char *format = sizeof(long double) == sizeof(ries_val) ? "Lg" : "g";
+  const int n = k_nominal_digits, u = k_usable_digits;
+  printf("init.formats: got %d mantissa bits\n", ries_mantissa_bits);
+  printf("  nominal: %f -> %d\n", (ries_mantissa_bits+1.0f)/3.321928f, n);
+  printf("   usable: %f -> %d\n", (ries_mantissa_bits-3.0f)/3.321928f, u);
+  printf("formats: fmt_g_nominal '%%.%d%s', fmt_g_nom_fixed '%%-%d.%d%s'\n", n, format, n+6, n, format);
+  printf("   fmt_g_usable '%%.%d%s', fmt_g_usa_fixed '%%-%d.%d%s'\n", u, format, u+6, u, format);
+  printf("   fmt_g_diff '%%.%dg', fmt_g_dif_fixed '%%-%d.%dg'\n", u-8, u-2, u-8);
+#endif
   g_argv0 = program;
-  g_target = 1.0;
 }
 
 void ries_missing_target(void)
@@ -6317,6 +5272,7 @@ int ries_prepare_search(struct search_options *options, double budget)
 
   /* generate and print solutions */
   init_machine();
+  for (int i = 0; i < SYMBOL_RANGE; i++) search_limits[i] = sym_attrs[i].sa_alwd;
   for (int kind = 0; kind < 3; kind++) {
     for (int i = 0; i < groups[kind].count; i++) {
       symbol op = groups[kind].ops[i];

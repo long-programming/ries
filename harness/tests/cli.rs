@@ -125,3 +125,19 @@ fn large_anagram_counts_do_not_disable_digits() {
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains("x = 22+"), "{text}");
 }
+
+#[test]
+fn contradictory_equation_bounds_explain_the_required_order() {
+    let min = "--min-equate-value";
+    let max = "--max-equate-value";
+    for (args, relation) in [
+        ([min, "2", max, "1"], "must be greater than"),
+        ([max, "2", min, "2"], "must be less than"),
+    ] {
+        let out = command(&binary()).args(args).output().unwrap();
+        assert!(!out.status.success());
+        let text = String::from_utf8(out.stdout).unwrap();
+        let expected = format!("{} argument {relation} {} argument", args[2], args[0]);
+        assert!(text.contains(&expected), "{text}");
+    }
+}

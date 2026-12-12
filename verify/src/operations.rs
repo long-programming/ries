@@ -1,5 +1,5 @@
 //! Postfix operations, first derivatives and numeric class propagation.
-use crate::scalar::{native_precision, Machine, Real};
+use crate::scalar::{Machine, Real};
 use crate::stack::{Operand, Raw, Stack};
 
 const NONE: i16 = 0;
@@ -464,15 +464,4 @@ pub(crate) fn step<N: Real>(
         return Ok(());
     }
     operator::<N>(m, s, op, dx)
-}
-
-/// # Safety
-/// The initialized machine, its callbacks and the caller's exclusive stack
-/// storage remain valid for the duration of the call.
-#[no_mangle]
-pub unsafe extern "C" fn ries_step(m: *const Machine, s: *mut Stack, op: u8, dx: i32) -> i16 {
-    let (m, s) = (&*m, &mut *s);
-    native_precision!(m, N, step::<N>(m, s, op, dx != 0, None))
-        .err()
-        .unwrap_or(0)
 }

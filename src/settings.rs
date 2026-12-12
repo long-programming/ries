@@ -1,7 +1,7 @@
 //! Process-wide settings shared with the native search during its migration.
 #![allow(non_upper_case_globals)]
+use crate::cli::{Command, OptionId::*};
 use libc::c_int;
-use ries_verify::cli::{Command, OptionId::*};
 
 macro_rules! settings {
     ($ty:ty; $($name:ident = $default:expr),+ $(,)?) => { $(
@@ -10,6 +10,8 @@ macro_rules! settings {
     )+ };
 }
 settings!(c_int;
+    k_nominal_digits = 0,
+    k_usable_digits = 0,
     g_anagram = 0,
     g_no_cv_simplify = 0,
     g_one_sided = 0,
@@ -37,14 +39,51 @@ settings!(i16;
     g_num_find_expr = 0,
 );
 settings!(f64;
+    rv_maxint = 0.0,
+    k_precision_ulp = 0.0,
+    k_min_best_match = 0.0,
     g_levadj = 2.0,
     g_max_matches = 100.0,
     k_max_match_dist = -0.01,
     g_min_memory = 0.0,
     g_max_memory = 1.0e20,
+    k_sig_loss = 0.01,
+    k_derivative_margin = 0.0,
+    g_min_matchsize = 0.0,
+    g_mem_bad_ratio = 2.0,
 );
+pub const MAX_FIND_EXPR: usize = 16;
 #[no_mangle]
-pub static mut g_find_expr: [*mut u8; 16] = [std::ptr::null_mut(); 16];
+pub static mut g_find_expr: [*mut u8; MAX_FIND_EXPR] = [std::ptr::null_mut(); MAX_FIND_EXPR];
+#[no_mangle]
+pub static mut g_target_text: *const libc::c_char = std::ptr::null();
+#[no_mangle]
+pub static mut debug_flags: [u8; 128] = [0; 128];
+
+// Preserve RIES's display budget, roundoff margin and conservative -i cutoff.
+// The original precision probe doubled the integer bound every two bits.
+fn limits(bits: c_int) -> (c_int, c_int, f64, f64) {
+    let digits = |b: c_int| (f64::from(b) * std::f64::consts::LOG10_2) as c_int;
+    (
+        digits(bits + 1) + 1,
+        digits(bits - 3),
+        2f64.powi(-bits),
+        2f64.powi(bits / 2 - 2),
+    )
+}
+
+pub unsafe fn initialize_precision() {
+    extern "C" {
+        static ries_mantissa_bits: c_int;
+    }
+    (
+        k_nominal_digits,
+        k_usable_digits,
+        k_precision_ulp,
+        rv_maxint,
+    ) = limits(ries_mantissa_bits);
+    k_min_best_match = 9.0072 * k_precision_ulp;
+}
 
 pub unsafe fn apply(command: &Command) -> bool {
     match command.option {
@@ -76,4 +115,16 @@ pub unsafe fn apply(command: &Command) -> bool {
         _ => return false,
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_precision_limits() {
+        assert_eq!(limits(53), (17, 15, f64::EPSILON / 2.0, 16_777_216.0));
+        assert_eq!(limits(64), (20, 18, 2f64.powi(-64), 1_073_741_824.0));
+        assert_eq!(limits(113), (35, 33, 2f64.powi(-113), 2f64.powi(54)));
+    }
 }

@@ -23,25 +23,22 @@ impl Evaluation<'_> {
         &mut self,
         expr: &CStr,
         x: Option<&Raw>,
-    ) -> Result<(Operand, i16), i16> {
+    ) -> Result<(Operand, u16), i16> {
         // Scratch space is private to this evaluation, even on a failed step.
         self.stack.action_len = 0;
         let expr = expr.to_bytes();
-        let err = checked(expr, self.effects, self.max_length, |op, i, dx| {
+        checked(expr, self.effects, self.max_length, |op, i, dx| {
             step::<N>(self.machine, self.stack, op, dx, x)?;
             if let Some(trace) = self.trace {
-                if let Some((value, index)) = self.stack.peek(false) {
+                if let Some((value, depth)) = self.stack.top() {
                     unsafe {
-                        trace(expr.as_ptr(), i + 1, &value, index);
+                        trace(expr.as_ptr(), i + 1, &value, (depth - 1) as i16);
                     }
                 }
             }
             Ok(())
-        });
-        if err != 0 {
-            return Err(err);
-        }
-        self.stack.peek(true).ok_or(-17)
+        })?;
+        Ok(self.stack.peek())
     }
 }
 
@@ -57,10 +54,10 @@ pub unsafe extern "C" fn ries_eval(
 ) -> i16 {
     let expr = CStr::from_ptr(expr.cast());
     match native_precision!(ctx.machine, N, ctx.evaluate::<N>(expr, None)) {
-        Ok((v, i)) => {
+        Ok((v, depth)) => {
             *out = v;
             if !index.is_null() {
-                *index = i;
+                *index = (depth - 1) as i16;
             }
             0
         }
@@ -73,40 +70,38 @@ fn checked(
     effects: &[u8; 256],
     max_length: usize,
     mut run: impl FnMut(u8, usize, bool) -> Result<(), i16>,
-) -> i16 {
+) -> Result<(), i16> {
     let derivatives = expr.contains(&b'x');
     let (mut depth, mut saved, mut actions) = (0usize, 0usize, 0usize);
     for (position, &op) in expr.iter().enumerate() {
         if position >= max_length {
-            return -13; // expression too long
+            return Err(-13); // expression too long
         }
         let (pops, pushes) = match effects[usize::from(op)] {
             b'0' => (0, 0),
             b'a' => (0, 1),
             b'b' => (1, 1),
             b'c' => (2, 1),
-            _ => return -15, // unknown stack effect
+            _ => return Err(-15), // unknown stack effect
         };
         if depth < pops {
-            return -17; // stack underflow
+            return Err(-17); // stack underflow
         }
         depth = depth - pops + pushes;
         if depth > max_length.div_ceil(2) {
-            return -16; // stack overflow
+            return Err(-16); // stack overflow
         }
         saved += pops;
         actions += pops + pushes;
         if saved >= max_length || actions > max_length * 2 {
-            return -14; // undo storage exhausted
+            return Err(-14); // undo storage exhausted
         }
-        if let Err(err) = run(op, position, derivatives) {
-            return err;
-        }
+        run(op, position, derivatives)?;
     }
     if depth == 0 {
-        -17
+        Err(-17)
     } else {
-        0
+        Ok(())
     }
 }
 
@@ -133,7 +128,9 @@ mod tests {
                 assert_eq!(i, calls.len());
                 calls.push(i32::from(contains_x));
                 Ok(())
-            });
+            })
+            .err()
+            .unwrap_or(0);
             assert_eq!((status_actual, calls), (status, vec![dx; steps]), "{input}");
         }
     }
