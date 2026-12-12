@@ -111,3 +111,17 @@ fn symbol_tuples_reset_separators_and_read_the_full_weight() {
     }
     assert_eq!(equations[0], equations[1]);
 }
+
+#[cfg(unix)]
+#[test]
+fn large_anagram_counts_do_not_disable_digits() {
+    let out = command(&binary())
+        .args(["-l-3", "-Sx2+", "--numeric-anagram"])
+        .arg("2".repeat(32768))
+        .args(["-F0", "4"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("x = 22+"), "{text}");
+}
