@@ -12,7 +12,6 @@ extern "C" {
     static ries_max_elen: i16;
     static ries_math_details: Option<extern "C" fn()>;
     static mut machine: Machine;
-    fn init_machine();
     fn ries_debug_machine();
 }
 
@@ -22,18 +21,31 @@ pub(crate) static mut ries_inputs: Inputs = Inputs::EMPTY;
 pub(crate) static mut g_trig_scale_text: *const c_char = std::ptr::null();
 
 // Borrow the native state only for one option in the single-threaded parser.
-pub(crate) unsafe fn with_inputs<T>(apply: impl FnOnce(&mut Inputs, &Machine) -> T) -> T {
+pub(crate) unsafe fn with_inputs<T>(apply: impl FnOnce(&mut Inputs, &mut Machine) -> T) -> T {
     let inputs = &raw mut ries_inputs;
-    let native = &raw const machine;
-    apply(&mut *inputs, &*native)
+    let native = &raw mut machine;
+    apply(&mut *inputs, &mut *native)
 }
 
 pub unsafe fn initialize() {
-    with_inputs(Inputs::initialize);
+    with_inputs(|inputs, m| inputs.initialize(m));
 }
 
 pub unsafe fn finish() {
-    init_machine();
+    with_inputs(|inputs, m| {
+        m.configure(
+            inputs,
+            [
+                g_restrict_subexpr,
+                g_restrict_exponents,
+                g_restrict_trig_args,
+            ],
+            g_got_target != 0,
+            k_sig_loss,
+            debug_flags[b'r' as usize] != 0,
+        );
+        g_targ_tags = m.x_tag;
+    });
     if debug_flags[b'z' as usize] != 0 {
         ries_debug_machine();
     }

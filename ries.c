@@ -3015,7 +3015,6 @@ extern struct { union ries_raw target, minimum, maximum, scale, cycles; } ries_i
 #define g_max_equ_val (ries_inputs.maximum.v)
 #define k_sincos_arg_scale (ries_inputs.scale.v)
 #define k_sincos_max_arg (ries_inputs.cycles.v)
-extern ries_tgs g_targ_tags;
 
 extern sym_attr_block sym_attrs[SYMBOL_RANGE];
 extern b001 g_no_cv_simplify;
@@ -3028,11 +3027,11 @@ extern ries_tgs g_restrict_trig_args;
 extern b001 g_explicit_multiply; /* Always show '*' symbol for multiplication */
 
 
-ries_val k_pi = (ries_val)3.14159265358979323846264338327950288419716L;
+#define k_pi (machine.constants[2].v)
 
 /* Constants that parametrize functions */
 
-b001 g_trig_scale_default;
+
 
 extern ries_dif k_precision_ulp, k_min_best_match;
 extern ries_dif k_max_match_dist; /* Default is to scale by 0.01 of the target
@@ -3500,35 +3499,12 @@ struct ries_machine machine = {
 #ifdef RIES_PLATFORM_MATH
   .math = native_math, .angle_slope = angle_slope,
 #endif
-  .native_bytes = sizeof(ries_val),
 #if defined(RIES_NATIVE_F64)
   .format = (sizeof(ries_val) == sizeof(double))
 #elif defined(RIES_NATIVE_X87)
   .format = 2
 #endif
 };
-extern int g_got_target;
-
-void init_machine(void)
-{
-  union ries_raw target = {.v = g_target};
-  machine.constants[3].v = k_sincos_arg_scale;
-  machine.constants[4].v = k_sincos_max_arg;
-  machine.constants[5].v = (ries_val)0.99999L;
-  machine.constants[6].v = (ries_val)-0.367879441171442321595523770161460867445811L; /* -1/e */
-  machine.x=&g_target; machine.x_tag=&g_targ_tags;
-  machine.exp_restrict=g_restrict_exponents; machine.trig_restrict=g_restrict_trig_args;
-  machine.default_scale = k_sincos_arg_scale == k_pi;
-  machine.trace=!!debug_r;
-  g_targ_tags = ries_init_constants(&machine, g_got_target ? &target : NULL,
-                                    g_restrict_subexpr, k_sig_loss);
-  k_pi = machine.constants[2].v;
-  k_sincos_arg_scale = machine.constants[3].v;
-  g_trig_scale_default = machine.default_scale;
-}
-
-
-
 #define TS_ALLOC_L EXPR_ALLOC
 #define TS_ALLOC_R (EXPR_ALLOC*4)
 

@@ -104,7 +104,7 @@ pub unsafe fn prepare(program: *const c_char) -> Option<bool> {
     symbols::check_integer_mode(target.too_large);
     if shifted {
         k_max_match_dist = half_unit;
-        g_targ_tags = g_targ_tags.min(symbols::RATIONAL);
+        with_inputs(|_, m| m.x_tag = m.x_tag.min(symbols::RATIONAL));
         if g_wide_output == 0 {
             g_relative_x = 0;
         }
