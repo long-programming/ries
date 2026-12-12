@@ -1,9 +1,7 @@
 //! Decode raw argv bytes and profile operands in command order.
 use crate::profile::{default_path, Profile};
-use std::{
-    ffi::{c_char, c_int, CStr, CString},
-    ptr, slice,
-};
+use std::ffi::{c_int, CStr, CString};
+use std::iter::Peekable;
 
 #[derive(Clone, Copy)]
 pub enum OptionId {
@@ -75,7 +73,7 @@ pub enum OptionId {
 }
 use OptionId::*;
 
-type Arg = *mut c_char;
+type Frame = Peekable<Box<dyn Iterator<Item = CString>>>;
 const MAX_FILE_DEPTH: usize = 27;
 
 enum Operands {
@@ -147,165 +145,130 @@ fn classify(name: &[u8]) -> (OptionId, Operands) {
     }
 }
 
-unsafe fn format(value: Arg) -> c_int {
-    if *value == 0 {
+fn format(value: &CStr) -> c_int {
+    if value.is_empty() {
         return 3;
     }
-    let mut end = ptr::null_mut();
-    let n = libc::strtol(value, &mut end, 10);
-    if end != value
-        && (0..=3).contains(&n)
-        && CStr::from_ptr(end)
-            .to_bytes()
-            .iter()
-            .all(|&c| matches!(c, b' ' | 9..=13))
-    {
-        n as c_int
-    } else {
-        -1
-    }
+    value
+        .to_str()
+        .ok()
+        .and_then(|s| {
+            s.trim_matches(|c| matches!(c, ' ' | '\t'..='\r'))
+                .parse()
+                .ok()
+        })
+        .filter(|n| (0..=3).contains(n))
+        .unwrap_or(-1)
 }
 
 pub struct Command {
     pub option: OptionId,
-    pub spelling: Arg,
-    pub value: Arg,
-    pub count: usize,
-    pub words: *const Arg,
+    pub spelling: CString,
+    pub value: Option<CString>,
+    pub words: Vec<CString>,
     pub modifier: c_int,
     pub separator: u8,
     pub number: f64,
 }
 
+fn word(s: &CString) -> bool {
+    !s.as_bytes().is_empty() && !s.as_bytes().starts_with(b"-")
+}
+
 impl Command {
-    fn new(option: OptionId, spelling: Arg) -> Self {
+    fn new(option: OptionId, spelling: CString) -> Self {
         Self {
             option,
             spelling,
-            value: ptr::null_mut(),
-            count: 0,
-            words: ptr::null(),
+            value: None,
+            words: Vec::new(),
             modifier: 0,
-            separator: 0,
+            separator: b' ',
             number: 0.0,
         }
     }
 
-    fn profile_error(option: OptionId, path: Arg) -> Self {
-        Self {
-            value: path,
-            modifier: MAX_FILE_DEPTH as c_int,
-            ..Self::new(option, ptr::null_mut())
-        }
-    }
-}
-
-// argv or an owned Profile supplies each frame. The pointed-to arrays and
-// strings retain their addresses until the CLI is freed.
-struct Frame {
-    next: *const Arg,
-    len: usize,
-}
-
-impl Frame {
-    fn take(&mut self, n: usize) -> &[Arg] {
-        assert!(n <= self.len);
-        let words = unsafe { slice::from_raw_parts(self.next, n) };
-        self.next = self.next.wrapping_add(n);
-        self.len -= n;
-        words
-    }
-
-    fn pop(&mut self) -> Option<Arg> {
-        if self.len == 0 {
-            None
-        } else {
-            Some(self.take(1)[0])
-        }
-    }
-
-    fn words(&self) -> &[Arg] {
-        unsafe { slice::from_raw_parts(self.next, self.len) }
-    }
-
-    unsafe fn decode(&mut self, spelling: Arg, name: &[u8]) -> Command {
-        let (option, arity) = classify(name);
-        let is_word = |p: &Arg| **p != 0 && **p != b'-' as c_char;
-        let count = match arity {
-            Operands::Next | Operands::Number => usize::from(self.len != 0),
-            Operands::Word => usize::from(self.words().first().is_some_and(is_word)),
-            Operands::Words => self.words().iter().take_while(|p| is_word(p)).count(),
-            _ => 0,
+    fn decode(spelling: CString, frame: &mut Frame) -> Self {
+        let (option, arity) = classify(spelling.as_bytes());
+        let mut cmd = Self::new(option, spelling);
+        let name = cmd.spelling.as_bytes();
+        cmd.value = match arity {
+            Operands::Next | Operands::Number => frame.next(),
+            Operands::Word => frame.next_if(word),
+            Operands::Attached | Operands::AttachedNumber => {
+                Some(CString::new(&name[2..]).unwrap())
+            }
+            Operands::Words | Operands::None => None,
         };
-        let words = self.take(count);
-        let value = if matches!(arity, Operands::Attached | Operands::AttachedNumber) {
-            spelling.add(2)
-        } else {
-            words.first().copied().unwrap_or(ptr::null_mut())
-        };
-        let mut number: f64 = 0.0;
-        if matches!(arity, Operands::Number | Operands::AttachedNumber)
-            && (value.is_null()
-                || libc::sscanf(value, c"%lf".as_ptr(), &mut number as *mut f64) != 1)
-        {
-            let error = match option {
-                MaxMatches if name == b"-n" => InsufficientMatches,
-                MaxMatches => InvalidMaxMatches,
-                Level => InvalidLevel,
-                MemoryAbortThreshold => InvalidMemoryThreshold,
-                _ => InvalidNumber,
-            };
-            return Command::new(error, spelling);
+        if matches!(arity, Operands::Words) && matches!(option, FindExpression | EvalExpression) {
+            while let Some(arg) = frame.next_if(word) {
+                cmd.words.push(arg);
+                if cmd.words.len() > crate::settings::MAX_FIND_EXPR {
+                    break;
+                }
+            }
         }
-        if matches!(option, MaxMatches) && (number < 1.0 || number.is_nan()) {
-            return Command::new(InsufficientMatches, spelling);
+        if matches!(arity, Operands::Number | Operands::AttachedNumber) {
+            // Match upstream's numeric prefix and hexadecimal option syntax.
+            let valid = cmd.value.as_ref().is_some_and(|s| unsafe {
+                libc::sscanf(s.as_ptr(), c"%lf".as_ptr(), &mut cmd.number as *mut f64) == 1
+            });
+            if !valid {
+                cmd.option = match option {
+                    MaxMatches if name == b"-n" => InsufficientMatches,
+                    MaxMatches => InvalidMaxMatches,
+                    Level => InvalidLevel,
+                    MemoryAbortThreshold => InvalidMemoryThreshold,
+                    _ => InvalidNumber,
+                };
+                return cmd;
+            }
         }
-        let modifier = match option {
-            Format => format(value),
-            CanonReduction if !value.is_null() => {
-                CStr::from_ptr(value).to_bytes().iter().fold(0, |mask, c| {
-                    mask | match c {
-                        b'n' => 1,
-                        b'r' => 2,
-                        b'5' => 4,
-                        b'2' => 8,
-                        _ => 0,
-                    }
-                })
+        if matches!(option, MaxMatches) && (cmd.number < 1.0 || cmd.number.is_nan()) {
+            cmd.option = InsufficientMatches;
+        }
+        cmd.modifier = match option {
+            Format => format(cmd.value.as_deref().unwrap()),
+            CanonReduction => {
+                cmd.value
+                    .as_deref()
+                    .unwrap_or(c"")
+                    .to_bytes()
+                    .iter()
+                    .fold(0, |mask, c| {
+                        mask | match c {
+                            b'n' => 1,
+                            b'r' => 2,
+                            b'5' => 4,
+                            b'2' => 8,
+                            _ => 0,
+                        }
+                    })
             }
             _ => c_int::from(name.get(2) == Some(&b'e')),
         };
-        Command {
-            value,
-            number,
-            modifier,
-            count,
-            words: words.as_ptr(),
-            ..Command::new(option, spelling)
-        }
+        cmd
     }
 }
 
-// A multi-word option can yield multiple native updates. Decode one at a time
-// so a later error cannot change previously applied settings.
+// Multi-word symbol options take effect in order, up to the first error.
 struct SymbolOptions {
     kind: OptionId,
-    words: Frame,
     separator: u8,
 }
 
 impl SymbolOptions {
-    unsafe fn next(&mut self) -> Option<Command> {
-        while let Some(word) = self.words.pop() {
-            let bytes = CStr::from_ptr(word).to_bytes();
+    fn next(&mut self, frame: &mut Frame) -> Option<Command> {
+        while let Some(word) = frame.next_if(word) {
+            let bytes = word.as_bytes();
             if matches!(self.kind, SymbolNames) {
                 match bytes {
                     [b':', symbol, b':', marker] if symbol == marker && self.separator == b' ' => {
                         self.separator = *marker;
                     }
-                    [b':', symbol, b':', ..] => {
+                    [b':', symbol, b':', name @ ..] => {
                         return Some(Command {
-                            value: word.add(3),
+                            value: Some(CString::new(name).unwrap()),
                             modifier: (*symbol).into(),
                             separator: self.separator,
                             ..Command::new(RenameSymbol, word)
@@ -323,7 +286,7 @@ impl SymbolOptions {
                 };
                 return Some(Command {
                     modifier: (*symbol).into(),
-                    number: libc::strtod(word, ptr::null_mut()),
+                    number: unsafe { libc::strtod(word.as_ptr(), std::ptr::null_mut()) },
                     ..Command::new(ReweightSymbol, word)
                 });
             }
@@ -334,110 +297,98 @@ impl SymbolOptions {
 
 pub struct Cli {
     frames: Vec<Frame>,
-    profiles: Vec<Profile>,
     symbols: Option<SymbolOptions>,
     default: Option<CString>,
-    initial: Option<Arg>,
+    initial: Option<CString>,
 }
 
 impl Cli {
-    fn default_arg(&self) -> Option<Arg> {
-        self.default.as_ref().map(|s| s.as_ptr().cast_mut())
-    }
-
-    unsafe fn include(&mut self, file: Arg) -> Option<Command> {
-        if file.is_null() {
-            return Some(Command::profile_error(MissingInclude, file));
-        }
-        if *file == 0 {
-            return Some(Command::profile_error(EmptyInclude, file));
-        }
-        match Profile::load(CStr::from_ptr(file)) {
-            Ok(profile) if profile.args.is_empty() => (),
-            Ok(profile) if self.frames.len() < MAX_FILE_DEPTH => {
-                self.frames.push(Frame {
-                    next: profile.args.as_ptr(),
-                    len: profile.args.len(),
-                });
-                self.profiles.push(profile);
-            }
-            Ok(_) => return Some(Command::profile_error(ProfileDepth, file)),
-            Err(1) => return Some(Command::profile_error(ProfileOpen, file)),
-            Err(_) => return Some(Command::profile_error(ProfileRead, file)),
-        }
-        None
-    }
-
-    /// # Safety
-    /// The argument array and its writable C strings must outlive this parser.
-    pub unsafe fn new(argv: &[Arg]) -> Self {
-        let mut root = Frame {
-            next: argv.as_ptr(),
-            len: argv.len(),
-        };
+    pub fn new(argv: impl Iterator<Item = CString> + 'static) -> Self {
+        let mut root: Frame = (Box::new(argv) as Box<dyn Iterator<Item = _>>).peekable();
         let default = default_path();
-        let initial = if root
-            .words()
-            .first()
-            .is_some_and(|p| CStr::from_ptr(*p).to_bytes() == b"-p")
-        {
-            root.pop();
+        let initial = if root.next_if(|s| s.as_bytes() == b"-p").is_some() {
             None
         } else {
-            default.as_ref().map(|s| s.as_ptr().cast_mut())
+            default.clone()
         };
         Self {
             frames: vec![root],
-            profiles: Vec::new(),
             symbols: None,
             default,
             initial,
         }
     }
 
-    /// # Safety
-    /// Keep the parser and its argument storage alive while using each command.
-    pub unsafe fn next_command(&mut self) -> Option<Command> {
+    fn include(&mut self, file: CString) -> Option<Command> {
+        let error = if file.as_bytes().is_empty() {
+            EmptyInclude
+        } else {
+            match Profile::load(&file) {
+                Ok(profile) => {
+                    let mut frame: Frame =
+                        (Box::new(profile) as Box<dyn Iterator<Item = _>>).peekable();
+                    frame.peek()?;
+                    if self.frames.len() < MAX_FILE_DEPTH {
+                        self.frames.push(frame);
+                        return None;
+                    }
+                    ProfileDepth
+                }
+                Err(1) => ProfileOpen,
+                Err(_) => ProfileRead,
+            }
+        };
+        Some(Command {
+            value: Some(file),
+            modifier: MAX_FILE_DEPTH as c_int,
+            ..Command::new(error, CString::default())
+        })
+    }
+}
+
+impl Iterator for Cli {
+    type Item = Command;
+    fn next(&mut self) -> Option<Command> {
         loop {
+            let frame = self.frames.last_mut()?;
             if let Some(symbols) = &mut self.symbols {
-                if let Some(command) = symbols.next() {
+                if let Some(command) = symbols.next(frame) {
                     return Some(command);
                 }
                 self.symbols = None;
             }
-            let frame = self.frames.last_mut()?;
-            let Some(spelling) = self.initial.take().or_else(|| frame.pop()) else {
+            let Some(spelling) = self.initial.take().or_else(|| frame.next()) else {
                 self.frames.pop();
                 continue;
             };
-            let name = CStr::from_ptr(spelling).to_bytes();
-            let file = match name {
+            let file = match spelling.as_bytes() {
                 b"--ries-arguments-end" => {
                     self.frames.pop();
                     continue;
                 }
                 b"-" => continue,
-                b"-p" => match self.default_arg() {
-                    Some(path) => path.add(2),
-                    None => return Some(Command::profile_error(MissingDefault, spelling)),
+                b"-p" => match &self.default {
+                    Some(path) => CString::new(&path.as_bytes()[2..]).unwrap(),
+                    None => return Some(Command::new(MissingDefault, spelling)),
                 },
-                b"--include" => frame.pop().unwrap_or(ptr::null_mut()),
-                [b'-', b'p', ..] => spelling.add(2),
+                b"--include" => match frame.next() {
+                    Some(path) => path,
+                    None => return Some(Command::new(MissingInclude, spelling)),
+                },
+                [b'-', b'p', path @ ..] => CString::new(path).unwrap(),
                 _ => {
-                    let mut command = frame.decode(spelling, name);
-                    if matches!(command.option, SymbolNames | SymbolWeights) && command.count != 0 {
+                    let mut command = Command::decode(spelling, frame);
+                    if matches!(command.option, SymbolNames | SymbolWeights)
+                        && frame.peek().is_some_and(word)
+                    {
                         self.symbols = Some(SymbolOptions {
                             kind: command.option,
-                            words: Frame {
-                                next: command.words,
-                                len: command.count,
-                            },
                             separator: b' ',
                         });
                         continue;
                     }
                     if matches!(command.option, Version) {
-                        command.value = self.default_arg().unwrap_or(ptr::null_mut());
+                        command.value = self.default.clone();
                     }
                     return Some(command);
                 }
@@ -464,6 +415,25 @@ pub fn enable_debug(flags: &mut [u8; 128], text: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_can_outlive_their_source_and_keep_raw_bytes() {
+        let mut commands = {
+            let args = [
+                c"-p",
+                c"--symbol-names",
+                c":x:\xff",
+                c"--eval-expression",
+                c"x2+",
+                c"x3+",
+            ];
+            Cli::new(args.into_iter().map(CStr::to_owned)).collect::<Vec<_>>()
+        };
+        assert_eq!(commands.len(), 2);
+        let eval = commands.pop().unwrap();
+        assert_eq!(eval.words, [c"x2+".to_owned(), c"x3+".to_owned()]);
+        assert_eq!(commands[0].value.as_deref(), Some(c"\xff"));
+    }
 
     #[test]
     fn debug_flags_accumulate_per_side_and_ignore_unknown_bytes() {

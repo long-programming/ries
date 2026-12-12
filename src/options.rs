@@ -3,7 +3,7 @@ use crate::cli::{enable_debug, Command, OptionId::*};
 use crate::search::emit;
 use crate::settings::*;
 use crate::symbols::MAX_NAME;
-use libc::{c_char, c_int, printf};
+use libc::{c_int, printf};
 use ries_verify::{Bound, Decimal, InputError};
 use std::ffi::CStr;
 use std::io::{self, Write};
@@ -69,12 +69,8 @@ impl Settings {
         self.usage(1);
     }
 
-    unsafe fn read_target(&mut self, spelling: *mut c_char) -> bool {
-        let Some(decimal) = CStr::from_ptr(spelling)
-            .to_str()
-            .ok()
-            .and_then(Decimal::parse)
-        else {
+    fn read_target(&mut self, spelling: &CStr) -> bool {
+        let Some(decimal) = spelling.to_str().ok().and_then(Decimal::parse) else {
             return false;
         };
         let Some(ulp) = self.inputs.read_target(&self.machine, decimal) else {
@@ -92,8 +88,8 @@ impl Settings {
     // Preserve argv bytes, including filenames outside UTF-8, on both streams.
     pub unsafe fn apply_option(&mut self, cmd: &Command) {
         let program = self.program.as_ptr();
-        let spelling = cmd.spelling;
-        let value = cmd.value;
+        let spelling = cmd.spelling.as_ptr();
+        let value = cmd.value.as_deref();
         let n = cmd.number;
         macro_rules! invalid {
             ($format:expr $(, $arg:expr)*) => {{
@@ -103,32 +99,29 @@ impl Settings {
         }
         match cmd.option {
             Target => {
-                if !self.read_target(spelling) {
+                if !self.read_target(&cmd.spelling) {
                     invalid!(c"%s: Invalid decimal target or unknown option '%s'\n\n", spelling);
                 }
-                self.target = Some(CStr::from_ptr(spelling).to_owned());
+                self.target = Some(cmd.spelling.clone());
             }
             Version => {
-                let profile = (!value.is_null()).then(|| CStr::from_ptr(value));
                 let precision = if cfg!(feature = "double") { "double" } else { "long double" };
                 ries_verify::print_version(precision, self.nominal_digits, self.usable_digits,
-                    i32::from(MAX_ELEN), profile, emit);
+                    i32::from(MAX_ELEN), value, emit);
                 std::process::exit(0);
             }
             ShowWork => self.debug[b's' as usize] = 1,
             Debug => {
-                enable_debug(&mut self.debug, CStr::from_ptr(value).to_bytes());
+                enable_debug(&mut self.debug, value.unwrap().to_bytes());
             }
             FindExpression | EvalExpression => {
-                if cmd.count == 0 {
+                if cmd.words.is_empty() {
                     invalid!(c"%s: %s should be followed by compact postfix expression(s).\n\n", spelling);
                 }
-                if cmd.count > MAX_FIND_EXPR - self.expressions.len() {
+                if cmd.words.len() > MAX_FIND_EXPR - self.expressions.len() {
                     invalid!(c"%s: %s takes at most %d arguments.\n", spelling, MAX_FIND_EXPR as c_int);
                 }
-                for &expr in std::slice::from_raw_parts(cmd.words, cmd.count) {
-                    self.expressions.push(CStr::from_ptr(expr).to_owned());
-                }
+                self.expressions.extend_from_slice(&cmd.words);
                 self.enable_output = false;
                 self.eval_expr |= matches!(cmd.option, EvalExpression);
             }
@@ -147,16 +140,16 @@ impl Settings {
                         c"Argument of trig functions will be scaled by %s\n",
                         c"%s: --trig-argument-scale must be between 0.0 and 100.0\n\n"),
                 };
-                if value.is_null() {
+                let Some(value) = value else {
                     invalid!(c"%s: %s should be followed by a numeric argument.\n\n", spelling);
-                }
-                match self.inputs.set(&self.machine, bound, CStr::from_ptr(value), self.usable_digits) {
+                };
+                match self.inputs.set(&self.machine, bound, value, self.usable_digits) {
                     Err(InputError::Number) => invalid!(c"%s: %s should be followed by a numeric argument.\n\n", spelling),
                     Err(InputError::Range) => invalid!(error),
                     Ok(mut text) => {
                         if matches!(cmd.option, TrigArgumentScale) {
-                        self.trig_scale = Some(CStr::from_ptr(value).to_owned());
-                    }
+                            self.trig_scale = Some(value.to_owned());
+                        }
                         text.push('\0');
                         printf(success.as_ptr(), text.as_ptr());
                     }
@@ -219,9 +212,9 @@ impl Settings {
             }
             RelativeRoots | AbsoluteRoots => self.relative_x = matches!(cmd.option, RelativeRoots),
             ProfileOpen | ProfileRead => {
-                let path = CStr::from_ptr(value).to_bytes();
+                let path = value.unwrap().to_bytes();
                 let mut stderr = io::stderr().lock();
-                let _ = stderr.write_all(CStr::from_ptr(program).to_bytes());
+                let _ = stderr.write_all(self.program.as_bytes());
                 let message = if matches!(cmd.option, ProfileOpen) {
                     [b": Could not open '".as_slice(),path,b"' or '",path,b".ries' for reading.\n\n\n"].concat()
                 } else {
@@ -233,7 +226,7 @@ impl Settings {
             }
             RenameSymbol | ReweightSymbol | InvalidSymbolName | InvalidSymbolWeight | SymbolNames | SymbolWeights => {
                 match cmd.option {
-                    RenameSymbol => printf(c"%s: Symbol name can be at most %d characters\n(I got '%s')\n".as_ptr(), program, MAX_NAME as c_int, value),
+                    RenameSymbol => printf(c"%s: Symbol name can be at most %d characters\n(I got '%s')\n".as_ptr(), program, MAX_NAME as c_int, value.unwrap().as_ptr()),
                     ReweightSymbol => printf(c"%s: Symbol weight may not be %f or less.\n".as_ptr(), program, 0.0f64),
                     InvalidSymbolName => printf(c"%s: --symbol-names argument syntax is :<sym>:name, for example\n  :-:deme   to set name of '-' to 'deme'\n  Instead I got '%s'\n".as_ptr(), program, spelling),
                     InvalidSymbolWeight => printf(c"%s: --symbol-weights argument syntax is NUMBER:<sym>, for example\n  12:^   to set weight of '^' to 12\n  Instead I got '%s'\n".as_ptr(), program, spelling),

@@ -435,12 +435,11 @@ impl Settings {
 mod tests {
     use super::*;
     fn parsed(args: &[&str]) -> Settings {
-        let mut storage: Vec<_> = args
+        let words: Vec<_> = args
             .iter()
-            .map(|arg| std::ffi::CString::new(*arg).unwrap().into_bytes_with_nul())
+            .map(|arg| std::ffi::CString::new(*arg).unwrap())
             .collect();
-        let argv: Vec<_> = storage.iter_mut().map(|s| s.as_mut_ptr().cast()).collect();
-        unsafe { crate::parse(&argv) }
+        crate::parse(words.into_iter())
     }
 
     #[test]

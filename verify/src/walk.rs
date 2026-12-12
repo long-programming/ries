@@ -260,7 +260,7 @@ impl Walker<'_, '_> {
     fn derivative(&self, dx: f64) {
         diag(format!(
             ", d/dx = {}",
-            number(dx, c"%.*g", self.matching.reports.digits as i32 - 8)
+            number(dx, self.matching.reports.digits as i32 - 8)
         ));
     }
 

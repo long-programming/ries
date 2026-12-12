@@ -1,4 +1,5 @@
 //! A postfix stack and an undo log, owned by each evaluator.
+use crate::report::{diag, short};
 use crate::scalar::{native_precision, Machine, Real};
 use std::mem::MaybeUninit;
 
@@ -77,25 +78,22 @@ impl<'a> Stack<'a> {
 
     #[cold]
     fn log(&self, action: &std::ffi::CStr, index: u16, v: &Operand, saved: Option<usize>) {
-        unsafe {
-            let m = self.trace.unwrap();
-            let value = native_precision!(m, N, N::load(v.value, m).double());
-            libc::printf(
-                c"%s %d %g (%g)%x".as_ptr(),
-                action.as_ptr(),
-                i32::from(index),
-                value,
-                v.dx,
-                i32::from(v.tag),
-            );
-            if action != c"peek" {
-                libc::printf(c" '%zu'".as_ptr(), self.action_len);
-            }
-            if let Some(n) = saved {
-                libc::printf(c" .%zu.".as_ptr(), n);
-            }
-            libc::putchar(10);
+        let m = self.trace.unwrap();
+        let value = native_precision!(m, N, N::load(v.value, m).double());
+        diag(format!(
+            "{} {index} {} ({}){:x}",
+            action.to_string_lossy(),
+            short(value),
+            short(v.dx),
+            v.tag
+        ));
+        if action != c"peek" {
+            diag(format!(" '{}'", self.action_len));
         }
+        if let Some(n) = saved {
+            diag(format!(" .{n}."));
+        }
+        diag("\n");
     }
 
     #[inline]
@@ -163,9 +161,7 @@ impl<'a> Stack<'a> {
         if self.trace.is_some() {
             for i in (start + 1..=self.action_len).rev() {
                 let push = usize::from(self.position(i).top) == i;
-                unsafe {
-                    libc::puts(if push { c"undo-push" } else { c"undo-pop" }.as_ptr());
-                }
+                diag(if push { "undo-push\n" } else { "undo-pop\n" });
             }
         }
         self.action_len = start;

@@ -157,9 +157,9 @@ impl Settings {
         self.allow(b"x", 1);
     }
 
-    pub unsafe fn apply_symbol(&mut self, command: &Command) -> bool {
+    pub fn apply_symbol(&mut self, command: &Command) -> bool {
         let full = MAX_ELEN;
-        let bytes = || CStr::from_ptr(command.value).to_bytes();
+        let bytes = || command.value.as_deref().unwrap().to_bytes();
         match command.option {
             RenameSymbol if bytes().len() <= MAX_NAME => {
                 let mut name = bytes().to_vec();
@@ -175,7 +175,7 @@ impl Settings {
                 self.symbols[command.modifier as usize].override_weight =
                     (weight + 0.5).floor() as i16;
             }
-            NumericAnagram if !command.value.is_null() => {
+            NumericAnagram if command.value.is_some() => {
                 self.anagram = true;
                 const DIGITS: &[u8] = b"123456789efprs";
                 self.allow(DIGITS, 0);

@@ -12,31 +12,31 @@ mod symbols;
 mod target;
 mod timing;
 use cli::Cli;
-use libc::{c_char, c_int};
+use libc::c_int;
 use settings::Settings;
+use std::ffi::CString;
 use std::process::ExitCode;
 
-// The program name and arguments must point to live, writable, NUL-terminated
-// strings during parsing. Settings owns all bytes retained from argv or profiles.
-unsafe fn parse(args: &[*mut c_char]) -> Settings {
-    let mut settings = Settings::new(std::ffi::CStr::from_ptr(args[0]));
-    if args.len() < 2 {
-        settings.missing_target();
+fn parse(mut args: impl Iterator<Item = CString> + 'static) -> Settings {
+    let program = args.next().unwrap_or_else(|| c"ries".to_owned());
+    let mut settings = Settings::new(&program);
+    let mut args = args.peekable();
+    if args.peek().is_none() {
+        unsafe { settings.missing_target() };
     }
-    let mut cli = Cli::new(&args[1..]);
-    while let Some(command) = cli.next_command() {
+    for command in Cli::new(args) {
         if !settings.apply(&command) && !settings.apply_symbol(&command) {
-            settings.apply_option(&command);
+            unsafe { settings.apply_option(&command) };
         }
     }
     settings
 }
 
-unsafe fn run(args: &[*mut c_char]) -> c_int {
+fn run(args: impl Iterator<Item = CString> + 'static) -> c_int {
     let mut settings = parse(args);
-    let registry = settings.finish();
+    let registry = unsafe { settings.finish() };
     if settings.show_symbols {
-        settings.show();
+        unsafe { settings.show() };
         return 0;
     }
     if settings.eval_expr && !settings.expressions.is_empty() {
@@ -44,7 +44,7 @@ unsafe fn run(args: &[*mut c_char]) -> c_int {
         return 0;
     }
     if settings.target.is_none() {
-        settings.missing_target();
+        unsafe { settings.missing_target() };
     }
     settings.search(&registry)
 }
@@ -52,19 +52,13 @@ unsafe fn run(args: &[*mut c_char]) -> c_int {
 #[cfg(unix)]
 fn main() -> ExitCode {
     use std::os::unix::ffi::OsStringExt;
-    let mut strings: Vec<_> = std::env::args_os()
-        .map(|arg| {
-            let mut bytes = arg.into_vec();
-            bytes.push(0);
-            bytes
-        })
-        .collect();
-    let args: Vec<_> = strings.iter_mut().map(|s| s.as_mut_ptr().cast()).collect();
-    ExitCode::from(unsafe { run(&args) } as u8)
+    let args = std::env::args_os().map(|arg| CString::new(arg.into_vec()).unwrap());
+    ExitCode::from(run(args) as u8)
 }
 
 #[cfg(windows)]
 fn main() -> ExitCode {
+    use std::ffi::{c_char, CStr};
     // RIES profile filenames use the executable's native narrow CRT encoding.
     extern "C" {
         fn __p___argc() -> *mut c_int;
@@ -73,6 +67,10 @@ fn main() -> ExitCode {
     unsafe {
         let args = *__p___argv();
         let count = *__p___argc();
-        ExitCode::from(run(std::slice::from_raw_parts(args, count as usize)) as u8)
+        let words = std::slice::from_raw_parts(args, count as usize)
+            .iter()
+            .map(|&arg| CStr::from_ptr(arg).to_owned())
+            .collect::<Vec<_>>();
+        ExitCode::from(run(words.into_iter()) as u8)
     }
 }

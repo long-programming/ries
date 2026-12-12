@@ -64,7 +64,7 @@ pub(crate) fn eval_step(
     line.extend(b" = ");
     line.extend(value.as_bytes());
     if dx != 0.0 {
-        write!(line, " (d/dx = {})", number(dx, c"%.*g", digits - 8)).unwrap();
+        write!(line, " (d/dx = {})", number(dx, digits - 8)).unwrap();
     }
     line.push(b' ');
     line.extend(tag(type_tag).as_bytes());
@@ -113,7 +113,7 @@ pub(crate) fn eval_result(
                 out,
                 "] = {}; d/dx = {} ",
                 render(v.value),
-                number(v.dx, c"%.*g", digits - 8)
+                number(v.dx, digits - 8)
             )
             .unwrap();
             out.extend(tag(v.tag.into()).as_bytes());
@@ -171,7 +171,7 @@ pub fn search_advice(
 ) {
     let mut out = Vec::new();
     if debug != 0 {
-        writeln!(out, "Level {} search complete.", number(level, c"%.*g", 0)).unwrap();
+        writeln!(out, "Level {} search complete.", number(level, 0)).unwrap();
     }
     if show != 0 {
         let next = (level + 1.0).floor() as i32;
@@ -215,7 +215,7 @@ pub(super) fn stop(p: &crate::Promotion, exact: bool, close: bool) -> bool {
         _ if restricted => "--min-match-distance 0 or --max-match-distance 0\n  was given.".into(),
         _ if close => format!(
             "best match is within {:>7} of target value.",
-            number(p.best, c"%.*g", 3)
+            number(p.best, 3)
         ),
         _ if limit && matches == 1 => "1 match was found.".into(),
         _ if limit => format!("{matches} matches were found."),

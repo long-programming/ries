@@ -45,7 +45,7 @@ impl Machine {
             native_precision!(self, N, {
                 let value = N::load(self.constants[i], self);
                 let check = N::load(expected, self);
-                let delta = crate::report::number((check - value).double(), c"%.*g", 6);
+                let delta = crate::report::number((check - value).double(), 6);
                 let show = |v| render(self, v, 100, 0, digits.clamp(1, 35));
                 let line = format!(
                     "init_num: k_{name} {} chk {} diff {delta}\n",
