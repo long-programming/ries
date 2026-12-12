@@ -52,10 +52,10 @@ impl Monitor {
 
 // The CLI is single-threaded. The counters cover the work since the last
 // full MiB of reservations. printf shares the rest of the CLI's output stream.
-#[no_mangle]
-static mut g_exec_calls: c_long = 0;
-#[no_mangle]
-static mut g_cv_calls: c_long = 0;
+#[allow(non_upper_case_globals)]
+pub(crate) static mut g_exec_calls: c_long = 0;
+#[allow(non_upper_case_globals)]
+pub(crate) static mut g_cv_calls: c_long = 0;
 
 pub unsafe fn monitor(bytes: usize, total: usize) {
     let kib = total.div_ceil(1024) as c_long;

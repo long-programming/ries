@@ -3,25 +3,37 @@
 use crate::index::{Expr, ExprIndex, NEAR};
 use crate::interpreter::Evaluation;
 use crate::messages::err_string;
-use crate::roots::{self, Print};
+use crate::roots;
 use crate::scalar::Real;
 use crate::stack::{Operand, Raw};
 use crate::Promotion;
 use libc::{printf, puts};
 use std::ffi::CStr;
 
-#[repr(C)]
 pub struct Matching<'a> {
     pub(super) eval: Evaluation<'a>,
     pub(super) reports: &'a mut Promotion<'a>,
     pub(super) margin: f64,
     vanished: f64,
     simplify: i32,
-    print: Print,
-    pub(super) trace_eval: crate::interpreter::Trace,
 }
 
-impl Matching<'_> {
+impl<'a> Matching<'a> {
+    pub fn new(
+        eval: Evaluation<'a>,
+        reports: &'a mut Promotion<'a>,
+        margin: f64,
+        vanished: f64,
+        simplify: bool,
+    ) -> Self {
+        Self {
+            eval,
+            reports,
+            margin,
+            vanished,
+            simplify: simplify.into(),
+        }
+    }
     // Every native record starts with the selected value followed by a double,
     // so at least 16 bytes are accessible even in the binary64 build. Raw can
     // hold the uninitialized padding of an extended value.
@@ -99,7 +111,7 @@ impl Matching<'_> {
         }
         let [mut l, mut r] =
             [lhs, rhs].map(|p| CStr::from_ptr(p.cast()).to_bytes_with_nul().to_vec());
-        let print = self.reports.trace(b'n').then_some(self.print);
+        let print = self.reports.trace(b'n').then_some(self.eval.nominal);
         let trace = self.reports.trace(b'Q');
         let result = match roots::refine::<N>(
             &mut self.eval,
@@ -126,7 +138,9 @@ impl Matching<'_> {
         let delta = (root - target).double();
         if self.reports.trace(b'q') {
             printf(c"root: ".as_ptr());
-            (self.print)(&result.value, 0);
+            self.eval
+                .machine
+                .print_value(result.value, self.eval.nominal, false);
             puts(c"".as_ptr());
             let dx = result.dx;
             if dx.abs() < self.vanished {

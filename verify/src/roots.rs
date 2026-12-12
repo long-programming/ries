@@ -8,7 +8,24 @@ use crate::{
 use libc::{printf, puts};
 use std::ffi::CStr;
 
-pub(crate) type Print = unsafe extern "C" fn(&Raw, i32);
+impl crate::Machine {
+    pub fn print_value(&self, value: Raw, nominal: i32, fixed: bool) {
+        let text = crate::scalar::native_precision!(
+            self,
+            N,
+            crate::format::render(self, N::load(value, self), 100, 0, nominal as usize)
+        );
+        unsafe {
+            printf(
+                c"%-*.*s".as_ptr(),
+                if fixed { nominal + 6 } else { 0 },
+                text.len() as i32,
+                text.as_ptr(),
+            );
+        }
+    }
+}
+
 type Rewrite = (
     &'static [u8],
     &'static [u8],
@@ -73,7 +90,7 @@ pub(crate) fn refine<N: Real>(
     rhs: &mut [u8],
     reduce: bool,
     trace: bool,
-    print: Option<Print>,
+    print: Option<i32>,
 ) -> Result<Operand, i16> {
     if !lhs.ends_with(&[0]) || !rhs.ends_with(&[0]) {
         return Err(-13);
@@ -93,6 +110,8 @@ pub(crate) fn refine<N: Real>(
     let lhs = CStr::from_bytes_until_nul(lhs).map_err(|_| -13_i16)?;
     let rhs = CStr::from_bytes_until_nul(rhs).map_err(|_| -13_i16)?;
     let m = eval.machine;
+    let print =
+        print.map(|digits| move |v: &Raw, fixed: i32| m.print_value(*v, digits, fixed != 0));
     let target = N::load(m.variable(), m);
     let mut evaluate = |expr: &CStr, x: N| {
         eval.evaluate::<N>(expr, Some(&x.pack()))

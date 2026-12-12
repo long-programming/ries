@@ -2969,7 +2969,7 @@ extern struct { union ries_raw target, minimum, maximum, scale, cycles; } ries_i
 
 extern sym_attr_block sym_attrs[SYMBOL_RANGE];
 extern b001 g_no_cv_simplify;
-uint8_t used_atan;
+
 
 extern ries_tgs g_restrict_subexpr;
 extern ries_tgs g_restrict_exponents;
@@ -3068,11 +3068,6 @@ void print_end(int exit_code);
 
 /* -------------- functions ----------------------------------------------- */
 
-
-void write_output(const uint8_t *text, size_t size)
-{
-  fwrite(text, 1, size, stdout);
-}
 
 #ifdef RIES_USE_SA_M64
 void (*const ries_math_details)(void) = msal_version_info;
@@ -3264,13 +3259,6 @@ void msal_test_spfg(void)
 
 #define dbl(x) ((double)(x))
 
-void ms_init(metastack *ms)
-{
-  ms->history[0] = (struct ries_position){0, 0};
-  ms->state = (struct ries_stack) { ms->values, ms->history, 0,
-                       MS_STK_MAX, MS_UV_MAX, MS_UNDO_MAX, debug_m ? &machine : NULL };
-}
-
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Sources and notes related to special functions and their algorithms.
@@ -3417,119 +3405,6 @@ struct ries_machine machine = {
   .format = 2
 #endif
 };
-#define TS_ALLOC_R (EXPR_ALLOC*4)
-
-/* Each unary adds at most four bytes, each binary eight including parentheses.
-   A binary also needs another atom, so five bytes per input symbol suffice. */
-#define INFIX_CAP(n) (5 * (n) + 1)
-#define DISPLAY_CAP(n) (MAX_SYM_NAME_LEN * INFIX_CAP(n) + 1)
-
-extern const struct ries_display_symbols display_symbols;
-
-static void format_infix(symbol *expr, char *out, size_t capacity)
-{
-  uint8_t flags = ries_print_infix(expr, &display_symbols,
-      g_explicit_multiply, out, capacity,
-      debug_p ? write_output : NULL, MAX_ELEN);
-  used_atan |= flags;
-}
-
-/* complexity simply adds up the complexity scores (weights) in an
-   expression. */
-s16 complexity(symbol * expr)
-{
-  symbol sym;
-  s16 comp;
-
-  comp = 0;
-  while((sym = *expr++)) {
-    comp = (s16) (comp + sym_attrs[sym].sa_wgt);
-  }
-  return comp;
-}
-
-/* Only the optional diagnostic formatting crosses back into C. */
-static void trace_eval(const symbol *expr, size_t len, const struct ries_operand *v, s16 index)
-{
-  symbol prefix[EXPR_ALLOC];
-  char display[DISPLAY_CAP(MAX_ELEN)], value[100] = {0};
-  memcpy(prefix, expr, len);
-  prefix[len] = 0;
-  format_infix(prefix, display, sizeof(display));
-  if (debug_m) printf("peek %d %g (%g)%x\n", index, dbl(v->value.v), v->dx, v->tag);
-  ries_spfg(value, sizeof(value), 0, k_nominal_digits, v->value.v);
-  ries_print_eval_step(display, value, v->dx, v->tag, k_usable_digits, debug_N, write_output);
-}
-
-static struct ries_evaluation evaluation(metastack *ms, int show)
-{
-  ms_init(ms);
-  return (struct ries_evaluation){ &machine, &ms->state, display_symbols.effects,
-                                   MAX_ELEN, show || debug_N ? trace_eval : NULL };
-}
-
-s16 eval(symbol *expr, ries_val *val, ries_dif *dx, ries_tgs *tags, s16 *sptr, s16 show_work)
-{
-  metastack ms;
-  struct ries_evaluation ctx = evaluation(&ms, show_work);
-  struct ries_operand result = {0};
-  s16 err = ries_eval(&ctx, expr, &result, sptr);
-  if (val) *val = result.value.v;
-  if (dx) *dx = result.dx;
-  if (tags) *tags = result.tag;
-  return err;
-}
-
-static void print_newton_value(const union ries_raw *v, int fixed)
-{
-  if (fixed) spff(k_nominal_digits, v->v);
-  else spfg(k_nominal_digits, v->v);
-}
-
-static struct ries_matching matching;
-
-static void init_search_storage(void *reports)
-{
-  static metastack scratch;
-  matching = (struct ries_matching) {
-    evaluation(&scratch, 0), reports, k_min_best_match, k_vanished_dx,
-    !g_no_cv_simplify, print_newton_value, trace_eval
-  };
-}
-
-void print_index_value(const union ries_raw *value, double dx, const symbol *sym, size_t ordinal)
-{
-  printf("%8zu %10s {%3d} = ", ordinal, sym, complexity((symbol *)sym));
-  spff(k_nominal_digits, value->v);
-  if (dx) printf(", dx = %.*g", k_usable_digits - 8, dx);
-  printf("\n");
-}
-
-extern int g_canon_ops;
-
-static void allocation_failure(void)
-{
-  fprintf(stderr, "%s: Out of memory\n", g_argv0);
-  print_end(1);
-}
-
-/* Called once by the search driver. Matching has a separate evaluation stack. */
-struct ries_engine ries_search_engine(void)
-{
-  static metastack ms;
-  ms_init(&ms);
-  return (struct ries_engine) {
-    {
-      { .v = g_min_equ_val }, { .v = g_max_equ_val }, p_ovr, k_vanished_dx,
-      g_restrict_subexpr, g_canon_ops, g_num_find_expr, 0, debug_flags,
-      debug_M ? &g_exec_calls : NULL, debug_M ? &g_cv_calls : NULL,
-      g_find_expr, k_nominal_digits, allocation_failure
-    },
-    &machine, &ms.state, value_index, &matching
-  };
-}
-
-
 void ries_engine_begin(void)
 {
   /* Check the native compiler's arithmetic before any search or parsing. */
@@ -3560,47 +3435,3 @@ void ries_engine_begin(void)
 #ifdef _WIN32
 void ries_windows_arguments(int *count, char ***args) { *count = __argc; *args = __argv; }
 #endif
-
-void ries_evaluate_argument(symbol *expr)
-{
-  char value[100] = {0};
-  ries_val v;
-  ries_dif dx = 0;
-  ries_tgs tag = 0;
-  s16 sp = 0, err;
-  int cost = 0;
-  if (strchr((const char *)expr, 'x')) ries_spfg(value, sizeof(value), 0, k_usable_digits, g_target);
-  ries_eval_heading(expr, value, k_usable_digits, write_output);
-  err = eval(expr, &v, &dx, &tag, &sp, 1);
-  if (!err && sp == 0) {
-    ries_spfg(value, sizeof(value), 0, k_usable_digits, v);
-    cost = complexity(expr);
-  }
-  ries_eval_result(expr, value, dx, tag, err, sp, cost, k_usable_digits, write_output);
-}
-
-void ries_prepare_search(void *reports)
-{
-#ifdef RIES_USE_SA_M64
-  /* Test of new Lambert W function in msal_math64.c */
-  if (debug_z) {
-# ifdef RIES_VAL_LDBL
-    msal_test_lambertl();
-# else
-    msal_test_lambert();
-# endif
-    msal_test_gamma();
-    msal_test_spfg();
-  }
-#endif
-
-  init_search_storage(reports);
-}
-
-/*
-    ries.c
-    RIES -- Find Algebraic Equations, Given Their Solution
-    Copyright (C) 2000-2026 Robert P. Munafo
-
-    See copyright notice at beginning of this file.
- */

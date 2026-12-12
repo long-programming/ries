@@ -14,7 +14,6 @@ use std::{process::ExitCode, ptr};
 
 extern "C" {
     fn ries_engine_begin();
-    fn ries_evaluate_argument(expression: *mut u8);
 }
 
 // Some native operations exit immediately. Release loaded profiles on those
@@ -49,9 +48,7 @@ unsafe fn run(args: &[*mut c_char]) -> c_int {
         return 0;
     }
     if settings::g_eval_expr != 0 && settings::g_num_find_expr > 0 {
-        for i in 0..settings::g_num_find_expr as usize {
-            ries_evaluate_argument(settings::g_find_expr[i]);
-        }
+        search::evaluate();
         return 0;
     }
     if settings::g_got_target == 0 {

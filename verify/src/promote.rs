@@ -2,7 +2,7 @@
 //! duplicate history. A less costly representation of a tie consumes no match.
 use crate::{
     display, format,
-    interpreter::{Evaluation, Trace},
+    interpreter::Evaluation,
     messages,
     report::{self, Output},
     scalar::Real,
@@ -174,7 +174,6 @@ impl Promotion<'_> {
         original: [&CStr; 2],
         delta: f64,
         newton: bool,
-        trace: Trace,
     ) {
         let show = self.trace(b's');
         if self.solve && (self.trace(b'S') || show) {
@@ -186,7 +185,7 @@ impl Promotion<'_> {
         if show || b"Nmr".iter().any(|&op| self.trace(op)) {
             let prev = eval.trace;
             if show {
-                eval.trace = Some(trace);
+                eval.trace = true;
             }
             for expr in original {
                 let _ = eval.evaluate::<N>(expr, None);
@@ -305,7 +304,7 @@ impl crate::matching::Matching<'_> {
                 return false;
             }
         }
-        p.explain::<N>(eval, original, delta, newton, self.trace_eval);
+        p.explain::<N>(eval, original, delta, newton);
         if keep_all && p.solve && v.history.contains(solved_key[0], solved_key[1]) {
             p.duplicate(2, lhs, rhs);
             return false;

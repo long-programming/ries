@@ -1,6 +1,5 @@
 //! Format the last complete postfix term, including the top of a partial evaluation stack.
 use std::ffi::{c_char, CStr};
-use std::ptr;
 
 const REV_SUB: u8 = 1;
 const REV_DIV: u8 = 2;
@@ -208,36 +207,6 @@ impl Infix<'_> {
         }
         Term { op, text }
     }
-}
-
-// The caller supplies initialized C strings in the symbol table and a writable
-// output buffer of the specified capacity for native diagnostics.
-#[no_mangle]
-pub unsafe extern "C" fn ries_print_infix(
-    input: *const c_char,
-    symbols: &Symbols,
-    explicit_multiply: i32,
-    out: *mut u8,
-    capacity: usize,
-    trace: Option<Trace>,
-    limit: usize,
-) -> u8 {
-    let expr = CStr::from_ptr(input).to_bytes();
-    let result = render(
-        expr,
-        symbols,
-        2,
-        explicit_multiply != 0,
-        capacity,
-        trace,
-        limit,
-    );
-    if capacity > 0 {
-        let n = result.text.len().min(capacity - 1);
-        ptr::copy_nonoverlapping(result.text.as_ptr(), out, n);
-        *out.add(n) = 0;
-    }
-    result.atan_flags
 }
 
 #[derive(Default)]

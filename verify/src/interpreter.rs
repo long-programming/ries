@@ -7,18 +7,80 @@ use crate::{
 };
 use std::ffi::CStr;
 
-pub(super) type Trace = unsafe extern "C" fn(*const u8, usize, &Operand, i16);
+use crate::{display, format, messages, report::Output, Symbols};
+use std::cell::Cell;
 
-#[repr(C)]
 pub struct Evaluation<'a> {
     pub machine: &'a Machine,
-    stack: &'a mut Stack,
-    effects: &'a [u8; 256],
-    max_length: usize,
-    pub trace: Option<Trace>,
+    pub stack: Stack<'a>,
+    pub symbols: &'a Symbols,
+    pub max_length: usize,
+    pub trace: bool,
+    pub debug: &'a [u8; 128],
+    pub multiply: bool,
+    pub nominal: i32,
+    pub digits: i32,
+    pub atan: &'a Cell<u8>,
+    pub emit: Output,
 }
 
 impl Evaluation<'_> {
+    #[cold]
+    fn show_step<N: Real>(&self, prefix: &[u8]) {
+        if self.stack.top().is_none() {
+            return;
+        }
+        let rendered = unsafe {
+            display::render(
+                prefix,
+                self.symbols,
+                2,
+                self.multiply,
+                usize::MAX,
+                (self.debug[b'p' as usize] != 0).then_some(self.emit),
+                self.max_length,
+            )
+        };
+        self.atan.set(self.atan.get() | rendered.atan_flags);
+        let (v, _) = self.stack.peek();
+        let text = format::render(
+            self.machine,
+            N::load(v.value, self.machine),
+            100,
+            0,
+            self.nominal as usize,
+        );
+        messages::eval_step(
+            &rendered.text,
+            &text,
+            v.dx,
+            v.tag.into(),
+            self.digits,
+            self.debug[b'N' as usize] != 0,
+            self.emit,
+        );
+    }
+
+    pub fn argument(&mut self, expr: &CStr, cost: i16) {
+        let m = self.machine;
+        let digits = self.digits;
+        let render = |raw| {
+            native_precision!(
+                m,
+                N,
+                format::render(m, N::load(raw, m), 100, 0, digits as usize)
+            )
+        };
+        let bytes = expr.to_bytes();
+        let x = if bytes.contains(&b'x') {
+            render(m.variable())
+        } else {
+            String::new()
+        };
+        messages::eval_heading(bytes, &x, self.digits, self.emit);
+        let result = native_precision!(m, N, self.evaluate::<N>(expr, None));
+        messages::eval_result(bytes, result, cost, self.digits, self.emit, render);
+    }
     pub fn evaluate<N: Real>(
         &mut self,
         expr: &CStr,
@@ -27,41 +89,14 @@ impl Evaluation<'_> {
         // Scratch space is private to this evaluation, even on a failed step.
         self.stack.action_len = 0;
         let expr = expr.to_bytes();
-        checked(expr, self.effects, self.max_length, |op, i, dx| {
-            step::<N>(self.machine, self.stack, op, dx, x)?;
-            if let Some(trace) = self.trace {
-                if let Some((value, depth)) = self.stack.top() {
-                    unsafe {
-                        trace(expr.as_ptr(), i + 1, &value, (depth - 1) as i16);
-                    }
-                }
+        checked(expr, &self.symbols.effects, self.max_length, |op, i, dx| {
+            step::<N>(self.machine, &mut self.stack, op, dx, x)?;
+            if self.trace {
+                self.show_step::<N>(&expr[..=i]);
             }
             Ok(())
         })?;
         Ok(self.stack.peek())
-    }
-}
-
-/// # Safety
-/// The expression is NUL terminated, the evaluation stack is exclusive,
-/// and index, when non-null, points to writable storage.
-#[no_mangle]
-pub unsafe extern "C" fn ries_eval(
-    ctx: &mut Evaluation,
-    expr: *const u8,
-    out: &mut Operand,
-    index: *mut i16,
-) -> i16 {
-    let expr = CStr::from_ptr(expr.cast());
-    match native_precision!(ctx.machine, N, ctx.evaluate::<N>(expr, None)) {
-        Ok((v, depth)) => {
-            *out = v;
-            if !index.is_null() {
-                *index = (depth - 1) as i16;
-            }
-            0
-        }
-        Err(err) => err,
     }
 }
 
