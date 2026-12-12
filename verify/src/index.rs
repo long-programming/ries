@@ -404,6 +404,39 @@ mod tests {
     }
 
     #[test]
+    fn full_arena_accepts_duplicates_and_retries_after_a_budget_stop() {
+        // Each block fits one aligned record. No additional page is needed.
+        let mut index =
+            unsafe { Box::from_raw(ries_index_new(compare, 16, 16, 32, usize::MAX, &mut 0)) };
+        let mut insert = |mut key: i32, budget| unsafe {
+            let mut result = std::mem::MaybeUninit::uninit();
+            let status = ries_index_insert(
+                &mut *index,
+                0.0,
+                ptr::from_mut(&mut key).cast(),
+                size_of::<i32>(),
+                budget,
+                result.as_mut_ptr(),
+            );
+            (status, result.assume_init())
+        };
+        let (status, first) = insert(1, usize::MAX);
+        assert_eq!(status, 1);
+        assert_eq!(first.stored.addr() % 16, 0);
+        let (status, duplicate) = insert(1, 0);
+        assert_eq!(status, 0);
+        assert_eq!(duplicate.near[0], first.stored);
+        assert_eq!(duplicate.reserved, first.reserved);
+        let (status, failed) = insert(2, 31);
+        assert_eq!(status, -2);
+        assert_eq!(failed.reserved, first.reserved);
+        let (status, second) = insert(2, 32);
+        assert_eq!(status, 1);
+        assert_eq!(second.near[0], first.stored);
+        assert_eq!(second.reserved, first.reserved + 32);
+    }
+
+    #[test]
     fn neighborhoods_and_duplicates_across_splits() {
         // Force many native values to share a hint, including across leaf and
         // internal separators. Compare every answer with a fully ordered map.
