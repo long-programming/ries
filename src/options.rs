@@ -16,18 +16,36 @@ extern "C" {
 
 #[no_mangle]
 pub(crate) static mut ries_inputs: Inputs = Inputs::EMPTY;
-#[no_mangle]
-static mut g_trig_scale_text: *const c_char = std::ptr::null();
+#[allow(non_upper_case_globals)]
+pub(crate) static mut g_trig_scale_text: *const c_char = std::ptr::null();
 
 // Borrow the native state only for one option in the single-threaded parser.
-unsafe fn with_inputs<T>(apply: impl FnOnce(&mut Inputs, &Machine) -> T) -> T {
+pub(crate) unsafe fn with_inputs<T>(apply: impl FnOnce(&mut Inputs, &mut Machine) -> T) -> T {
     let inputs = &raw mut ries_inputs;
-    let native = &raw const machine;
-    apply(&mut *inputs, &*native)
+    let native = &raw mut machine;
+    apply(&mut *inputs, &mut *native)
 }
 
 pub unsafe fn initialize() {
-    with_inputs(Inputs::initialize);
+    with_inputs(|inputs, m| inputs.initialize(m));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn init_machine() {
+    with_inputs(|inputs, m| {
+        m.configure(
+            inputs,
+            [
+                g_restrict_subexpr,
+                g_restrict_exponents,
+                g_restrict_trig_args,
+            ],
+            g_got_target != 0,
+            k_sig_loss,
+            debug_flags[b'r' as usize] != 0,
+        );
+        g_targ_tags = m.x_tag;
+    });
 }
 
 pub unsafe fn pi_units() {

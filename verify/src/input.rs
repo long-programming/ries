@@ -27,6 +27,46 @@ fn scan(m: &Machine, text: &CStr) -> Option<Raw> {
     (count == 1).then_some(raw)
 }
 
+impl Machine {
+    pub fn configure(
+        &mut self,
+        inputs: &mut Inputs,
+        restrictions: [i16; 3],
+        has_target: bool,
+        loss: f64,
+        trace: bool,
+    ) {
+        let [class, exp, trig] = restrictions;
+        self.x = inputs.target;
+        self.exp_restrict = exp;
+        self.trig_restrict = trig;
+        self.trace = u8::from(trace);
+        self.constants[3] = inputs.scale;
+        self.constants[4] = inputs.cycles;
+        self.constants[5] = scan(self, c"0.99999").unwrap();
+        self.constants[6] = scan(self, c"-0.367879441171442321595523770161460867445811").unwrap();
+        let pi = scan(self, c"3.14159265358979323846264338327950288419716").unwrap();
+        native_precision!(self, N, {
+            self.default_scale = u8::from(N::load(self.constants[3], self) == N::load(pi, self));
+            self.x_tag = crate::operations::init_constants::<N>(
+                self,
+                has_target.then_some(&inputs.target),
+                class,
+                loss,
+            );
+        });
+        inputs.scale = self.constants[3];
+    }
+}
+
+pub struct Target {
+    pub digits: String,
+    pub value: f64,
+    pub magnitude: i32,
+    pub too_large: bool,
+    pub pi_units: bool,
+}
+
 impl Inputs {
     const ZERO: Raw = Raw([MaybeUninit::new(0); 16]);
     pub const EMPTY: Self = Self {
@@ -79,6 +119,39 @@ impl Inputs {
             } else {
                 0.
             })
+        })
+    }
+
+    // Keep all tests near representable boundaries in the search precision.
+    // The displayed value and -i cutoff use the unshifted target.
+    pub fn shift(&mut self, m: &mut Machine, half: f64, max_int: f64, precision: i32) -> Target {
+        let result = native_precision!(m, N, {
+            let num = |x| N::new(x, m);
+            let original = N::load(self.target, m);
+            let offset = num(half);
+            let center = original + if original < num(0.) { -offset } else { offset };
+            self.target = center.pack();
+            Target {
+                digits: render(m, original, 100, 0, precision.clamp(1, 35) as usize),
+                value: center.double(),
+                magnitude: i32::from(center.abs() > num(1.)) - i32::from(center.abs() < num(0.25)),
+                too_large: original.abs() > num(max_int),
+                pi_units: N::load(self.scale, m) == N::load(m.constants[2], m),
+            }
+        });
+        m.x = self.target;
+        result
+    }
+
+    pub fn limits(&self, m: &Machine, margin: f64, distance: f64) -> (bool, bool, bool) {
+        native_precision!(m, N, {
+            let num = |x| N::new(x, m);
+            let x = N::load(self.target, m);
+            (
+                num(margin) >= num(1.) / x.abs(),
+                num(x.double().abs()) / num(margin) >= num(1e15),
+                num(distance) < num(0.001) * x,
+            )
         })
     }
 
