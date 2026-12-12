@@ -3,14 +3,6 @@ use libc::{c_long, printf};
 use ries_verify::Counters;
 use std::time::Instant;
 
-thread_local! {
-    static START: Instant = Instant::now();
-}
-
-pub fn ries_elapsed() -> f64 {
-    START.with(|time| time.elapsed().as_secs_f64())
-}
-
 #[derive(Default)]
 pub(crate) struct Monitor {
     bytes: usize,
@@ -49,6 +41,7 @@ impl Monitor {
     // Each interval accounts for at least one MiB of new reservations.
     pub fn update(
         &mut self,
+        start: Instant,
         calls: &Counters,
         threshold: f64,
         minimum: f64,
@@ -60,7 +53,7 @@ impl Monitor {
         if self.bytes < 1024 * 1024 {
             return false;
         }
-        let now = ries_elapsed();
+        let now = start.elapsed().as_secs_f64();
         let rate = (now - self.last_time) * 1.0e6 / self.bytes as f64;
         self.last_time = now;
         self.bytes = 0;

@@ -13,38 +13,40 @@ mod target;
 mod timing;
 use cli::Cli;
 use libc::{c_char, c_int};
-use search::print_end;
+use settings::Settings;
 use std::process::ExitCode;
 
-unsafe fn run(args: &[*mut c_char]) -> c_int {
-    timing::ries_elapsed();
-    settings::initialize_precision();
-    settings::g_argv0 = args[0];
+// The program name and arguments must point to live, writable, NUL-terminated
+// strings during parsing. Settings owns all bytes retained from argv or profiles.
+unsafe fn parse(args: &[*mut c_char]) -> Settings {
+    let mut settings = Settings::new(std::ffi::CStr::from_ptr(args[0]));
     if args.len() < 2 {
-        options::missing_target(args[0]);
+        settings.missing_target();
     }
-    options::initialize();
-    symbols::initialize();
-    // Keep the profile buffers alive while the search borrows their strings.
     let mut cli = Cli::new(&args[1..]);
     while let Some(command) = cli.next_command() {
-        if !settings::apply(&command) && !symbols::apply(&command) {
-            options::apply(&command, args[0]);
+        if !settings.apply(&command) && !settings.apply_symbol(&command) {
+            settings.apply_option(&command);
         }
     }
-    options::finish();
-    if settings::g_show_ss != 0 {
-        symbols::show();
+    settings
+}
+
+unsafe fn run(args: &[*mut c_char]) -> c_int {
+    let mut settings = parse(args);
+    let registry = settings.finish();
+    if settings.show_symbols {
+        settings.show();
         return 0;
     }
-    if settings::g_eval_expr != 0 && settings::g_num_find_expr > 0 {
-        search::evaluate(&symbols::display(&cli));
+    if settings.eval_expr && !settings.expressions.is_empty() {
+        settings.evaluate();
         return 0;
     }
-    if settings::g_got_target == 0 {
-        options::missing_target(args[0]);
+    if settings.target.is_none() {
+        settings.missing_target();
     }
-    search::run(args[0], &symbols::display(&cli))
+    settings.search(&registry)
 }
 
 #[cfg(unix)]
