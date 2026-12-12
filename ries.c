@@ -3150,26 +3150,11 @@ typedef struct metastack {
    and even more if a larger number of expressions is searched.
 */
 typedef struct pe {
-  s16    cplx;              /* complexity of this partial-expression */
-  s16    elen;              /* number of symbols, e.g. 2 */
-  symbol sym[EXPR_ALLOC];   /* the symbols, e.g. "p6" */
-  s16    pe_rminw[EXPR_ALLOC]; /* remaining minimum weight */
-  s16    pe_rmaxw[EXPR_ALLOC]; /* remaining maximum weight */
+  s16 cplx, elen;
+  symbol *sym;
 } pe;
 
-/* A "form" is a pseudo-expression consisting only of A's, B's and C's. The
-   A's, B's and C's represent the three types of symbols that make up
-   real expressions. Before real expressions are generated, RIES first
-   determines what sequences of type-A, type-B and type-C symbols will
-   constitute legal expressions. (It's easier to describe what an illegal
-   expression is: It's an expression that causes the stack to underflow
-   by executing an operation without enough operands, or an expression
-   that leaves extra stuff on the stack when it's done.) */
-typedef struct form {
-  s16 flen;
-  const symbol *sym;
-  const s16 *arg1;
-} form;
+
 
 static uint32_t rule_masks[SYMBOL_RANGE];
 
@@ -3178,8 +3163,7 @@ typedef struct sym_attr_block {
   s16    sa_wgt;     /* for scoring */
   s16    preempt_weight;
   s16    sa_alwd;    /* Number of symbols allowed in each expression */
-  s16    sa_ct;      /* used in ge.2() to keep track of how many symbols
-                        are in expression; part of -O option. */
+
   const char * defn; /* symbol definition for legend */
   const char * desc; /* Used for -S (show symbolset) option */
   s16    def_needed;
@@ -3285,17 +3269,7 @@ s16 n_csym;
 s16 g_c_minw;        /* minimum weight of seft 'c' symbols */
 s16 g_c_maxw;        /* maximum weight of seft 'c' symbols */
 
-/* Keep each mask in the same order as its configured symbol list. */
-static struct {
-  const symbol *list;
-  const s16 *count;
-  struct ries_symbol_filter filter;
-  uint32_t exhausted;
-} alphabet[] = {
-  { .list = g_asym, .count = &n_asym },
-  { .list = g_bsym, .count = &n_bsym },
-  { .list = g_csym, .count = &n_csym }
-};
+static struct ries_symbol_filter alphabet[3];
 
 s16 s_minw;        /* minimum weight of any symbol */
 
@@ -3585,11 +3559,10 @@ int check_match(expr * lhs, expr * rhs);
 void check_exact_match(expr * it, ries_dif new_dx, pe *ex);
 s16 bt_insert(ries_val x, ries_dif dx, pe *ex, s16 * res1);
 s16 canonval(pe * bpe, metastack * ms, ries_val *p_x, ries_dif *p_dx,
-  ries_tgs *p_tg, s16 * muc_ptr, s16 using_x);
+  ries_tgs *p_tg, s16 * muc_ptr, s16 using_x, const s16 *used);
 void decanon(metastack * ms, s16 muc);
 
-stats_count ge_2(form *base, pe *bpe, s16 e_minw, s16 e_maxw,
-                 metastack *ms, s16 using_x);
+
 
 
 void add_symbol(symbol sym, const char *name_forth, const char *name_infix,
@@ -6622,8 +6595,7 @@ s16 canonval(
   ries_dif *p_dx,   /* Derivative */
   ries_tgs *p_tg,   /* tags */
   s16 *muc_ptr,   /* Metastack undo count */
-  s16 using_x     /* Nonzero if we're currently generating expressions
-                     for the LHS tree. */
+  s16 using_x, const s16 *used
  )
 {
   s16 muc = 0;
@@ -6649,7 +6621,7 @@ s16 canonval(
   }
 
   if ((g_canon_ops & CANONVAL_NEGATE)
-    && (sym_attrs['n'].sa_ct < sym_attrs['n'].sa_alwd)
+    && (used['n'] < sym_attrs['n'].sa_alwd)
     && (x < 0.0) && (ip < MAX_ELEN))
   {
     /* Negate */
@@ -6668,7 +6640,7 @@ s16 canonval(
   }
 
   if ((g_canon_ops & CANONVAL_RECIPROCAL)
-    && (sym_attrs['r'].sa_ct < sym_attrs['r'].sa_alwd)
+    && (used['r'] < sym_attrs['r'].sa_alwd)
     && (x*x < 1.0) /* faster way to test if (fabs(x) < 1.0) */
     && (ip < MAX_ELEN))
   {
@@ -6688,8 +6660,8 @@ s16 canonval(
   }
 
   if ((g_canon_ops & CANONVAL_DIV2)
-    && (sym_attrs['/'].sa_ct < sym_attrs['/'].sa_alwd)
-    && (sym_attrs['2'].sa_ct < sym_attrs['2'].sa_alwd)
+    && (used['/'] < sym_attrs['/'].sa_alwd)
+    && (used['2'] < sym_attrs['2'].sa_alwd)
     && (x*x >= 4.0) /* faster way to test if (fabs(x) >= 2.0) */
     && (ip+1 < MAX_ELEN))
   {
@@ -6715,8 +6687,8 @@ s16 canonval(
   }
 
   if ((g_canon_ops & CANONVAL_MUL2)
-    && (sym_attrs['*'].sa_ct < sym_attrs['*'].sa_alwd)
-    && (sym_attrs['2'].sa_ct < sym_attrs['2'].sa_alwd)
+    && (used['*'] < sym_attrs['*'].sa_alwd)
+    && (used['2'] < sym_attrs['2'].sa_alwd)
     && (x*x < 1.0) /* faster way to test if (fabs(x) < 1.0) */
     && (ip+1 < MAX_ELEN))
   {
@@ -6757,63 +6729,29 @@ void decanon(metastack * ms, s16 muc)
   }
 }
 
-/* Called only with a nonempty mask. */
-static unsigned first_symbol(uint32_t mask)
+struct native_walk {
+  metastack ms;
+  s16 lhs, len;
+};
+
+static void undo_prefix(void *context, s16 n)
 {
-#if defined(__GNUC__) || defined(__clang__)
-  return (unsigned)__builtin_ctz(mask);
-#else
-  unsigned i = 0;
-  while (!(mask & 1)) { mask >>= 1; i++; }
-  return i;
-#endif
+  struct native_walk *walk = context;
+  while (n--) ms_undo(&walk->ms);
 }
 
-/* ge_2 is the core code for generating expressions from a form.
-
-   base -----bpe-----
-        comp elen syms
-   ab   0    0    -
-   ab   10   1    1
-   ab   17   2    1l
-   ab   17   2    1n
-   ab   13   1    2
-   ab   20   2    2r
-   ab   20   2    2q
-   ab   20   2    2l
-*/
-
-stats_count ge_2(
-         form *base,
-         pe *bpe,
-         s16 e_minw, s16 e_maxw,
-         metastack *ms,
-         s16 using_x  /* Nonzero if we're currently generating expressions
-                         for the LHS tree. */
- )
+/* A rejected or completed prefix undoes its own numeric operations. A live
+   prefix returns the number to undo after Rust has explored its children. */
+static s16 evaluate_prefix(void *context, symbol *expr, s16 ip, s16 weight, const s16 *used)
 {
-  symbol seft, sym;
-  const symbol *syms;
-  s16    ns;
-  s16    in_cpx;  /* Complexity of input partial expression */
-  s16    rminw, rmaxw;
-  s16    ip;
-  stats_count n;
-  s16    muc;     /* metastack undo count */
-  ries_val curtop; ries_dif ctdx; ries_tgs cttg;
-  s16    err;
-  s16    cur_sp;
-
-  n = 0; muc = 0;
-
-  ip = bpe->elen;
-
-  /* ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' "
-                         Exec symbol and handle errors
-   On entry, ge.2() usually has a symbol that was just added by the parent
-   instance of ge.2(). We start by exec'ing this symbol, then return if any
-   type of error happened.
-   ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " */
+  struct native_walk *walk = context;
+  metastack *ms = &walk->ms;
+  pe partial = {weight, ip, expr};
+  pe *bpe = &partial;
+  s16 using_x = walk->lhs, muc = 0, err, cur_sp;
+  ries_val curtop;
+  ries_dif ctdx;
+  ries_tgs cttg;
 
   if (ip > 0) {
     if (debug_M) { g_exec_calls++; }
@@ -6826,7 +6764,7 @@ stats_count ge_2(
         printf("prune partial exec error [%s) got %d\n", bpe->sym, err);
       }
       while(muc) { ms_undo(ms); muc--; }
-      return 0;
+      return -1;
     }
 
     /* Now find out what the current value on the stack is */
@@ -6844,7 +6782,7 @@ stats_count ge_2(
       }
       while(muc) { ms_undo(ms); muc--; }
       prune_count += 1.0;
-      return 0;
+      return -1;
     }
 
     /* Prune non-integer subexpressions if the -i option was given. */
@@ -6859,7 +6797,7 @@ stats_count ge_2(
         }
         while(muc) { ms_undo(ms); muc--; }
         prune_count += 1.0;
-        return 0;
+        return -1;
       }
     }
 
@@ -6878,7 +6816,7 @@ stats_count ge_2(
       }
       while(muc) { ms_undo(ms); muc--; }
       prune_count += 1.0;
-      return 0;
+      return -1;
     }
 
     /* %%% here we could do a bt_find to search for the value curtop, and
@@ -6902,7 +6840,7 @@ stats_count ge_2(
       }
       while(muc) { ms_undo(ms); muc--; }
       prune_count += 1.0;
-      return 0;
+      return -1;
     }
 
     /* ignore any LHS partial-expressions with nonzero but very small
@@ -6928,7 +6866,7 @@ stats_count ge_2(
         }
         while(muc) { ms_undo(ms); muc--; }
         prune_count += 1.0;
-        return 0;
+        return -1;
       }
 
       /* Ignore complete LHS expressions with zero derivative (tautology
@@ -6947,7 +6885,7 @@ stats_count ge_2(
         }
         while(muc) { ms_undo(ms); muc--; }
         prune_count += 1.0;
-        return 0;
+        return -1;
       }
     } /* End of "if (using_x)" */
   } /* End of "if (ip > 0)" */
@@ -6958,7 +6896,7 @@ stats_count ge_2(
    it in the database.
    ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " */
 
-  if (ip >= base->flen) {
+  if (ip == walk->len) {
     s16 res1;
     /* it's now as long as it can get. */
 
@@ -6993,7 +6931,7 @@ stats_count ge_2(
       }
       while(muc) { ms_undo(ms); muc--; }
       prune_count += 1.0;
-      return 0;
+      return -1;
     } else if (curtop < g_min_equ_val) {
       if (debug_B & g_dbg_side) {
         printf("prune equval [%s) = ", bpe->sym);
@@ -7002,7 +6940,7 @@ stats_count ge_2(
       }
       while(muc) { ms_undo(ms); muc--; }
       prune_count += 1.0;
-      return 0;
+      return -1;
     } else if (curtop > g_max_equ_val) {
       if (debug_B & g_dbg_side) {
         printf("prune equval [%s) = ", bpe->sym);
@@ -7011,20 +6949,20 @@ stats_count ge_2(
       }
       while(muc) { ms_undo(ms); muc--; }
       prune_count += 1.0;
-      return 0;
+      return -1;
     } else {
       s16 uc; /* Metastack undo count for canonval operation */
       s16 oip;
       oip = bpe->elen;
       /* Bring value into canonical range */
-      err = canonval(bpe, ms, &curtop, &ctdx, &cttg, &uc, using_x);
+      err = canonval(bpe, ms, &curtop, &ctdx, &cttg, &uc, using_x, used);
       if (err) {
         if (debug_G & g_dbg_side) {
           bpe->sym[ip] = 0;
           printf("prune canonval exec error [%s) got %d\n", bpe->sym, err);
         }
         while(uc) { ms_undo(ms); uc--; }
-        return 0; /* Don't count this as a valid generated expression. */
+        return -1; /* Don't count this as a valid generated expression. */
       }
       /* Looks good so far, now try to insert in tree */
       bpe->sym[bpe->elen] = 0; /* Needed by bt.insert */
@@ -7063,123 +7001,20 @@ stats_count ge_2(
 
     /* undo stack manipulation and return */
     while(muc) { ms_undo(ms); muc--; }
-    return 1; /* We generated 1 item */
-  } /* End of "if (ip >= base->flen)" */
-
-  /* ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' "
-                         Generate and add the next symbol(s)
-   We reach here if we have an incomplete expression. This is also the first
-   code executed in the case where there is no expression yet (initial call
-   from ge.1())
-   ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " */
-
-  /* get seft and comp */
-  seft = base->sym[ip];
-  in_cpx = bpe->cplx;
-
-  const int kind = seft - 'a';
-  syms = alphabet[kind].list;
-  ns = *alphabet[kind].count;
-
-  /* find out how much weight might be added to complete this expression.
-  these stats were pre-computed at the start of the form (by ge.1) */
-  rminw = bpe->pe_rminw[ip+1];
-  rmaxw = bpe->pe_rmaxw[ip+1];
-
-  /* ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' "
-                            Prune pattern recognition
-   Here we look at the recentmost few symbols and match them against all
-   the special patterns used for pruning.
-   ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " */
-
-  uint32_t atts = ries_prefix_attrs(base->sym, bpe->sym, ip, base->arg1[ip],
-                                    !using_x, debug_H & g_dbg_side);
-
-  /* ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' "
-                            Symbol-append loop
-   Rust selects eligible symbols for this prefix. Visit their low bits first
-   to keep the registration order, including the order of equally good matches.
-   ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " ' " */
-
-  bpe->elen = (s16)(ip + 1);
-  const struct ries_symbol_filter *group = &alphabet[kind].filter;
-  const uint32_t exhausted = alphabet[kind].exhausted;
-  struct ries_selection selection = ries_select(group, e_minw - rmaxw - in_cpx,
-      e_maxw - rminw - in_cpx, atts, exhausted, using_x && !ip);
-  int trace = (debug_I | debug_J | debug_K | debug_L) & g_dbg_side;
-  /* The trace also visits rejected symbols to print their first pruning reason. */
-  uint32_t visit = trace ? group->all : selection.eligible;
-  int rejected = ns;
-  if (debug_I & g_dbg_side) { printf("%d symbols to try.\n", ns); }
-  while (visit) {
-    unsigned index = first_symbol(visit);
-    uint32_t bit = UINT32_C(1) << index;
-    visit &= visit - 1;
-    sym = syms[index];
-    s16 t_cpx = (s16)(in_cpx + sym_attrs[sym].sa_wgt);
-    if (trace) {
-      if (debug_I & g_dbg_side) {
-        bpe->sym[ip] = 0;
-        printf("trying [%s) . '%c' {%d}:\n", bpe->sym, sym, t_cpx);
-      }
-      if (!(selection.eligible & bit)) {
-        if (selection.heavy & bit) {
-          if (debug_J & g_dbg_side) {
-            printf("prune complexity {%d} + rminw[%d] {%d} > e_maxw {%d}\n",
-                   t_cpx, ip+1, rminw, e_maxw);
-          }
-        } else if (selection.light & bit) {
-          if (debug_J & g_dbg_side) {
-            printf("prune complexity {%d} + rmaxw[%d] {%d} < e_minw {%d}\n",
-                   t_cpx, ip+1, rmaxw, e_minw);
-          }
-        } else if (selection.forbidden & bit) {
-          if (debug_K & g_dbg_side) {
-            printf("prune on symbol rules: ");
-            if (ip > 2) putchar(bpe->sym[ip-3]);
-            if (ip > 1) putchar(bpe->sym[ip-2]);
-            if (ip > 0) putchar(bpe->sym[ip-1]);
-            printf(":%c atts %x & mask %x == %x reject\n", sym, atts,
-                   rule_masks[sym], atts & rule_masks[sym]);
-          }
-        } else if (using_x && !ip && sym != 'x') {
-          if (debug_K & g_dbg_side) printf("prune LHS must start with 'x'\n");
-        } else if (debug_L & g_dbg_side) {
-          printf("prune symcount[%c]\n", sym);
-        }
-        continue;
-      }
-    }
-    rejected--;
-    bpe->sym[ip] = sym;
-    bpe->cplx = t_cpx;
-    if (++sym_attrs[sym].sa_ct == sym_attrs[sym].sa_alwd) {
-      alphabet[kind].exhausted = exhausted | bit;
-    }
-    n += ge_2(base, bpe, e_minw, e_maxw, ms, using_x);
-    alphabet[kind].exhausted = exhausted;
-    sym_attrs[sym].sa_ct--;
+    return -2; /* Completed expression. */
   }
-  prune_count += rejected;
-
-  /* undo the damage */
-  bpe->elen = ip;
-  bpe->cplx = in_cpx;
-
-  /* we're done with the IR's of this opcode */
-  while(muc) { ms_undo(ms); muc--; }
-
-  return n;
-} /* End of ge.2 */
+  return muc;
+}
 
 /* Rust owns form enumeration. These views are valid for this callback. */
 static void expand_form(const struct form_search *cfg, const symbol *shape,
     const s16 *arg1, s16 len, s16 min, s16 max)
 {
-  form base = {len, shape, arg1};
-  pe bpe;
-  metastack ms;
-  bpe.elen = bpe.cplx = 0;
+  struct native_walk walk;
+  symbol scratch[EXPR_ALLOC] = {0};
+  s16 min_remaining[EXPR_ALLOC], max_remaining[EXPR_ALLOC];
+  walk.lhs = cfg->using_x;
+  walk.len = len;
   if (debug_t) {
     printf("ge_1 on form {%s}\n", shape);
     printf("%3d >= %3d <= {%s} <= %3d >= %3d\n", cfg->high, min, shape, max, cfg->low);
@@ -7188,19 +7023,25 @@ static void expand_form(const struct form_search *cfg, const symbol *shape,
     printf("setting up rminw and rmaxw arrays for form [%s] (length %d):\n", shape, len);
     printf("  position %d (no sym): rminw[%d] = 0, rmaxw[%d] = 0.\n", len, len, len);
   }
-  bpe.pe_rminw[len] = bpe.pe_rmaxw[len] = 0;
+  min_remaining[len] = max_remaining[len] = 0;
   for (int i = len - 1; i >= 0; i--) {
     const s16 *weight = cfg->weight[shape[i] - 'a'];
-    bpe.pe_rminw[i] = (s16)(bpe.pe_rminw[i+1] + weight[0]);
-    bpe.pe_rmaxw[i] = (s16)(bpe.pe_rmaxw[i+1] + weight[1]);
+    min_remaining[i] = (s16)(min_remaining[i+1] + weight[0]);
+    max_remaining[i] = (s16)(max_remaining[i+1] + weight[1]);
     if (debug_u) {
       printf("  position %d, seft %c:  rminw[%d] = %d, rmaxw[%d] = %d.\n",
-             i, shape[i], i, bpe.pe_rminw[i], i, bpe.pe_rmaxw[i]);
+             i, shape[i], i, min_remaining[i], i, max_remaining[i]);
     }
   }
-  ms_init(&ms);
+  ms_init(&walk.ms);
   long start = insert_count;
-  stats_count n = ge_2(&base, &bpe, cfg->low, cfg->high, &ms, cfg->using_x);
+  uint8_t trace = !!(debug_H & g_dbg_side) | (!!(debug_I & g_dbg_side) << 1) |
+      (!!(debug_J & g_dbg_side) << 2) | (!!(debug_K & g_dbg_side) << 3) |
+      (!!(debug_L & g_dbg_side) << 4);
+  struct ries_walk plan = {shape, arg1, min_remaining, max_remaining, len,
+                           cfg->low, cfg->high, cfg->using_x, trace};
+  stats_count n = ries_expand(&plan, alphabet, scratch, EXPR_ALLOC, &prune_count,
+                              &walk, evaluate_prefix, undo_prefix);
   if (debug_v) {
     printf("form %s generated %ld expressions", shape, (long)n);
     if (insert_count > start) printf(" and inserted %ld", insert_count - start);
@@ -7567,7 +7408,7 @@ void init2(void)
   printf("  MAX_ELEN == %d, TS_ALLOC_L == %d, TS_ALLOC_R == %d\n",
       ((int) MAX_ELEN), ((int) TS_ALLOC_L), ((int) TS_ALLOC_R));
     printf("  sizeof(sym_attr_block) == %d\n", (int) sizeof(sym_attr_block));
-    printf("  sizeof(form) == %d\n", (int) sizeof(form));
+    printf("  sizeof(struct ries_walk) == %d\n", (int) sizeof(struct ries_walk));
     printf("  sizeof(pe) == %d\n", (int) sizeof(pe));
     printf("  sizeof(metastack) == %d\n", (int) sizeof(metastack));
     printf("  sizeof(expr) == %d\n", (int) sizeof(expr));
@@ -7788,7 +7629,6 @@ void init2(void)
 
   /* This init is for ge_2. */
   for(i=0; i<SYMBOL_RANGE; i++) {
-    sym_attrs[i].sa_ct = 0;
   }
 
   /* calculate "overflow" (really roundoff error) limits */
@@ -8735,13 +8575,13 @@ int ries_engine_search(void)
 #endif
 
   /* generate and print solutions */
+  const symbol *lists[] = {g_asym, g_bsym, g_csym};
+  const int sizes[] = {n_asym, n_bsym, n_csym};
   for (int kind = 0; kind < 3; kind++) {
-    for (int i = 0; i < *alphabet[kind].count; i++) {
-      symbol sym = alphabet[kind].list[i];
-      uint32_t bit = UINT32_C(1) << i;
-      ries_filter_add(&alphabet[kind].filter, bit, sym,
-                      sym_attrs[sym].sa_wgt, rule_masks[sym]);
-      if (sym_attrs[sym].sa_alwd <= 0) { alphabet[kind].exhausted |= bit; }
+    for (int i = 0; i < sizes[kind]; i++) {
+      symbol op = lists[kind][i];
+      ries_filter_add(&alphabet[kind], UINT32_C(1) << i, op, sym_attrs[op].sa_wgt,
+                      sym_attrs[op].sa_alwd, rule_masks[op]);
     }
   }
   init_search_storage();
