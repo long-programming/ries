@@ -13,6 +13,7 @@ mod format;
 mod forms;
 mod history;
 mod index;
+mod input;
 mod interpreter;
 mod matching;
 mod messages;
@@ -31,9 +32,11 @@ mod walk;
 pub use decimal::Decimal;
 pub use eval::eval;
 use eval::{eval_with_angles, Angles};
+pub use input::{Bound, InputError, Inputs};
 pub use messages::{search_advice, search_exhausted};
-pub use report::print_progress;
+pub use report::{print_help, print_progress, print_version};
 use rug::Float;
+pub use scalar::Machine;
 
 pub struct Verifier {
     history: history::History,

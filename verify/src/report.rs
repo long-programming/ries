@@ -276,8 +276,7 @@ pub fn print_progress(generated: f64, seconds: f64, emit: Output) {
     emit(msg.as_ptr(), msg.len());
 }
 
-#[no_mangle]
-pub extern "C" fn ries_print_help(emit: Output) {
+pub fn print_help(emit: Output) {
     let text = b"Usage:
   ries [options] target-value
 
@@ -298,14 +297,12 @@ There are many more options; get the full manual at mrob.com/ries
     emit(text.as_ptr(), text.len());
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn ries_print_version(
-    version: *const c_char,
-    precision: *const c_char,
+pub fn print_version(
+    precision: &str,
     nominal: c_int,
     usable: c_int,
     max_len: c_int,
-    profile: *const c_char,
+    profile: Option<&CStr>,
     math_details: Option<extern "C" fn()>,
     emit: Output,
 ) {
@@ -320,9 +317,7 @@ pub unsafe extern "C" fn ries_print_version(
     } else {
         "standard"
     };
-    // These two names are build constants. Profile paths and symbol names are raw bytes.
-    let version = CStr::from_ptr(version).to_string_lossy();
-    let precision = CStr::from_ptr(precision).to_string_lossy();
+    let version = "2026 May 06";
     let mut out = format!(
         "ries version of {version}, Copyright (C) 2000-2026 Robert P. Munafo
   architecture: {arch}
@@ -333,9 +328,9 @@ pub unsafe extern "C" fn ries_print_version(
 "
     )
     .into_bytes();
-    if !profile.is_null() {
+    if let Some(profile) = profile {
         out.extend(b"  profile: ");
-        out.extend(CStr::from_ptr(profile).to_bytes());
+        out.extend(profile.to_bytes());
         out.push(b'\n');
     }
     if let Some(details) = math_details {

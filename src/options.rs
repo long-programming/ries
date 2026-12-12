@@ -1,18 +1,44 @@
 //! Apply options that emit diagnostics or need the native search precision.
 use crate::cli::{enable_debug, Command, OptionId::*};
+use crate::search::emit;
 use crate::settings::*;
 use crate::symbols::MAX_NAME;
 use libc::{c_char, c_int, printf};
-use ries_verify::Decimal;
+use ries_verify::{Bound, Decimal, InputError, Inputs, Machine};
 use std::ffi::CStr;
 use std::io::{self, Write};
 
 extern "C" {
-    fn brief_help();
-    fn show_version(profile: *mut c_char);
-    fn read_native_target(text: *mut c_char, last_digit: usize) -> c_int;
-    fn ries_equate_value(input: *mut c_char, maximum: c_int, digits: *mut c_char) -> c_int;
-    fn ries_trig_value(input: *mut c_char, cycles: c_int, digits: *mut c_char) -> c_int;
+    static ries_max_elen: i16;
+    static ries_math_details: Option<extern "C" fn()>;
+    static mut machine: Machine;
+}
+
+#[no_mangle]
+static mut ries_inputs: Inputs = Inputs::EMPTY;
+#[no_mangle]
+static mut g_trig_scale_text: *const c_char = std::ptr::null();
+
+// Borrow the native state only for one option in the single-threaded parser.
+unsafe fn with_inputs<T>(apply: impl FnOnce(&mut Inputs, &Machine) -> T) -> T {
+    let inputs = &raw mut ries_inputs;
+    let native = &raw const machine;
+    apply(&mut *inputs, &*native)
+}
+
+pub unsafe fn initialize() {
+    with_inputs(Inputs::initialize);
+}
+
+pub unsafe fn pi_units() {
+    with_inputs(|inputs, _| inputs.pi_units());
+    g_trig_scale_text = std::ptr::null();
+}
+
+pub unsafe fn missing_target(program: *const c_char) -> ! {
+    printf(c"%s: Please specify a target number.\n\n".as_ptr(), program);
+    brief_help();
+    crate::print_end(1);
 }
 
 unsafe fn target(spelling: *mut c_char) -> bool {
@@ -23,9 +49,16 @@ unsafe fn target(spelling: *mut c_char) -> bool {
     else {
         return false;
     };
-    let mut text = decimal.text.into_bytes();
-    text.push(0);
-    read_native_target(text.as_mut_ptr().cast(), decimal.last_digit) != 0
+    let Some(ulp) = with_inputs(|inputs, m| inputs.read_target(m, decimal)) else {
+        return false;
+    };
+    g_mag_ulp = ulp;
+    true
+}
+
+#[no_mangle]
+pub(crate) extern "C" fn brief_help() {
+    ries_verify::print_help(emit);
 }
 
 unsafe fn usage() -> ! {
@@ -53,7 +86,10 @@ pub unsafe fn apply(cmd: &Command, program: *mut c_char) {
             g_target_text = spelling;
         }
         Version => {
-            show_version(value);
+            let profile = (!value.is_null()).then(|| CStr::from_ptr(value));
+            let precision = if cfg!(feature = "double") { "double" } else { "long double" };
+            ries_verify::print_version(precision, k_nominal_digits, k_usable_digits,
+                i32::from(ries_max_elen), profile, ries_math_details, emit);
             std::process::exit(0);
         }
         ShowWork => debug_flags[b's' as usize] = 1,
@@ -76,26 +112,31 @@ pub unsafe fn apply(cmd: &Command, program: *mut c_char) {
             g_eval_expr |= i16::from(matches!(cmd.option, EvalExpression));
         }
         MaxEquateValue | MinEquateValue | MaxTrigCycles | TrigArgumentScale => {
-            let mut digits = [0; 100];
-            let out = digits.as_mut_ptr();
-            let (status, success, error) = match cmd.option {
-                MaxEquateValue => (ries_equate_value(value, 1, out),
+            let (bound, success, error) = match cmd.option {
+                MaxEquateValue => (Bound::Maximum,
                     c"Equations will have both sides at most %s\n",
                     c"%s: --max-equate-value argument must be greater than --min-equate-value argument.\n"),
-                MinEquateValue => (ries_equate_value(value, 0, out),
+                MinEquateValue => (Bound::Minimum,
                     c"Equations will have both sides at least %s\n",
                     c"%s: --min-equate-value argument must be less than --max-equate-value argument.\n"),
-                MaxTrigCycles => (ries_trig_value(value, 1, out),
+                MaxTrigCycles => (Bound::Cycles,
                     c"Arguments of trig functions will be restricted to %s cycles on either side of zero.\n",
                     c"%s: --max-trig-cycles must be between 0.0 and 100.0\n\n"),
-                _ => (ries_trig_value(value, 0, out),
+                _ => (Bound::Scale,
                     c"Argument of trig functions will be scaled by %s\n",
                     c"%s: --trig-argument-scale must be between 0.0 and 100.0\n\n"),
             };
-            match status {
-                -1 => invalid!(c"%s: %s should be followed by a numeric argument.\n\n", spelling),
-                0 => invalid!(error),
-                _ => printf(success.as_ptr(), out),
+            if value.is_null() {
+                invalid!(c"%s: %s should be followed by a numeric argument.\n\n", spelling);
+            }
+            match with_inputs(|inputs, m| inputs.set(m, bound, CStr::from_ptr(value), k_usable_digits)) {
+                Err(InputError::Number) => invalid!(c"%s: %s should be followed by a numeric argument.\n\n", spelling),
+                Err(InputError::Range) => invalid!(error),
+                Ok(mut text) => {
+                    if matches!(cmd.option, TrigArgumentScale) {g_trig_scale_text = value;}
+                    text.push('\0');
+                    printf(success.as_ptr(), text.as_ptr());
+                }
             };
         }
         DerivativeMargin => {

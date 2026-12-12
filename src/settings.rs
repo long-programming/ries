@@ -61,6 +61,8 @@ pub const MAX_FIND_EXPR: usize = 16;
 #[no_mangle]
 pub static mut g_find_expr: [*mut u8; MAX_FIND_EXPR] = [std::ptr::null_mut(); MAX_FIND_EXPR];
 #[no_mangle]
+pub static mut g_argv0: *const libc::c_char = std::ptr::null();
+#[no_mangle]
 pub static mut g_target_text: *const libc::c_char = std::ptr::null();
 #[no_mangle]
 pub static mut debug_flags: [u8; 128] = [0; 128];

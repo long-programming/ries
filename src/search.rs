@@ -97,7 +97,7 @@ extern "C" {
     fn write_output(text: *const u8, size: usize);
 }
 
-extern "C" fn emit(text: *const u8, size: usize) {
+pub(crate) extern "C" fn emit(text: *const u8, size: usize) {
     unsafe { write_output(text, size) }
 }
 
