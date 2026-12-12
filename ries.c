@@ -3486,25 +3486,11 @@ static void record_reservation(size_t bytes)
 
 #define dbl(x) ((double)(x))
 
-static void stack_trace(unsigned char event, size_t sp, size_t actions, size_t saved,
-                        const struct ries_operand *v)
-{
-  if (event == 5) {
-    printf("peek %zu %g (%g)%x\n", sp, dbl(v->value.v), v->dx, v->tag);
-    return;
-  }
-  if (event >= 3) { puts(event == 3 ? "undo-push" : "undo-pop"); return; }
-  printf("%s %zu %g (%g)%x '%zu'", event == 1 ? "push" : "pop", sp,
-         dbl(v->value.v), v->dx, v->tag, actions);
-  if (event == 2) { printf(" .%zu.", saved); }
-  printf("\n");
-}
-
 void ms_init(metastack *ms)
 {
   ms->history[0] = (struct ries_position){0, 0};
   ms->state = (struct ries_stack) { ms->values, ms->history, 0,
-                       MS_STK_MAX, MS_UV_MAX, MS_UNDO_MAX, debug_m ? stack_trace : NULL };
+                       MS_STK_MAX, MS_UV_MAX, MS_UNDO_MAX, debug_m ? &machine : NULL };
 }
 
 /*~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3643,48 +3629,6 @@ static int angle_slope(const union ries_raw *left, const union ries_raw *right,
 
 #endif
 
-static void trace_exec(unsigned char op, int do_dx, const struct ries_operand *left,
-                       const struct ries_operand *right, const struct ries_operand *result)
-{
-  ries_val a=left->value.v, b=right->value.v, rv=result->value.v;
-  double da=left->dx, db=right->dx, drv=result->dx;
-  int tga=left->tag, tgb=right->tag, trv=result->tag;
-  {
-    if (do_dx && sym_attrs[op].seft == 'c') {
-      printf("exec %8.5g", dbl(a));
-      printf(" (%8.5g)%x", da, tga);
-      printf(" '%c'", op);
-      printf(" %8.5g", dbl(b));
-      printf(" (%8.5g)%x", db, tgb);
-      printf(" -> %10.6g", dbl(rv));
-      printf(" d/dx=%10.6g", drv);
-    } else {
-      if (sym_attrs[op].seft != 'a') {
-        printf("exec %14.10g", dbl(a));
-        if (do_dx) {
-          printf(" (%14.10g)", da);
-        }
-        printf("%x", tga);
-      }
-      printf(" '%c'", op);
-      if (sym_attrs[op].seft == 'c') {
-        printf(" %14.10g", dbl(b));
-        if (do_dx) {
-          printf(" (%14.10g)", db);
-        }
-        printf("%x", tgb);
-      }
-      printf(" -> %14.10g", dbl(rv));
-      if (do_dx) {
-        printf(" d/dx=%14.10g", drv);
-      }
-      printf(" tag %x", trv);
-    }
-    printf("\n");
-  }
-
-}
-
 static struct ries_machine machine = {
 #ifdef RIES_PLATFORM_MATH
   .math = native_math, .angle_slope = angle_slope,
@@ -3708,7 +3652,7 @@ static void init_machine(void)
   machine.x=&g_target; machine.x_tag=&g_targ_tags;
   machine.exp_restrict=g_restrict_exponents; machine.trig_restrict=g_restrict_trig_args;
   machine.default_scale=!!g_trig_scale_default;
-  machine.trace=debug_r ? trace_exec : NULL;
+  machine.trace=!!debug_r;
   g_targ_tags = ries_init_constants(&machine, g_got_target ? &target : NULL,
                                     g_restrict_subexpr, k_sig_loss);
   k_pi = machine.constants[2].v;
@@ -3794,7 +3738,7 @@ static void trace_eval(const symbol *expr, size_t len, const struct ries_operand
   memcpy(prefix, expr, len);
   prefix[len] = 0;
   format_infix(prefix, display, sizeof(display));
-  if (debug_m) stack_trace(5, index, 0, 0, v);
+  if (debug_m) printf("peek %d %g (%g)%x\n", index, dbl(v->value.v), v->dx, v->tag);
   ries_spfg(value, sizeof(value), 0, k_nominal_digits, v->value.v);
   ries_print_eval_step(display, value, v->dx, v->tag, k_usable_digits, debug_N, write_output);
 }
