@@ -1,6 +1,6 @@
 //! Balance the two sides by retained values, then stop at the configured work budget.
 use crate::{settings::*, timing::ries_elapsed};
-use libc::{c_int, c_long, printf};
+use libc::{c_char, c_int, c_long, printf};
 use ries_verify::{print_progress, search_advice, search_exhausted};
 
 #[repr(C)]
@@ -91,7 +91,7 @@ extern "C" {
     static mut SNAPSHOT: Search;
     static mut g_num_matches: f64;
     static mut g_exhaust_cpx: i16;
-    fn ries_prepare_search(options: &mut Options, budget: f64) -> c_int;
+    fn ries_prepare_search(options: &mut Options, budget: f64, target: *const c_char);
     fn ries_generate_pass(weight: i16, lhs: i16) -> Pass;
     fn bt_stats();
     fn write_output(text: *const u8, size: usize);
@@ -101,7 +101,7 @@ extern "C" fn emit(text: *const u8, size: usize) {
     unsafe { write_output(text, size) }
 }
 
-pub(super) unsafe fn run() -> c_int {
+pub(super) unsafe fn run(program: *const c_char) -> c_int {
     // Each additional search level quadruples the expression budget.
     let level = 2.0 + g_levadj;
     let budget = if level >= -2.0 {
@@ -110,9 +110,10 @@ pub(super) unsafe fn run() -> c_int {
         2000.0
     };
     let mut options = Options::default();
-    if ries_prepare_search(&mut options, budget) != 0 {
+    let Some(digits) = crate::target::prepare(program) else {
         return 1;
-    }
+    };
+    ries_prepare_search(&mut options, budget, digits.as_ptr());
     let mut state = Search::default();
     state.lhs.high = 1;
     state.rhs.high = 1;
