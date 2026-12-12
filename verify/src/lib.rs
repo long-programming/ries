@@ -10,6 +10,7 @@ mod index;
 mod native;
 mod passes;
 mod profile;
+mod promote;
 mod report;
 mod rules;
 mod select;
@@ -27,6 +28,7 @@ use std::{
 
 pub struct Verifier {
     history: history::History,
+    last: [Vec<u8>; 2],
     target: Float,
     angles: Angles,
     trig_scale: Option<Float>,
@@ -76,6 +78,7 @@ impl Verifier {
             trig_scale,
             match_radius,
             history: history::History::default(),
+            last: Default::default(),
             best: None,
         })
     }
@@ -181,16 +184,13 @@ impl Verifier {
     }
 }
 
-#[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Decision {
-    Record = 1,
-    Simpler = 2,
+    Record,
+    Simpler,
 }
 
-// Keep this layout in sync with verify.h.
-#[repr(C)]
-pub struct Limits {
+struct Limits {
     minimum: f64,
     maximum: f64,
     complexity: i32,
@@ -230,39 +230,6 @@ pub unsafe extern "C" fn ries_verifier_free(verifier: *mut Verifier) {
     if !verifier.is_null() {
         drop(Box::from_raw(verifier));
     }
-}
-
-/// # Safety
-/// The verifier must be live and exclusively borrowed, limits must be readable,
-/// both postfix strings must be NUL-terminated,
-/// and offset must point to an initialized writable double.
-#[no_mangle]
-pub unsafe extern "C" fn ries_verify_candidate(
-    verifier: *mut Verifier,
-    lhs: *const u8,
-    rhs: *const u8,
-    limits: *const Limits,
-    offset: *mut f64,
-) -> i32 {
-    let (Some(verifier), Some(limits), Some(offset)) =
-        (verifier.as_mut(), limits.as_ref(), offset.as_mut())
-    else {
-        return 0;
-    };
-    if lhs.is_null() || rhs.is_null() {
-        return 0;
-    }
-    let (Ok(lhs), Ok(rhs)) = (
-        CStr::from_ptr(lhs.cast()).to_str(),
-        CStr::from_ptr(rhs.cast()).to_str(),
-    ) else {
-        return 0;
-    };
-    if let Some((decision, delta)) = verifier.consider(lhs, rhs, *offset, limits) {
-        *offset = delta;
-        return decision as i32;
-    }
-    0
 }
 
 #[cfg(test)]

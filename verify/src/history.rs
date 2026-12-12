@@ -18,7 +18,7 @@ impl History {
         })
     }
 
-    fn contains(&self, lhs: &[u8], rhs: &[u8]) -> bool {
+    pub(super) fn contains(&self, lhs: &[u8], rhs: &[u8]) -> bool {
         self.records().any(|(_, keys)| {
             let mut sides = keys.split(|&b| b == 0);
             while let (Some(l), Some(r)) = (sides.next(), sides.next()) {
@@ -56,11 +56,29 @@ impl History {
         }
         Some(self.0.capacity() - old)
     }
-}
 
-#[no_mangle]
-pub extern "C" fn ries_seen_delta(v: &Verifier, delta: f64) -> i32 {
-    i32::from(v.history.records().any(|(d, _)| d == delta))
+    pub(super) fn remember(
+        &mut self,
+        delta: f64,
+        original: [&[u8]; 2],
+        solved: [&[u8]; 2],
+        compact: Option<[&[u8]; 2]>,
+        remaining: usize,
+    ) -> Option<usize> {
+        let mut pairs = [(original[0], original[1]); 3];
+        let mut count = 1;
+        for [l, r] in [Some(solved), compact].into_iter().flatten() {
+            if !pairs[..count].contains(&(l, r)) {
+                pairs[count] = (l, r);
+                count += 1;
+            }
+        }
+        self.record(delta, &pairs[..count], remaining)
+    }
+
+    pub(super) fn seen_delta(&self, delta: f64) -> bool {
+        self.records().any(|(d, _)| d == delta)
+    }
 }
 
 /// # Safety
@@ -73,39 +91,21 @@ pub unsafe extern "C" fn ries_seen_equation(v: &Verifier, lhs: *const u8, rhs: *
     ))
 }
 
-/// # Safety
-/// Each populated pair points to NUL-terminated symbol strings for this call.
-/// A null left side omits that pair. Returns the increase in reserved bytes,
-/// or SIZE_MAX if the complete record cannot fit.
-#[no_mangle]
-pub unsafe extern "C" fn ries_remember_match(
-    v: &mut Verifier,
-    delta: f64,
-    sides: &[[*const u8; 2]; 3],
-    remaining: usize,
-) -> usize {
-    let mut pairs: [(&[u8], &[u8]); 3] = [(&[], &[]); 3];
-    let mut n = 0;
-    for &[lhs, rhs] in sides {
-        if !lhs.is_null() {
-            let key = (
-                CStr::from_ptr(lhs.cast()).to_bytes(),
-                CStr::from_ptr(rhs.cast()).to_bytes(),
-            );
-            if !pairs[..n].contains(&key) {
-                pairs[n] = key;
-                n += 1;
-            }
-        }
-    }
-    v.history
-        .record(delta, &pairs[..n], remaining)
-        .unwrap_or(usize::MAX)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_forms_share_one_record_at_the_budget_boundary() {
+        let mut history = History::default();
+        let key: [&[u8]; 2] = [b"x", b"1"];
+        // Four length bytes, eight for the delta, two symbols and two NULs.
+        assert_eq!(history.remember(0., key, key, Some(key), 15), None);
+        assert!(!history.seen_delta(0.));
+        assert_eq!(history.remember(0., key, key, Some(key), 16), Some(16));
+        assert!(history.contains(b"x", b"1"));
+        assert!(history.seen_delta(-0.));
+    }
 
     #[test]
     fn remembers_only_whole_equations_and_never_partially_adds_a_record() {

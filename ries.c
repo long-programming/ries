@@ -3551,8 +3551,6 @@ void eqn_print_infix(symbol * lhs, symbol * rhs);
 
 s16 eval(symbol * expr, ries_val * val, ries_dif * dx, ries_tgs * tags,
          s16 * sptr, s16 show_work);
-void try_solve(symbol * l, symbol * r,
-  symbol * l_out, int l_len, symbol * r_out, int r_len);
 s16 newton(symbol * lhs, symbol * rhs, ries_val *root, ries_dif *diff_dx,
   ries_tgs *tags);
 s16 cv_simplify(symbol * lhs, symbol * rhs, ries_val *root, ries_dif *diff_dx,
@@ -5343,11 +5341,10 @@ s16 exec(metastack *ms, symbol op, s16 *undo_count, s16 do_dx)
 
 static struct ries_display_symbols display_symbols;
 
-static void format_expression(symbol *expr, int format, char *out, size_t capacity,
-                              char *compact, size_t compact_capacity)
+static void format_infix(symbol *expr, char *out, size_t capacity)
 {
-  uint8_t flags = ries_format_expression(expr, &display_symbols, format,
-      g_explicit_multiply, out, capacity, compact, compact_capacity,
+  uint8_t flags = ries_print_infix(expr, &display_symbols,
+      g_explicit_multiply, out, capacity,
       debug_p ? write_output : NULL, MAX_ELEN);
   used_atan1 |= flags & 1;
   used_atan2 |= flags >> 1;
@@ -5519,7 +5516,7 @@ parameter. */
 void expr_print_infix(symbol * expr, int justify)
 {
   char output[DISPLAY_CAP(TS_ALLOC_R)]; /* solver diagnostics also print the expanded RHS */
-  format_expression(expr, OF_NORMAL, output, sizeof(output), NULL, 0);
+  format_infix(expr, output, sizeof(output));
   printf("%*s", justify > 0 ? justify : 0, output);
 }
 
@@ -5598,7 +5595,7 @@ s16 eval(symbol * expr, ries_val * val, ries_dif * dx, ries_tgs * tags,
 
         dbg_scratch[i] = s[i];
         dbg_scratch[i+1] = 0;
-        format_expression(dbg_scratch, OF_NORMAL, gscratch, sizeof(gscratch), NULL, 0);
+        format_infix(dbg_scratch, gscratch, sizeof(gscratch));
         v = ms_peek(&ms, &dv, &tg, 0);
         if (debug_N) { printf("eval "); }
         for(j=(s16)strlen(gscratch); j<27; j++) {
@@ -5651,28 +5648,6 @@ static int negative_sqrt_branch(symbol *lhs, symbol *rhs, int announce)
     return 1;
   }
   return 0;
-}
-
-void try_solve(symbol *l, symbol *r, symbol *l_out, int l_len, symbol *r_out, int r_len)
-{
-  symbol lhs[TS_ALLOC_L], effects[TS_ALLOC_L], rhs[TS_ALLOC_R] = {0};
-  size_t left_lengths[TS_ALLOC_L] = {0};
-  size_t len = symstrncpy0(lhs, l, TS_ALLOC_L) - 1;
-  symstrncpy0(rhs, r, TS_ALLOC_R);
-  for (size_t i = 0; i < len; i++) effects[i] = sym_attrs[lhs[i]].seft;
-
-  ptrdiff_t depth = ries_solve_for_x(lhs, len, effects, left_lengths, rhs, sizeof rhs,
-                                    negative_sqrt_branch, debug_S ? trace_rewrite : NULL);
-  if (depth <= 0) {
-    printf("endstack %s\nendstack err %d\n", len ? "underflow" : "null",
-           len ? ERR_EVAL_STACK_UNDERFLOW : ERR_ES_NULL_EXPRESSION);
-  } else if (depth > 1) {
-    printf("expr_break incomplete (sp=%td)\n", depth);
-  }
-  if (l_out && r_out) {
-    symstrncpy0(l_out, lhs, l_len);
-    symstrncpy0(r_out, rhs, r_len);
-  }
 }
 
 #define NEWTON_MAX_ITER 12
@@ -6225,186 +6200,54 @@ static void print_match_row(const char *lhs, const char *rhs, ries_val root,
   ries_print_match(&row, write_output);
 }
 
-int report_match(symbol * lhs, symbol * rhs, ries_dif delta, int did_newton)
+/* Trace the original equation at the search center, before the root correction. */
+static void explain_match(symbol *lhs, symbol *rhs, ries_dif delta, int did_newton)
 {
-  symbol * le;
-  symbol * re;
-  symbol l_solved[TS_ALLOC_L];       symbol r_solved[TS_ALLOC_R];
-  char l_compact[INFIX_CAP(TS_ALLOC_L)], r_compact[INFIX_CAP(TS_ALLOC_R)];
-  char l_fmt[DISPLAY_CAP(TS_ALLOC_L)], r_fmt[DISPLAY_CAP(TS_ALLOC_R)];
-  ries_val l_val, r_val; /* NOTE: None of these is used, not even in */
-  ries_dif l_dx, r_dx;   /* debug messages, so we could just pass 0's */
-  ries_tgs l_tg, r_tg;   /* to eval() */
-
-  int cost, decision;
-  struct ries_match_limits limits;
-  ries_val root;
-  ries_dif score;
-  static char best_l_fmt[sizeof(l_fmt)];
-  static char best_r_fmt[sizeof(r_fmt)];
-
-  /* Verify the equation the user will actually see, including its branch
-     after -s. Reject it before updating duplicate lists, limits or output. */
-  le = lhs;
-  re = rhs;
-  if (g_solve_for_x) {
-    try_solve(lhs, rhs, l_solved, TS_ALLOC_L, r_solved, TS_ALLOC_R);
-    le = l_solved;
-    re = r_solved;
+  if (g_solve_for_x && (debug_S || debug_s)) printf("\n");
+  if (debug_s) printf("based on:\n");
+  if (debug_s || debug_N || debug_m || debug_r) {
+    eval(lhs, NULL, NULL, NULL, NULL, debug_s);
+    eval(rhs, NULL, NULL, NULL, NULL, debug_s);
   }
-  cost = complexity(le) + complexity(re);
-  limits.minimum = g_min_matchsize;
-  limits.maximum = g_init_match_dist;
-  limits.complexity = cost;
-  limits.refine = g_refinement;
-  g_verifications++;
-  decision = ries_verify_candidate(g_verifier, le, re, &limits, &delta);
-  if (decision == RIES_REJECT) {
-    return 0;
-  }
-  score = fabs(delta);
-  if (!g_refinement && score == 0 && got_exact) {
-    return 0;
-  }
-  root = g_target + (ries_val) delta;
-
-  if (!g_refinement && ries_seen_delta(g_verifier, delta)) {
-    if (debug_o) {
-      printf("reject4 [%s]=[%s], duplicte delta value\n", (char *)lhs, (char *)rhs);
-    }
-    return 0;
-  }
-
-  /* If we are not doing refinement, then we should prune duplicate eqns */
-  if(!(g_refinement)) {
-    if (ries_seen_equation(g_verifier, lhs, rhs)) {
-      if (debug_o) {
-        printf("reject1 [%s]=[%s], already reported\n",
-                                                   (char *)lhs, (char *)rhs);
-      }
-      return 0;
-    }
-  }
-
-  if (g_solve_for_x) {
-    if (debug_S || debug_s) {
-      /* With either of these options we should print an extra blank line
-         for readability */
-      printf("\n");
-    }
-  }
-
-  /* Evaluate both sides, and show work if that option was given */
-  if (debug_s) {
-    printf("based on:\n");
-  }
-  /* These calls to eval() use the target value, thus displaying the
-     discrepancy that existed before newton solving. */
-  eval(lhs, &l_val, &l_dx, &l_tg, 0, debug_s); /* In report.match() */
-  eval(rhs, &r_val, &r_dx, &r_tg, 0, debug_s);
- /* %%% is re_has_x used? */
-
   if (debug_s) {
     printf("then equating ");
     expr_print_infix(lhs, 0);
     printf(" to ");
     expr_print_infix(rhs, 0);
-    printf(",\n");
-    printf("  ");
-    if (did_newton) {
-      printf("and solving for x by the Newton-Raphson method, ");
-    }
-    printf("I got\n");
-    printf("  x = ");
-    spfg(k_usable_digits, root); /* printf(fmt_g_usable, root); */
-    printf(" = T ");
-    if (delta < k_0) {
-      printf("- %.6g\n", -delta);
-    } else {
-      printf("+ %.6g\n", delta);
-    }
+    printf(",\n  ");
+    if (did_newton) printf("and solving for x by the Newton-Raphson method, ");
+    printf("I got\n  x = ");
+    spfg(k_usable_digits, g_target + (ries_val)delta);
+    printf(" = T %c %.6g\n", delta < 0 ? '-' : '+', delta < 0 ? -delta : delta);
   }
+}
 
-  if (g_solve_for_x) {
-    /* If not doing refinement, do the duplicate pruning again. This catches
-       duplicates that were not duplicates in their pre-solved state. */
-    if(!(g_refinement)) {
-      if (ries_seen_equation(g_verifier, le, re)) {
-        if (debug_o) {
-          printf("reject2 [%s]=[%s], already reported\n",
-                                                   (char *)lhs, (char *)rhs);
-        } else if (debug_s) {
-          printf("result rejected by unique_eqn() test.\n");
-        }
-        return 0;
-      }
-    }
-  }
-
-  /* Forth output has historically been clipped to these column limits. */
-  format_expression(le, out_expr_format, l_fmt,
-      out_expr_format == OF_FORTH ? MAX_ELEN * MAX_SYM_NAME_LEN : sizeof(l_fmt),
-      l_compact, sizeof(l_compact));
-  format_expression(re, out_expr_format, r_fmt,
-      out_expr_format == OF_FORTH ? MAX_ELEN * MAX_SYM_NAME_LEN * 2 : sizeof(r_fmt),
-      r_compact, sizeof(r_compact));
-  if (!g_refinement && (out_expr_format == OF_CONDENSED || out_expr_format == OF_NORMAL)
-      && ries_seen_equation(g_verifier, (symbol *)l_compact, (symbol *)r_compact)) {
-    if (debug_o) {
-      printf("reject3 [%s]=[%s], already reported\n", l_compact, r_compact);
-    } else if (debug_s) {
-      printf("result rejected by unique_eqn() test.\n");
-    }
-    return 0;
-  }
-
-  /* Keep the least expensive representation of a tie without counting it
-     as another refinement or consuming a requested match. Different
-     postfix expressions can print identically in infix notation. */
-  if (g_refinement) {
-    if (decision == RIES_SIMPLER && g_enable_output &&
-        (strcmp(l_fmt, best_l_fmt) || strcmp(r_fmt, best_r_fmt))) {
-      printf("     Simpler match at the same distance: %s = %s (complexity %d)\n",
-             l_fmt, r_fmt, cost);
-    }
-    snprintf(best_l_fmt, sizeof(best_l_fmt), "%s", l_fmt);
-    snprintf(best_r_fmt, sizeof(best_r_fmt), "%s", r_fmt);
-    if (decision == RIES_SIMPLER) {
-      defsym_used(le);
-      defsym_used(re);
-      return 0;
-    }
-  }
-
-  if (debug_s) {
-    printf("therefore:\n");
-  }
-
-  if (!g_refinement) {
-    int infix = out_expr_format == OF_CONDENSED || out_expr_format == OF_NORMAL;
-    const symbol *sides[3][2] = {
-      {lhs, rhs}, {le, re},
-      {infix ? (symbol *)l_compact : NULL, infix ? (symbol *)r_compact : NULL}
-    };
-    size_t growth = ries_remember_match(g_verifier, delta, sides, search_limit - search_reserved);
-    if (growth == SIZE_MAX) memory_limit_reached();
-    if (growth) record_reservation(growth);
-  }
-
-  if (g_enable_output) print_match_row(l_fmt, r_fmt, root, delta, cost);
+int report_match(symbol *lhs, symbol *rhs, ries_dif delta, int did_newton)
+{
+  struct ries_promotion match = {
+    g_min_matchsize, g_init_match_dist, delta, MAX_ELEN, MAX_ELEN * MAX_SYM_NAME_LEN,
+    search_limit - search_reserved,
+    out_expr_format, g_explicit_multiply, g_refinement, got_exact, g_enable_output, did_newton,
+    &display_symbols, debug_flags, complexity, defsym_used,
+    g_solve_for_x ? negative_sqrt_branch : NULL, debug_S ? trace_rewrite : NULL,
+    debug_p ? write_output : NULL, explain_match
+  };
+  g_verifications++;
+  int accepted = ries_promote(g_verifier, lhs, rhs, &match);
+  used_atan1 |= match.atan_flags & 1;
+  used_atan2 |= match.atan_flags >> 1;
+  if (accepted < 0) memory_limit_reached();
+  if (!accepted) return 0;
+  if (match.growth) record_reservation(match.growth);
+  delta = match.delta;
+  if (g_enable_output)
+    print_match_row(match.lhs, match.rhs, g_target + (ries_val)delta, delta, match.cost);
   if (delta == 0) got_exact = B_TRUE;
-
   g_num_matches++;
-
-  defsym_used(le);
-  defsym_used(re);
-
-  if (g_refinement) {
-    best_match = score;
-  }
-  check_exit(score == 0);
+  if (g_refinement) best_match = fabs(delta);
+  check_exit(delta == 0);
   return 1;
-} /* End of report.match() */
+}
 
 /* matchscore = diff / dx */
 /* diff = matchscore * dx */
