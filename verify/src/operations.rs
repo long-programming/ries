@@ -38,12 +38,18 @@ pub(crate) fn init_constants<N: Real>(
     let two = num(2.0);
     let phi = (num(5.0).sqrt(m) + one) / two;
     // Taylor's expansion of e and Newton's series for pi/2, in reverse.
-    let mut e = one / num(31.0);
-    for i in (1..31).rev() {
+    // The original truncation errors exceed one ulp at binary128 precision.
+    let (e_terms, pi_terms) = if m.mantissa_bits() > 64 {
+        (40, 130)
+    } else {
+        (31, 103)
+    };
+    let mut e = one / num(f64::from(e_terms));
+    for i in (1..e_terms).rev() {
         e = one + e / num(f64::from(i));
     }
     let mut pi = num(1.57);
-    for i in (1..103).rev() {
+    for i in (1..pi_terms).rev() {
         let i = num(f64::from(i));
         pi = one + (i / (one + two * i)) * pi;
     }
