@@ -94,10 +94,13 @@ pub(super) fn eval_with_angles(
     pop(&mut stack)
 }
 
-// Principal real branch, as used by the optional RIES stand-alone math build.
+// Principal real branch, shared by the search and the high-precision verifier.
 // w*exp(w) is monotone on [-1, infinity).
-fn lambert_w(z: Float) -> Result<Float, String> {
+pub(crate) fn lambert_w(z: Float) -> Result<Float, String> {
     let bits = z.prec();
+    if !z.is_finite() {
+        return Err("Nonfinite Lambert W input".into());
+    }
     if z.is_zero() {
         return Ok(z);
     }
@@ -110,7 +113,19 @@ fn lambert_w(z: Float) -> Result<Float, String> {
     } else {
         (Float::new(bits), z.clone().ln().max(&one).min(&z))
     };
+    // Newton from the upper end stays above the root for this convex
+    // branch. Fall back to bisection if rounding takes us out of bounds.
     for _ in 0..bits + 8 {
+        let exp = hi.clone().exp();
+        let step = (hi.clone() * &exp - &z) / ((hi.clone() + 1u32) * exp);
+        let next = hi.clone() - step;
+        if next >= hi {
+            return Ok(hi);
+        }
+        if next > lo && next < hi {
+            hi = next;
+            continue;
+        }
         let mid = (lo.clone() + &hi) / 2u32;
         if mid == lo || mid == hi {
             return Ok(mid);

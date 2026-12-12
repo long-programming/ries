@@ -17,6 +17,18 @@ pub struct Extended {
 impl Extended {
     pub const BITS: u32 = 64;
 
+    pub fn principal_w(self) -> Option<Self> {
+        // Keep all 64 significand bits, especially near the branch point.
+        let exp = i32::from(self.sign_exp & 0x7fff);
+        if exp == 0x7fff {
+            return None;
+        }
+        let x = rug::Float::with_val(160, self.significand) << (exp.max(1) - 16383 - 63);
+        let w = crate::eval::lambert_w(if self.sign_exp & 0x8000 != 0 { -x } else { x }).ok()?;
+        let text = std::ffi::CString::new(w.to_string()).ok()?;
+        Self::parse(&text)
+    }
+
     // This module is only compiled for the glibc x86-64 long-double ABI.
     pub fn parse(text: &std::ffi::CStr) -> Option<Self> {
         let mut v = MaybeUninit::<Self>::uninit();

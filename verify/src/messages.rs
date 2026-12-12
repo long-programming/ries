@@ -4,7 +4,7 @@ use std::ffi::{c_char, c_int, CStr};
 use std::io::Write;
 
 // The native arithmetic and stack evaluator return 0 or a negative error code.
-const ERRORS: [&CStr; 24] = [
+const ERRORS: [&CStr; 25] = [
     c"No Error",
     c"Divide by zero",
     c"Root of a negative value",
@@ -29,6 +29,7 @@ const ERRORS: [&CStr; 24] = [
     c"Disallowed trigonometric argument",
     c"Overflow or NaN in derivative",
     c"Underflow in derivative",
+    c"Lambert W outside its real domain",
 ];
 
 fn error(code: i16) -> &'static CStr {

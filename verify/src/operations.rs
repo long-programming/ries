@@ -23,6 +23,7 @@ const EXP_TYPE: i16 = -20;
 const TRIG_TYPE: i16 = -21;
 const BAD_DX: i16 = -22;
 const ZERO_DX: i16 = -23;
+const W_DOMAIN: i16 = -24;
 
 // Preserve the original evaluation order and round every intermediate
 // in the selected native precision.
@@ -339,21 +340,18 @@ fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(),
             }
             b'W' => {
                 if a < cfg(6) {
-                    return Err(LOG_NEG);
+                    return Err(W_DOMAIN);
                 }
-                let v = a.math(b'W', a, m);
+                let v = a.lambert().ok_or(W_DOMAIN)?;
                 if dx {
                     if v <= num(-1.) {
                         return Err(BAD_DX);
                     }
-                    d = finite(
-                        if a.abs() < num(1e-30) {
-                            num(da) / (v + num(1.))
-                        } else {
-                            num(da) * v / (a * (v + num(1.)))
-                        }
-                        .double(),
-                    )?;
+                    // W'(a) = exp(-W(a))/(1+W(a)), including W'(0)=1.
+                    d = finite(nonzero(
+                        (num(da) * (-v).math(b'E', v, m) / (num(1.) + v)).double(),
+                        da != 0.,
+                    )?)?;
                 }
                 tag = ta.min(TRAN);
                 v

@@ -132,6 +132,43 @@ fn postfix_square_uses_the_selected_native_precision() {
 }
 
 #[test]
+fn lambert_w_uses_the_principal_branch_and_checks_the_domain() {
+    for bin in [binary(), double_binary()] {
+        for (x, expr, expected, dx) in [
+            ("2", "xW", "0.85260550201372", 0.2301098375),
+            ("-0.35", "xW", "-0.71663881645607", 7.225899645),
+            ("1", "x1-W", "0;", 1.0),
+            ("1", "eW", "1;", 0.0),
+        ] {
+            let out = run(&bin, &[x, "--eval-expression", expr]);
+            let row = search_text(&out)
+                .unwrap()
+                .lines()
+                .find(|l| l.starts_with('['))
+                .unwrap();
+            assert!(row.starts_with(&format!("[{expr}] = {expected}")), "{row}");
+            let d: f64 = row
+                .split_once("d/dx = ")
+                .unwrap()
+                .1
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
+
+            assert!((d - dx).abs() < 5e-7, "{row}");
+        }
+        let out = run(&bin, &["--eval-expression", "1nW"]);
+        assert!(search_text(&out)
+            .unwrap()
+            .contains("Lambert W outside its real domain"));
+        let out = run(&bin, &["-Sx2W", "-F0", "-n1", "0.85260550201372549"]);
+        assert!(search_text(&out).unwrap().contains("x = 2W"));
+    }
+}
+
+#[test]
 fn exponential_handles_negative_inputs_and_checks_significance() {
     for bin in [binary(), double_binary()] {
         let out = run(&bin, &["1", "--eval-expression", "1nE", "xnE"]);
