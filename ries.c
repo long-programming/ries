@@ -3224,7 +3224,6 @@ extern symbol *g_find_expr[];
 void show_version(const char *profile);
 void brief_help(void);
 
-ries_val ries_intpow(ries_val x, int p);
 void ries_spfg(char *s1, int length, char sign_flag, int precision,
   ries_val x);
 void spfg(int prec, ries_val x);
@@ -3301,162 +3300,13 @@ void brief_help(void)
 # define RIES_NATIVE_X87
 #endif
 
-/* Raise a native value to an integer power. Other long-double formats
-   continue to execute at their own precision, including IEEE binary128. */
-ries_val ries_intpow(ries_val x, int p)
-{
-#if defined(RIES_NATIVE_F64)
-  return ries_powi64((double)x, p);
-#elif defined(RIES_NATIVE_X87)
-  ries_val result;
-  ries_powi80(&x, p, &result);
-  return result;
-#else
-  unsigned int n = p < 0 ? 0U - (unsigned int)p : (unsigned int)p;
-  ries_val value = 1;
-  if (p == 2) { return x * x; }
-  while (n) {
-    if (n & 1U) { value *= x; }
-    n >>= 1;
-    if (n) { x *= x; }
-  }
-  return p < 0 ? 1 / value : value;
-#endif
-}
+static struct ries_machine machine;
 
-/* This routine returns the first N significant digits of a finite ries_val
-   value. It goes to fairly thorough measures to ensure that rounding
-   is done properly. You supply a string with a little bit more than
-   the needed amount of space, and (if desired) an integer in which to
-   store the exponent. */
-static void ries_to_digits(ries_val x, char *s, int *expn, int *sign, int precision)
-{
-  int dig1 = precision + 1;  /* number of digits to compute */
-
-  ries_val r; /* "remainder", the portion not yet turned into digits. */
-  ries_val pw;
-  int e;  /* exponent */
-  int i, d;
-  int sgn;
-
-  sgn = 0;
-  if (x < 0.0) {
-    x = - x;
-    sgn = 1;
-  }
-  if (sign) {
-    *sign = sgn;
-  }
-
-  r = (x<0) ? (-x) : x;
-
-  if (x == 0.0) {
-    /* x == 0.0 */
-    if (expn) {
-      *expn = 0;
-    }
-    for (i = 0; i < precision; i++)
-      s[i] = '0';
-    s[precision] = 0;
-    return;
-  }
-
-  /* First determine the (approximate) exponent. */
-  e = (int) (FLOOR(LOG10(FABS(x))));
-
-  if (e < -300) {
-    r = r * ries_intpow(10.0, 300);
-    pw = ries_intpow(10.0, (e + 300));
-    r = r / pw;
-  } else if (e > 0) {
-    pw = ries_intpow(10.0, e);
-    r = r / pw;
-  } else if (e < 0) {
-    pw = ries_intpow(10.0, -e);
-    r = r * pw;
-  }
-
-  /* Fix exponent if we are off by one */
-  if (r >= 10.0) {
-    r = r / 10.0;
-    e++;
-  } else if (r < 1.0) {
-    r = r * 10.0;
-    e--;
-  }
-
-  if (r >= 10.0 || r < 1.0) {
-    fprintf(stderr, "ries_to_digits: exponent adjust failed (x=%g, r=%g).\n",
-      ((double) x), ((double) r));
-    return;
-  }
-
-  /* Extract the digits */
-  for (i = 0; i < dig1; i++) {
-    d = ((int) r);
-    r = r - ((ries_val) d);
-    r = r * 10.0;
-
-    s[i] = ((char)(((int)'0') + d));
-  }
-
-  /* Fix negative digits. */
-  for (i = dig1-1; i > 0; i--) {
-    if (s[i] < '0') {
-      s[i-1]--;
-      s[i] = ((char)(((int)(s[i])) + 10));
-    }
-  }
-
-  if (s[0] <= '0') {
-    fprintf(stderr, "ries_to_digits: non-positive leading digit.\n");
-    return;
-  }
-
-  /* Round, handle carry */
-  if (s[dig1-1] >= '5') {
-    s[dig1-2]++;
-
-    i = dig1-2;
-    while (i > 0 && s[i] > '9') {
-      s[i] = ((char)(((int)(s[i])) - 10));
-      i--;
-      s[i] = ((char)( ((int)(s[i])) + 1));
-    }
-  }
-
-  /* If first digit is 10, shift everything. */
-  if (s[0] > '9') {
-    e++;
-    for (i = precision; i >= 2; i--) s[i] = s[i-1];
-    s[0] = '1';
-    s[1] = '0';
-  }
-
-  s[precision] = 0;
-  if (expn) *expn = e;
-} /* End of ries_to_digits */
-
-/* Format a native search value with the historical RIES decimal notation. */
+/* Formatting is also used while parsing options, before init_machine. */
 void ries_spfg(char *out, int length, char sign_flag, int precision, ries_val x)
 {
-  char digits[36] = {0};
-  int exponent = 0, negative = 0;
-  if (length <= 0) { return; }
-  if (length < 8) {
-    memset(out, '!', (size_t)length - 1);
-    out[length - 1] = 0;
-    return;
-  }
-  if (!isfinite(x)) {
-    snprintf(out, (size_t)length, "%s", isnan(x) ? "NaN" : (x < 0 ? "-inf" : "+inf"));
-    return;
-  }
-  if (precision < 1) { precision = 1; }
-  if (precision > 35) { precision = 35; }
-  ries_to_digits(x, digits, &exponent, &negative, precision);
-  ries_format_digits(out, (size_t)length, negative ? '-' : (sign_flag == '+' ? '+' : 0),
-                     exponent, digits, (size_t)precision);
+  union ries_raw value = { .v = x };
+  ries_format_native(&machine, out, length, sign_flag, precision, &value);
 }
 
 /* Print a ries_val as if by printf("%.23g", x) where the precision is
@@ -3882,6 +3732,7 @@ static int native_math(int op, const union ries_raw *left, const union ries_raw 
     case 'D': out->d = (double)a; break;
     case 'q': out->v = SQRT(a); break;
     case 'F': out->v = FLOOR(a); break;
+    case 'g': out->v = FLOOR(LOG10(a)); break;
     case 'l': out->v = LOG(a); break;
     case 'E': out->v = EXP(a); break;
     case 'B': out[0].v = SIN(a); out[1].v = COS(a); break;
@@ -3950,7 +3801,14 @@ static void trace_exec(unsigned char op, int do_dx, const struct ries_operand *l
 
 }
 
-static struct ries_machine machine;
+static struct ries_machine machine = {
+  .math = native_math, .angle_slope = angle_slope, .native_bytes = sizeof(ries_val),
+#if defined(RIES_NATIVE_F64)
+  .format = (sizeof(ries_val) == sizeof(double))
+#elif defined(RIES_NATIVE_X87)
+  .format = 2
+#endif
+};
 extern int g_got_target;
 
 static void init_machine(void)
@@ -3963,13 +3821,6 @@ static void init_machine(void)
   machine.x=&g_target; machine.x_tag=&g_targ_tags;
   machine.exp_restrict=g_restrict_exponents; machine.trig_restrict=g_restrict_trig_args;
   machine.default_scale=!!g_trig_scale_default;
-#if defined(RIES_NATIVE_F64)
-  machine.format=(sizeof(ries_val) == sizeof(double));
-#elif defined(RIES_NATIVE_X87)
-  machine.format=2;
-#endif
-  machine.native_bytes=sizeof(ries_val);
-  machine.math=native_math; machine.angle_slope=angle_slope;
   machine.trace=debug_r ? trace_exec : NULL;
   g_targ_tags = ries_init_constants(&machine, g_got_target ? &target : NULL,
                                     g_restrict_subexpr, k_sig_loss);

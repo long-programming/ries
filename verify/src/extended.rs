@@ -15,6 +15,7 @@ pub struct Extended {
 }
 
 impl Extended {
+    #[cfg(test)]
     pub const ONE: Self = Self {
         significand: 1 << 63,
         sign_exp: 0x3fff,
