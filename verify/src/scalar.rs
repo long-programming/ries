@@ -12,7 +12,7 @@ type Angle = unsafe extern "C" fn(*const Raw, *const Raw, f64, f64, *mut f64) ->
 #[repr(C)]
 pub struct Machine {
     pub constants: [Raw; 19],
-    x: *const u8,
+    pub(crate) x: *const u8,
     pub x_tag: *const i16,
     pub tags: [i16; 3],
     pub exp_restrict: i16,

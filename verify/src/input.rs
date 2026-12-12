@@ -27,6 +27,44 @@ fn scan(m: &Machine, text: &CStr) -> Option<Raw> {
     (count == 1).then_some(raw)
 }
 
+impl Machine {
+    /// # Safety
+    /// The CLI owns both pointers for the entire search. The target is
+    /// shifted after setup for --match-all-digits, before evaluation begins.
+    pub unsafe fn configure(
+        &mut self,
+        inputs: *mut Inputs,
+        tag: *mut i16,
+        restrictions: [i16; 3],
+        has_target: bool,
+        loss: f64,
+        trace: bool,
+    ) {
+        let [class, exp, trig] = restrictions;
+        let target = &raw const (*inputs).target;
+        self.x = target.cast();
+        self.x_tag = tag;
+        self.exp_restrict = exp;
+        self.trig_restrict = trig;
+        self.trace = u8::from(trace);
+        self.constants[3] = (*inputs).scale;
+        self.constants[4] = (*inputs).cycles;
+        self.constants[5] = scan(self, c"0.99999").unwrap();
+        self.constants[6] = scan(self, c"-0.367879441171442321595523770161460867445811").unwrap();
+        let pi = scan(self, c"3.14159265358979323846264338327950288419716").unwrap();
+        native_precision!(self, N, {
+            self.default_scale = u8::from(N::load(self.constants[3], self) == N::load(pi, self));
+            *tag = crate::operations::init_constants::<N>(
+                self,
+                has_target.then_some(&*target),
+                class,
+                loss,
+            );
+        });
+        (*inputs).scale = self.constants[3];
+    }
+}
+
 impl Inputs {
     const ZERO: Raw = Raw([MaybeUninit::new(0); 16]);
     pub const EMPTY: Self = Self {

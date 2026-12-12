@@ -30,6 +30,23 @@ pub unsafe fn initialize() {
     with_inputs(Inputs::initialize);
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn init_machine() {
+    let state = &raw mut machine;
+    (*state).configure(
+        &raw mut ries_inputs,
+        &raw mut g_targ_tags,
+        [
+            g_restrict_subexpr,
+            g_restrict_exponents,
+            g_restrict_trig_args,
+        ],
+        g_got_target != 0,
+        k_sig_loss,
+        debug_flags[b'r' as usize] != 0,
+    );
+}
+
 pub unsafe fn pi_units() {
     with_inputs(|inputs, _| inputs.pi_units());
     g_trig_scale_text = std::ptr::null();

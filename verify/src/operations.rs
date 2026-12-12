@@ -1,5 +1,5 @@
 //! Postfix operations, first derivatives and numeric class propagation.
-use crate::scalar::{native_precision, Machine, Real};
+use crate::scalar::{Machine, Real};
 use crate::stack::{Operand, Raw, Stack};
 
 const NONE: i16 = 0;
@@ -26,7 +26,12 @@ const ZERO_DX: i16 = -23;
 
 // Preserve the original evaluation order and round every intermediate
 // in the selected native precision.
-fn init_constants<N: Real>(m: &mut Machine, target: Option<&Raw>, class: i16, loss: f64) -> i16 {
+pub(crate) fn init_constants<N: Real>(
+    m: &mut Machine,
+    target: Option<&Raw>,
+    class: i16,
+    loss: f64,
+) -> i16 {
     let num = |v| N::new(v, m);
     let one = num(1.0);
     let two = num(2.0);
@@ -70,19 +75,6 @@ fn init_constants<N: Real>(m: &mut Machine, target: Option<&Raw>, class: i16, lo
         m.constants[16 + i] = N::new(value, m).pack();
     }
     tag
-}
-
-/// # Safety
-/// The machine contains valid native callbacks and inputs in slots 3..=6.
-/// When supplied, the target has the same representation as those inputs.
-#[no_mangle]
-pub unsafe extern "C" fn ries_init_constants(
-    m: &mut Machine,
-    target: Option<&Raw>,
-    class: i16,
-    loss: f64,
-) -> i16 {
-    native_precision!(m, N, init_constants::<N>(m, target, class, loss))
 }
 
 #[derive(Copy, Clone)]
