@@ -4,3 +4,20 @@ resolver = "2"
 
 [workspace.dependencies]
 rug = { version = "1.30", default-features = false, features = ["float", "std"] }
+
+[package]
+name = "ries"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+double = []
+
+[dependencies]
+libc = "0.2"
+ries-verify = { path = "verify" }
+
+[build-dependencies]
+cc = "1"
+shlex = "2"
