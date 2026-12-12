@@ -3016,7 +3016,6 @@ extern struct { union ries_raw target, minimum, maximum, scale, cycles; } ries_i
 #define g_max_equ_val (ries_inputs.maximum.v)
 #define k_sincos_arg_scale (ries_inputs.scale.v)
 #define k_sincos_max_arg (ries_inputs.cycles.v)
-extern ries_tgs g_targ_tags;
 
 extern sym_attr_block sym_attrs[SYMBOL_RANGE];
 extern b001 g_no_cv_simplify;
@@ -3506,7 +3505,6 @@ struct ries_machine machine = {
 #ifdef RIES_PLATFORM_MATH
   .math = native_math, .angle_slope = angle_slope,
 #endif
-  .native_bytes = sizeof(ries_val),
 #if defined(RIES_NATIVE_F64)
   .format = (sizeof(ries_val) == sizeof(double))
 #elif defined(RIES_NATIVE_X87)

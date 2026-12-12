@@ -28,40 +28,34 @@ fn scan(m: &Machine, text: &CStr) -> Option<Raw> {
 }
 
 impl Machine {
-    /// # Safety
-    /// The CLI owns both pointers for the entire search. The target is
-    /// shifted after setup for --match-all-digits, before evaluation begins.
-    pub unsafe fn configure(
+    pub fn configure(
         &mut self,
-        inputs: *mut Inputs,
-        tag: *mut i16,
+        inputs: &mut Inputs,
         restrictions: [i16; 3],
         has_target: bool,
         loss: f64,
         trace: bool,
     ) {
         let [class, exp, trig] = restrictions;
-        let target = &raw const (*inputs).target;
-        self.x = target.cast();
-        self.x_tag = tag;
+        self.x = inputs.target;
         self.exp_restrict = exp;
         self.trig_restrict = trig;
         self.trace = u8::from(trace);
-        self.constants[3] = (*inputs).scale;
-        self.constants[4] = (*inputs).cycles;
+        self.constants[3] = inputs.scale;
+        self.constants[4] = inputs.cycles;
         self.constants[5] = scan(self, c"0.99999").unwrap();
         self.constants[6] = scan(self, c"-0.367879441171442321595523770161460867445811").unwrap();
         let pi = scan(self, c"3.14159265358979323846264338327950288419716").unwrap();
         native_precision!(self, N, {
             self.default_scale = u8::from(N::load(self.constants[3], self) == N::load(pi, self));
-            *tag = crate::operations::init_constants::<N>(
+            self.x_tag = crate::operations::init_constants::<N>(
                 self,
-                has_target.then_some(&*target),
+                has_target.then_some(&inputs.target),
                 class,
                 loss,
             );
         });
-        (*inputs).scale = self.constants[3];
+        inputs.scale = self.constants[3];
     }
 }
 
@@ -130,8 +124,8 @@ impl Inputs {
 
     // Keep all tests near representable boundaries in the search precision.
     // The displayed value and -i cutoff use the unshifted target.
-    pub fn shift(&mut self, m: &Machine, half: f64, max_int: f64, precision: i32) -> Target {
-        native_precision!(m, N, {
+    pub fn shift(&mut self, m: &mut Machine, half: f64, max_int: f64, precision: i32) -> Target {
+        let result = native_precision!(m, N, {
             let num = |x| N::new(x, m);
             let original = N::load(self.target, m);
             let offset = num(half);
@@ -144,7 +138,9 @@ impl Inputs {
                 too_large: original.abs() > num(max_int),
                 pi_units: N::load(self.scale, m) == N::load(m.constants[2], m),
             }
-        })
+        });
+        m.x = self.target;
+        result
     }
 
     pub fn limits(&self, m: &Machine, margin: f64, distance: f64) -> (bool, bool, bool) {

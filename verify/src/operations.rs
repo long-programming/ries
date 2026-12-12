@@ -521,9 +521,7 @@ pub(crate) fn step<N: Real>(
 ) -> Result<(), i16> {
     let literal = match op {
         b'1'..=b'9' => Some((m.constants[7 + usize::from(op - b'1')], 0., INT)),
-        b'x' => Some((x.copied().unwrap_or_else(|| m.variable()), 1., unsafe {
-            *m.x_tag
-        })),
+        b'x' => Some((x.copied().unwrap_or_else(|| m.variable()), 1., m.x_tag)),
         b'f' | b'e' | b'p' => {
             let i = if op == b'f' {
                 0
