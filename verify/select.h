@@ -21,8 +21,10 @@ struct ries_walk {
     int16_t len, low, high, lhs;
     uint8_t trace;
 };
+struct ries_stack;
+struct ries_machine;
 double ries_expand(const struct ries_walk *, const struct ries_symbol_filter groups[3],
                    uint8_t *scratch, size_t capacity, double *pruned, void *context,
-                   int16_t (*visit)(void *, uint8_t *, int16_t, int16_t, const int16_t *),
-                   void (*undo)(void *, int16_t));
+                   int16_t (*visit)(void *, uint8_t *, int16_t, int16_t, const int16_t *, int16_t),
+                   const struct ries_machine *, struct ries_stack *);
 #endif
