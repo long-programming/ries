@@ -2,6 +2,20 @@
 
 RIES searches for equations whose solutions approximate a given number. This repository is for developing improvements to Robert P. Munafo’s RIES and comparing them with his May 6, 2026 release. The [original C source and design notes](https://github.com/long-programming/ries/blob/a50fa1f54ca10c760554b9f31499bb33da8baac0/ries.c) remain in the first commit. [Upstream project and manual](https://www.mrob.com/pub/ries/index.html) · [Original source](https://www.mrob.com/pub/ries/src/ries.c.txt)
 
+## What changes in the Rust version?
+
+- RIES checks proposed matches against the supplied decimal using at least 256 bits of MPFR precision. This is a numerical check. A mathematical identity still requires proof.
+- The search checks two neighboring values on each side, which can recover closer matches. It accepts negative arguments to the exponential function and stops when a restricted search runs out of expressions.
+- Malformed targets such as `12x` are rejected. Reaching a requested match count returns success.
+
+For example, `./ries -p -s -l1 1.25331413731550025` prints this match on x86-64 Linux.
+
+```text
+     x = sqrt(pi/2)                              for x = T + 1.20788e-18 {63}
+```
+
+The offset measures the distance from the decimal you typed. The number in braces is the expression complexity.
+
 ## Build and run
 
 The CLI, search engine and candidate verifier are written in Rust. On Linux, install Rust, Cargo, Make and a C toolchain for the GMP and MPFR dependencies. You can also run it directly with `cargo run --release -p ries -- <arguments>`. Add `--features double` before `--` to select double precision.

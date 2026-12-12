@@ -9,6 +9,33 @@ make -s bench REPEATS=3 > results.csv
 
 To compare a candidate executable with the reference build, set `RIES_BIN` to its absolute path. For the double-precision tests, `RIES_DOUBLE_BIN` selects the comparison binary. Both executables must support the RIES CLI and compact postfix output (`-F0`). Searches run with the C locale and a leading `-p` to disable the user's profile.
 
+## Seeded search comparisons
+
+The `parity` example runs 32 reproducible signed decimal targets with eight combinations of search level, restricted symbols, solving and canonicalization. It requires two executables with the same precision. It compares the ordered postfix pairs and the best absolute root error using the harness's MPFR iteration. Errors within 2⁻¹⁵⁰ count as tied. It prints failing commands and returns nonzero on a worse best error, an unsuccessful run or an unreadable result. As in the benchmark, a documented C early stop with status 242 is accepted only from the reference.
+
+For a refactor, save the previous release binaries, rebuild, and use `--strict`. This requires equal output including search counters and memory totals, excluding elapsed time. The candidate defaults to `./ries`.
+
+```sh
+cargo build --locked --release -p ries-harness --example parity
+target/release/examples/parity /path/to/previous/ries --strict
+RIES_BIN="$PWD/harness/target/ries-double" target/release/examples/parity /path/to/previous/ries-double --strict
+```
+
+To compare with unmodified upstream on Linux, start from a clone containing the first commit.
+
+```sh
+dir=$(mktemp -d)
+git show a50fa1f:ries.c > "$dir/ries.c"
+cc -O2 -DRIES_WANT_LDBL "$dir/ries.c" -lm -o "$dir/c"
+cc -O2 "$dir/ries.c" -lm -o "$dir/c-double"
+target/release/examples/parity "$dir/c"
+RIES_BIN="$PWD/harness/target/ries-double" target/release/examples/parity "$dir/c-double"
+```
+
+**Known differences.** On Linux x86-64, Rust `5871cfa` and C `a50fa1f` returned the same ranking in 214 cases per mode, different rankings with tied best errors in 33, a closer Rust result in one and a closer C result in eight. Both commands above therefore exit nonzero. All eight gaps involve `-l-2` and one of `-6.146727430799`, `-5.302475984882` or `-6.695627100355`. Rust searches valid negative exponential arguments and reaches its pruning budget at LHS complexity 46 here. C reaches 47. For example, at the first target Rust finds `x9+s = p5+` at `-l-1`, then improves on it. In a separate diagnostic build, changing just the C exponential check from `a < k_sig_loss` to `FABS(a) < k_sig_loss` removed all eight gaps in both modes. The harness applies no exception for these targets.
+
+The `default` case in new benchmark runs uses the deep target without a level override. This exercises the default level 2 with only the harness's `-p -F0` options. Earlier benchmark tables predate this case.
+
 ## Isolated index lookup
 
 To measure just the ordered search on Linux, run the release solver with its optional benchmark enabled. Add `double,` before `ries-verify/bench-index` for binary64.
