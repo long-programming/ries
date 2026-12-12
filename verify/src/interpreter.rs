@@ -1,5 +1,6 @@
 //! Evaluate checked postfix sequences. A search generates the same operations
 //! incrementally, with a reversible stack for backtracking.
+#![forbid(unsafe_code)]
 use crate::{
     operations::step,
     scalar::{native_precision, Machine, Real},
@@ -13,7 +14,7 @@ use std::cell::Cell;
 pub struct Evaluation<'a> {
     pub machine: &'a Machine,
     pub stack: Stack<'a>,
-    pub symbols: &'a Symbols,
+    pub symbols: &'a Symbols<'a>,
     pub max_length: usize,
     pub trace: bool,
     pub debug: &'a [u8; 128],
@@ -30,17 +31,15 @@ impl Evaluation<'_> {
         if self.stack.top().is_none() {
             return;
         }
-        let rendered = unsafe {
-            display::render(
-                prefix,
-                self.symbols,
-                2,
-                self.multiply,
-                usize::MAX,
-                (self.debug[b'p' as usize] != 0).then_some(self.emit),
-                self.max_length,
-            )
-        };
+        let rendered = display::render(
+            prefix,
+            self.symbols,
+            2,
+            self.multiply,
+            usize::MAX,
+            (self.debug[b'p' as usize] != 0).then_some(self.emit),
+            self.max_length,
+        );
         self.atan.set(self.atan.get() | rendered.atan_flags);
         let (v, _) = self.stack.peek();
         let text = format::render(
@@ -61,9 +60,7 @@ impl Evaluation<'_> {
         );
     }
 
-    /// # Safety
-    /// Symbol names must remain valid C strings throughout evaluation.
-    pub unsafe fn argument(&mut self, expr: &CStr, cost: i16) {
+    pub fn argument(&mut self, expr: &CStr, cost: i16) {
         let m = self.machine;
         let digits = self.digits;
         let render = |raw| {

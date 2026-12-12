@@ -396,64 +396,56 @@ fn layout(value_bytes: usize, max_len: usize) -> (usize, usize) {
     (stride, alignment)
 }
 
-/// # Safety
-/// value_bytes describes the native precision. bytes must be writable.
-pub unsafe fn ries_index_new(
-    value_bytes: usize,
-    max_len: usize,
-    block_bytes: usize,
-    limit: usize,
-    bytes: *mut usize,
-) -> *mut ExprIndex {
-    // Raw holds at most 16 bytes, and expression lengths use signed 16-bit
-    // offsets. Validate both before computing the aligned allocation size.
-    if !(size_of::<f64>()..=size_of::<Raw>()).contains(&value_bytes)
-        || max_len > i16::MAX as usize
-        || block_bytes > isize::MAX as usize
-    {
-        bytes.write(0);
-        return ptr::null_mut();
-    }
-    let (stride, alignment) = layout(value_bytes, max_len);
-    allocate(value_bytes, stride, alignment, block_bytes, limit, bytes)
-}
-
-unsafe fn allocate(
-    value_bytes: usize,
-    stride: usize,
-    alignment: usize,
-    block_bytes: usize,
-    limit: usize,
-    bytes: *mut usize,
-) -> *mut ExprIndex {
-    bytes.write(size_of::<ExprIndex>());
-    if limit < size_of::<ExprIndex>() {
-        return ptr::null_mut();
-    }
-    let header = size_of::<Expr>().next_multiple_of(alignment);
-    let block_bytes = block_bytes.max(header + stride);
-    Box::into_raw(Box::new(ExprIndex {
-        arena: Arena {
-            block: ptr::null_mut(),
-            offset: block_bytes,
-            stride,
-            alignment,
-            bytes: block_bytes,
-            reserved: 0,
-        },
-        #[cfg(feature = "bench-index")]
-        timings: lookup::Timings::default(),
-        pages: Pages::new(),
-        root: NONE,
-        routes: Box::default(),
-        unrestricted: limit == usize::MAX,
-        depth: 0,
-        value_bytes,
-    }))
-}
-
 impl ExprIndex {
-    pub(super) fn reserved(&self) -> usize {
+    pub fn new(
+        value_bytes: usize,
+        max_len: usize,
+        block_bytes: usize,
+        limit: usize,
+    ) -> Option<Self> {
+        // Raw holds at most 16 bytes, and expression lengths use signed 16-bit
+        // offsets. Validate both before computing the aligned allocation size.
+        if !(size_of::<f64>()..=size_of::<Raw>()).contains(&value_bytes)
+            || max_len > i16::MAX as usize
+            || block_bytes > isize::MAX as usize
+        {
+            return None;
+        }
+        let (stride, alignment) = layout(value_bytes, max_len);
+        (limit >= size_of::<Self>())
+            .then(|| Self::allocate(value_bytes, stride, alignment, block_bytes, limit))
+    }
+
+    fn allocate(
+        value_bytes: usize,
+        stride: usize,
+        alignment: usize,
+        block_bytes: usize,
+        limit: usize,
+    ) -> Self {
+        let header = size_of::<Expr>().next_multiple_of(alignment);
+        let block_bytes = block_bytes.max(header + stride);
+        Self {
+            arena: Arena {
+                block: ptr::null_mut(),
+                offset: block_bytes,
+                stride,
+                alignment,
+                bytes: block_bytes,
+                reserved: 0,
+            },
+            #[cfg(feature = "bench-index")]
+            timings: lookup::Timings::default(),
+            pages: Pages::new(),
+            root: NONE,
+            routes: Box::default(),
+            unrestricted: limit == usize::MAX,
+            depth: 0,
+            value_bytes,
+        }
+    }
+
+    pub fn reserved(&self) -> usize {
         size_of::<Self>()
             + self.pages.reserved
             + self.arena.reserved
@@ -490,46 +482,42 @@ impl ExprIndex {
             result,
         )
     }
-}
 
-/// # Safety
-/// index is live. visit may inspect, but must not mutate, the native expressions or index.
-pub unsafe fn ries_index_visit(
-    index: *const ExprIndex,
-    visit: Option<impl FnMut(Raw, f64, &std::ffi::CStr, usize)>,
-) -> u32 {
-    let index = &*index;
-    if let Some(mut visit) = visit {
-        // The original root leaf remains the leftmost leaf across all splits.
-        if index.root != NONE {
-            let mut id = 0;
-            let mut n = 0;
-            while id != NONE {
-                let p = &index.pages[id];
-                for &expr in &p.exprs[..p.len] {
-                    let v = expr.cast::<Raw>().read_unaligned();
-                    let dx = expr.byte_add(index.value_bytes).cast::<f64>();
-                    visit(
-                        v,
-                        dx.read_unaligned(),
-                        std::ffi::CStr::from_ptr(dx.add(1).cast()),
-                        n,
-                    );
-                    n += 1;
+    pub fn visit(&self, visit: Option<impl FnMut(Raw, f64, &std::ffi::CStr, usize)>) -> u32 {
+        if let Some(mut visit) = visit {
+            // The original root leaf remains the leftmost leaf across all splits.
+            if self.root != NONE {
+                let mut id = 0;
+                let mut n = 0;
+                while id != NONE {
+                    let p = &self.pages[id];
+                    for &expr in &p.exprs[..p.len] {
+                        // Only probe writes records. They stay allocated for
+                        // this borrow and contain Raw, a slope and a NUL terminator.
+                        unsafe {
+                            let v = expr.cast::<Raw>().read_unaligned();
+                            let dx = expr.byte_add(self.value_bytes).cast::<f64>();
+                            visit(
+                                v,
+                                dx.read_unaligned(),
+                                std::ffi::CStr::from_ptr(dx.add(1).cast()),
+                                n,
+                            );
+                        }
+                        n += 1;
+                    }
+                    id = p.next;
                 }
-                id = p.next;
             }
         }
+        self.depth.into()
     }
-    index.depth.into()
 }
-
-/// # Safety
-/// Pass the pointer from ries_index_new exactly once.
-pub unsafe fn ries_index_free(index: *mut ExprIndex) {
-    #[cfg(feature = "bench-index")]
-    (*index).replay();
-    drop(Box::from_raw(index));
+#[cfg(feature = "bench-index")]
+impl Drop for ExprIndex {
+    fn drop(&mut self) {
+        self.replay();
+    }
 }
 
 #[cfg(test)]
@@ -551,7 +539,7 @@ mod tests {
 
     #[test]
     fn duplicate_in_full_root_needs_no_split_or_budget() {
-        let mut index = unsafe { Box::from_raw(allocate(4, 4, 4, 1024, usize::MAX, &mut 0)) };
+        let mut index = ExprIndex::allocate(4, 4, 4, 1024, usize::MAX);
         for key in 0..WIDTH as i32 {
             assert_eq!(probe(&mut index, key, f64::from(key), usize::MAX).0, 1);
         }
@@ -566,7 +554,7 @@ mod tests {
     fn short_records_share_blocks_without_overlapping() {
         for (width, size, used) in [(8, 64, 19), (16, 80, 31)] {
             unsafe {
-                let mut index = Box::from_raw(ries_index_new(width, 21, size, usize::MAX, &mut 0));
+                let mut index = ExprIndex::new(width, 21, size, usize::MAX).unwrap();
                 let mut budget = Some(size);
                 let first = index.arena.reserve(used, &mut budget).unwrap().cast::<u8>();
                 first.write_bytes(1, used);
@@ -591,9 +579,9 @@ mod tests {
     fn rejects_invalid_layouts_and_oversized_records_before_copying() {
         unsafe {
             for (width, len) in [(0, 21), (7, 21), (17, 21), (8, usize::MAX)] {
-                assert!(ries_index_new(width, len, 64, usize::MAX, &mut 0).is_null());
+                assert!(ExprIndex::new(width, len, 64, usize::MAX).is_none());
             }
-            let mut index = Box::from_raw(ries_index_new(8, 7, 64, usize::MAX, &mut 0));
+            let mut index = ExprIndex::new(8, 7, 64, usize::MAX).unwrap();
             let mut budget = Some(64);
             assert!(index.arena.reserve(25, &mut budget).is_none());
             assert_eq!(budget, Some(64));
@@ -605,7 +593,7 @@ mod tests {
     #[test]
     fn full_arena_accepts_duplicates_and_retries_after_a_budget_stop() {
         // Each block fits one aligned record. No additional page is needed.
-        let mut index = unsafe { Box::from_raw(allocate(4, 16, 16, 32, usize::MAX, &mut 0)) };
+        let mut index = ExprIndex::allocate(4, 16, 16, 32, usize::MAX);
         let mut insert = |key, budget| probe(&mut index, key, 0.0, budget);
         let (status, first) = insert(1, usize::MAX);
         assert_eq!(status, 1);
@@ -649,9 +637,9 @@ mod tests {
         }
     }
 
-    fn check_map(half: i32, limit: usize, project: impl Fn(i32) -> f64) -> Box<ExprIndex> {
+    fn check_map(half: i32, limit: usize, project: impl Fn(i32) -> f64) -> ExprIndex {
         let mut map = BTreeMap::new();
-        let mut index = unsafe { Box::from_raw(allocate(4, 4, 4, 1024, limit, &mut 0)) };
+        let mut index = ExprIndex::allocate(4, 4, 4, 1024, limit);
         for i in 0..half * 4 {
             let key = (i * 4051) % (half * 2) - half;
             let hint = project(key);

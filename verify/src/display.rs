@@ -1,15 +1,16 @@
 //! Format the last complete postfix term, including the top of a partial evaluation stack.
-use std::ffi::{c_char, CStr};
+#![forbid(unsafe_code)]
+use std::ffi::c_char;
 
 const REV_SUB: u8 = 1;
 const REV_DIV: u8 = 2;
 const REV_POW: u8 = 4;
 pub(super) type Trace = fn(&[u8]);
 
-pub struct Symbols {
+pub struct Symbols<'a> {
     pub effects: [u8; 256],
-    pub infix: [*const c_char; 256],
-    pub forth: [*const c_char; 256],
+    pub infix: [&'a [u8]; 256],
+    pub forth: [Option<&'a [u8]>; 256],
 }
 
 fn preprocess(
@@ -215,8 +216,7 @@ pub(super) struct Rendered {
     pub atan_flags: u8,
 }
 
-// The symbol table holds NUL-terminated native names for the duration of rendering.
-pub(super) unsafe fn render(
+pub(super) fn render(
     input: &[u8],
     symbols: &Symbols,
     format: i32,
@@ -241,9 +241,7 @@ pub(super) unsafe fn render(
                 result.text.clone_from(&text);
             } else {
                 for &op in &text {
-                    result
-                        .text
-                        .extend_from_slice(CStr::from_ptr(symbols.infix[op as usize]).to_bytes());
+                    result.text.extend_from_slice(symbols.infix[op as usize]);
                 }
             }
             result.compact = text;
@@ -251,11 +249,10 @@ pub(super) unsafe fn render(
         3 => {
             let mut words = Vec::new();
             for &op in input {
-                let name = symbols.forth[op as usize];
-                if name.is_null() {
-                    words.push(op);
+                if let Some(name) = symbols.forth[op as usize] {
+                    words.extend_from_slice(name);
                 } else {
-                    words.extend_from_slice(CStr::from_ptr(name).to_bytes());
+                    words.push(op);
                 }
                 words.push(b' ');
             }

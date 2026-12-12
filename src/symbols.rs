@@ -2,16 +2,7 @@
 use crate::cli::{Command, OptionId::*};
 use crate::settings::*;
 use ries_verify::{Alphabet, Symbols};
-use std::ffi::{c_char, c_int, CStr};
-use std::ptr;
-use std::sync::OnceLock;
-
-#[allow(non_upper_case_globals)]
-pub(crate) static mut display_symbols: Symbols = Symbols {
-    effects: [0; 256],
-    infix: [ptr::null(); 256],
-    forth: [ptr::null(); 256],
-};
+use std::ffi::{c_int, CStr, CString};
 
 type Text = &'static CStr;
 // Code, stack effect, weight, infix, Forth, description, terse and normal definitions.
@@ -77,56 +68,33 @@ const REMAINING: &[Builtin] = &[
     (b'=', 0, 10, c"=", c"", c"", c"", c""),
 ];
 
-#[derive(Clone, Copy)]
 pub(crate) struct Symbol {
     effect: u8,
     pub(crate) weight: i16,
-    allowed: i16,
-    pub(crate) definition: *const c_char,
-    description: *const c_char,
-    infix: *const c_char,
-    forth: *const c_char,
+    pub allowed: i16,
+    pub(crate) definition: Option<Text>,
+    description: Text,
+    infix: Text,
+    forth: Option<Text>,
+    alias: Option<CString>,
     override_weight: i16,
 }
 
-const EMPTY: Symbol = Symbol {
+pub(crate) const EMPTY: Symbol = Symbol {
     effect: 0,
     weight: 0,
-    allowed: 0,
-    definition: ptr::null(),
-    description: ptr::null(),
-    infix: c"".as_ptr(),
-    forth: ptr::null(),
+    allowed: MAX_ELEN,
+    definition: None,
+    description: c"",
+    infix: c"",
+    forth: None,
+    alias: None,
     override_weight: -1,
 };
 
-struct Registry {
+pub struct Registry {
     groups: [Vec<(u8, i16)>; 3],
     masks: [u32; 256],
-}
-
-static REGISTRY: OnceLock<Registry> = OnceLock::new();
-
-// Profile and argv storage outlive the single-threaded search.
-#[allow(non_upper_case_globals)]
-pub(crate) static mut sym_attrs: [Symbol; 256] = [EMPTY; 256];
-
-unsafe fn allow(symbols: &[u8], count: i16) {
-    for &symbol in symbols {
-        sym_attrs[symbol as usize].allowed = count;
-    }
-}
-
-unsafe fn allow_all(count: i16) {
-    let table = &raw mut sym_attrs;
-    for entry in &mut *table {
-        entry.allowed = count;
-    }
-}
-
-pub unsafe fn initialize() {
-    allow_all(MAX_ELEN);
-    allow(b"W", 0);
 }
 
 const TRANSCENDENTAL: i16 = 1;
@@ -138,238 +106,241 @@ const INTEGER: i16 = 6;
 const MAX_WEIGHT: i16 = 100;
 pub const MAX_NAME: usize = 24;
 
-pub unsafe fn check_integer_mode(too_large: bool) {
-    if g_restrict_subexpr == INTEGER && (g_targ_tags != INTEGER || too_large) {
-        if g_enable_output != 0 {
-            let why = if g_targ_tags != INTEGER {
-                c"isn't an integer"
-            } else {
-                c"is too large"
-            };
-            libc::printf(
-                c"ries: Replacing -i with -r because target %s.\n".as_ptr(),
-                why.as_ptr(),
-            );
-        }
-        set_restrict_rat();
+impl Symbol {
+    fn name(&self) -> &CStr {
+        self.alias.as_deref().unwrap_or(self.infix)
     }
 }
 
-unsafe fn set_restrict_rat() {
-    g_restrict_subexpr = RATIONAL;
-    allow(b"pefqASCTlvLEWs^", 0);
-    allow(b"+-*/nr", MAX_ELEN);
-    allow(b"x", 1);
-}
+impl Settings {
+    pub fn display(&self) -> Symbols<'_> {
+        Symbols {
+            effects: self.symbols.each_ref().map(|s| s.effect),
+            infix: self.symbols.each_ref().map(|s| s.name().to_bytes()),
+            forth: self
+                .symbols
+                .each_ref()
+                .map(|s| s.alias.as_deref().or(s.forth).map(CStr::to_bytes)),
+        }
+    }
+    fn allow(&mut self, symbols: &[u8], count: i16) {
+        for &symbol in symbols {
+            self.symbols[symbol as usize].allowed = count;
+        }
+    }
+    fn allow_all(&mut self, count: i16) {
+        for entry in &mut self.symbols {
+            entry.allowed = count;
+        }
+    }
+    pub unsafe fn check_integer_mode(&mut self, too_large: bool) {
+        if self.restrict_subexpr == INTEGER && (self.target_tag != INTEGER || too_large) {
+            if self.enable_output {
+                let why = if self.target_tag != INTEGER {
+                    c"isn't an integer"
+                } else {
+                    c"is too large"
+                };
+                libc::printf(
+                    c"ries: Replacing -i with -r because target %s.\n".as_ptr(),
+                    why.as_ptr(),
+                );
+            }
+            self.set_restrict_rat();
+        }
+    }
 
-pub unsafe fn apply(command: &Command) -> bool {
-    let full = MAX_ELEN;
-    let bytes = || CStr::from_ptr(command.value).to_bytes();
-    match command.option {
-        RenameSymbol if bytes().len() <= MAX_NAME => {
-            let len = bytes().len();
-            // argv and profile strings are writable and live through the search.
-            for byte in std::slice::from_raw_parts_mut(command.value.cast::<u8>(), len) {
-                if *byte == command.separator {
-                    *byte = b' ';
+    fn set_restrict_rat(&mut self) {
+        self.restrict_subexpr = RATIONAL;
+        self.allow(b"pefqASCTlvLEWs^", 0);
+        self.allow(b"+-*/nr", MAX_ELEN);
+        self.allow(b"x", 1);
+    }
+
+    pub unsafe fn apply_symbol(&mut self, command: &Command) -> bool {
+        let full = MAX_ELEN;
+        let bytes = || CStr::from_ptr(command.value).to_bytes();
+        match command.option {
+            RenameSymbol if bytes().len() <= MAX_NAME => {
+                let mut name = bytes().to_vec();
+                for byte in &mut name {
+                    if *byte == command.separator {
+                        *byte = b' ';
+                    }
                 }
+                self.symbols[command.modifier as usize].alias = Some(CString::new(name).unwrap());
             }
-            let sym = &mut sym_attrs[command.modifier as usize];
-            sym.infix = command.value;
-            sym.forth = command.value;
-        }
-        ReweightSymbol if command.number > 0.0 => {
-            let weight = command.number.min(f64::from(MAX_WEIGHT));
-            sym_attrs[command.modifier as usize].override_weight = (weight + 0.5).floor() as i16;
-        }
-        NumericAnagram if !command.value.is_null() => {
-            g_anagram = 1;
-            const DIGITS: &[u8] = b"123456789efprs";
-            allow(DIGITS, 0);
-            for &symbol in bytes() {
-                if DIGITS.contains(&symbol) {
-                    let count = &mut sym_attrs[symbol as usize].allowed;
-                    *count = count.saturating_add(1);
-                }
+            ReweightSymbol if command.number > 0.0 => {
+                let weight = command.number.min(f64::from(MAX_WEIGHT));
+                self.symbols[command.modifier as usize].override_weight =
+                    (weight + 0.5).floor() as i16;
             }
-        }
-        OnlySymbols if bytes().is_empty() => g_show_ss = 1,
-        OnlySymbols | EnableSymbols | DisableSymbols | OnceSymbols => {
-            NOS_options = 1;
-            let limit = match command.option {
-                OnlySymbols => {
-                    S_option = 1;
-                    let x = sym_attrs[b'x' as usize].allowed;
-                    allow_all(0);
-                    allow(b"x", x);
-                    full
-                }
-                DisableSymbols => 0,
-                OnceSymbols => 1,
-                _ => full,
-            };
-            allow(bytes(), limit);
-        }
-        IntegerSubexpressions
-        | RationalSubexpressions
-        | ConstructibleSubexpressions
-        | AlgebraicSubexpressions
-        | LiouvillianSubexpressions => {
-            g_exact_exit |= command.modifier;
-            match command.option {
-                IntegerSubexpressions => {
-                    g_restrict_subexpr = INTEGER;
-                    allow(b"pefqASCTlvLEW", 0);
-                }
-                RationalSubexpressions => set_restrict_rat(),
-                ConstructibleSubexpressions => {
-                    g_restrict_subexpr = CONSTRUCTIBLE;
-                    allow(b"peASCTl^vLEW", 0);
-                    allow(b"+-*/nrsqf", full);
-                    allow(b"x", 1);
-                }
-                _ => {
-                    allow(b"pelLEWA", 0);
-                    allow(b"+-*/nrsqfx^vSCT", full);
-                    if matches!(command.option, AlgebraicSubexpressions) {
-                        g_restrict_subexpr = ALGEBRAIC;
-                        g_restrict_exponents = RATIONAL;
-                        g_restrict_trig_args = RATIONAL;
-                        crate::options::pi_units();
-                    } else {
-                        allow(b"eplEL", full);
-                        g_restrict_subexpr = TRANSCENDENTAL;
-                        g_restrict_exponents = ELEMENTARY;
-                        g_restrict_trig_args = ELEMENTARY;
+            NumericAnagram if !command.value.is_null() => {
+                self.anagram = true;
+                const DIGITS: &[u8] = b"123456789efprs";
+                self.allow(DIGITS, 0);
+                for &symbol in bytes() {
+                    if DIGITS.contains(&symbol) {
+                        let count = &mut self.symbols[symbol as usize].allowed;
+                        *count = count.saturating_add(1);
                     }
                 }
             }
-        }
-        _ => return false,
-    }
-    true
-}
-
-fn optional(text: Text) -> *const c_char {
-    if text.is_empty() {
-        ptr::null()
-    } else {
-        text.as_ptr()
-    }
-}
-
-pub unsafe fn register(pi_units: bool, radians: bool) {
-    if sym_attrs[b'x' as usize].allowed != 1 {
-        allow(b"x", MAX_ELEN);
-    }
-    let mut groups = std::array::from_fn::<_, 3, _>(|_| Vec::new());
-    let trig = if pi_units { PI_TRIG } else { TRIG };
-    for &(code, effect, weight, infix, forth, desc, terse, normal) in
-        VALUES_AND_UNARY.iter().chain(trig).chain(REMAINING)
-    {
-        let entry = &mut sym_attrs[code as usize];
-        entry.effect = effect;
-        entry.definition = optional(if out_expr_format == 2 { normal } else { terse });
-        entry.description = desc.as_ptr();
-        if *entry.infix == 0 {
-            entry.infix = infix.as_ptr();
-            if !forth.is_empty() {
-                entry.forth = forth.as_ptr();
+            OnlySymbols if bytes().is_empty() => self.show_symbols = true,
+            OnlySymbols | EnableSymbols | DisableSymbols | OnceSymbols => {
+                self.restricted_symbols = true;
+                let limit = match command.option {
+                    OnlySymbols => {
+                        self.only_symbols = true;
+                        let x = self.symbols[b'x' as usize].allowed;
+                        self.allow_all(0);
+                        self.allow(b"x", x);
+                        full
+                    }
+                    DisableSymbols => 0,
+                    OnceSymbols => 1,
+                    _ => full,
+                };
+                self.allow(bytes(), limit);
             }
+            IntegerSubexpressions
+            | RationalSubexpressions
+            | ConstructibleSubexpressions
+            | AlgebraicSubexpressions
+            | LiouvillianSubexpressions => {
+                self.exact_exit |= command.modifier != 0;
+                match command.option {
+                    IntegerSubexpressions => {
+                        self.restrict_subexpr = INTEGER;
+                        self.allow(b"pefqASCTlvLEW", 0);
+                    }
+                    RationalSubexpressions => self.set_restrict_rat(),
+                    ConstructibleSubexpressions => {
+                        self.restrict_subexpr = CONSTRUCTIBLE;
+                        self.allow(b"peASCTl^vLEW", 0);
+                        self.allow(b"+-*/nrsqf", full);
+                        self.allow(b"x", 1);
+                    }
+                    _ => {
+                        self.allow(b"pelLEWA", 0);
+                        self.allow(b"+-*/nrsqfx^vSCT", full);
+                        if matches!(command.option, AlgebraicSubexpressions) {
+                            self.restrict_subexpr = ALGEBRAIC;
+                            self.restrict_exponents = RATIONAL;
+                            self.restrict_trig_args = RATIONAL;
+                            self.inputs.pi_units();
+                            self.trig_scale = None;
+                        } else {
+                            self.allow(b"eplEL", full);
+                            self.restrict_subexpr = TRANSCENDENTAL;
+                            self.restrict_exponents = ELEMENTARY;
+                            self.restrict_trig_args = ELEMENTARY;
+                        }
+                    }
+                }
+            }
+            _ => return false,
         }
-        // Internal operators represent reversed arguments during rendering.
-        if code < 10 {
-            continue;
-        }
-        entry.weight = if entry.override_weight >= 0 {
-            entry.override_weight
-        } else {
-            weight
-        };
-        if entry.allowed != 0 && matches!(effect, b'a'..=b'c') {
-            groups[(effect - b'a') as usize].push((code, entry.weight));
-        }
+        true
     }
-    sym_attrs[b'.' as usize].infix = c" ".as_ptr();
-    for (i, op) in (&*std::ptr::addr_of!(sym_attrs)).iter().enumerate() {
-        display_symbols.effects[i] = op.effect;
-        display_symbols.infix[i] = op.infix;
-        display_symbols.forth[i] = op.forth;
-    }
-    if groups[0].len() < 2 {
-        libc::printf(
-            c"%s: You must allow at least one constant symbol.\n".as_ptr(),
-            g_argv0,
-        );
-        if S_option != 0 {
-            libc::printf(c"  (Note that the -S option disables all other symbols)\n".as_ptr());
-        }
-        crate::options::usage(1);
-    }
-    if groups[1].is_empty() && groups[2].is_empty() {
-        libc::printf(
-            c"%s: You must allow at least one operator symbol.\n".as_ptr(),
-            g_argv0,
-        );
-        crate::options::usage(1);
-    }
-    let limits = std::array::from_fn(|i| sym_attrs[i].allowed);
-    let debug = debug_flags[b'x' as usize] != 0;
-    let masks = ries_verify::pruning_rules(&limits, MAX_ELEN, radians, debug);
-    REGISTRY.get_or_init(|| Registry { groups, masks });
-}
 
-pub unsafe fn show() {
-    use libc::printf;
-    for (effect, title) in [
-        (b'a', c"Explicit values"),
-        (b'b', c"Functions of one argument"),
-        (b'c', c"Functions of two arguments"),
-    ] {
-        printf(
-            c"%s:\n sym seft wght name description\n".as_ptr(),
-            title.as_ptr(),
-        );
-        for (op, symbol) in (&*std::ptr::addr_of!(sym_attrs))
-            .iter()
-            .enumerate()
-            .skip(10)
+    pub unsafe fn register(&mut self, pi_units: bool, radians: bool) -> Registry {
+        if self.symbols[b'x' as usize].allowed != 1 {
+            self.allow(b"x", MAX_ELEN);
+        }
+        let mut groups = std::array::from_fn::<_, 3, _>(|_| Vec::new());
+        let trig = if pi_units { PI_TRIG } else { TRIG };
+        for &(code, effect, weight, infix, forth, desc, terse, normal) in
+            VALUES_AND_UNARY.iter().chain(trig).chain(REMAINING)
         {
-            if symbol.allowed == 0 || symbol.effect != effect {
+            let entry = &mut self.symbols[code as usize];
+            entry.effect = effect;
+            let definition = if self.out_expr_format == 2 {
+                normal
+            } else {
+                terse
+            };
+            entry.definition = (!definition.is_empty()).then_some(definition);
+            entry.description = desc;
+            entry.infix = infix;
+            entry.forth = (!forth.is_empty()).then_some(forth);
+            // Internal operators represent reversed arguments during rendering.
+            if code < 10 {
                 continue;
             }
-            printf(
-                c"  %c    %c   %2d   %-4s".as_ptr(),
-                op as c_int,
-                c_int::from(effect),
-                c_int::from(symbol.weight),
-                symbol.infix,
-            );
-            let desc = if symbol.definition.is_null() {
-                symbol.description
+            entry.weight = if entry.override_weight >= 0 {
+                entry.override_weight
             } else {
-                symbol.definition
+                weight
             };
-            if !desc.is_null() {
-                printf(c" %s".as_ptr(), desc);
+            if entry.allowed != 0 && matches!(effect, b'a'..=b'c') {
+                groups[(effect - b'a') as usize].push((code, entry.weight));
+            }
+        }
+        self.symbols[b'.' as usize].infix = c" ";
+        self.symbols[b'.' as usize].alias = None;
+        if groups[0].len() < 2 {
+            libc::printf(
+                c"%s: You must allow at least one constant symbol.\n".as_ptr(),
+                self.program.as_ptr(),
+            );
+            if self.only_symbols {
+                libc::printf(c"  (Note that the -S option disables all other symbols)\n".as_ptr());
+            }
+            self.usage(1);
+        }
+        if groups[1].is_empty() && groups[2].is_empty() {
+            libc::printf(
+                c"%s: You must allow at least one operator symbol.\n".as_ptr(),
+                self.program.as_ptr(),
+            );
+            self.usage(1);
+        }
+        let limits = std::array::from_fn(|i| self.symbols[i].allowed);
+        let debug = self.debug[b'x' as usize] != 0;
+        let masks = ries_verify::pruning_rules(&limits, MAX_ELEN, radians, debug);
+        Registry { groups, masks }
+    }
+
+    pub unsafe fn show(&self) {
+        use libc::printf;
+        for (effect, title) in [
+            (b'a', c"Explicit values"),
+            (b'b', c"Functions of one argument"),
+            (b'c', c"Functions of two arguments"),
+        ] {
+            printf(
+                c"%s:\n sym seft wght name description\n".as_ptr(),
+                title.as_ptr(),
+            );
+            for (op, symbol) in self.symbols.iter().enumerate().skip(10) {
+                if symbol.allowed == 0 || symbol.effect != effect {
+                    continue;
+                }
+                printf(
+                    c"  %c    %c   %2d   %-4s".as_ptr(),
+                    op as c_int,
+                    c_int::from(effect),
+                    c_int::from(symbol.weight),
+                    symbol.name().as_ptr(),
+                );
+                let desc = symbol.definition.unwrap_or(symbol.description);
+                printf(c" %s".as_ptr(), desc.as_ptr());
+                libc::putchar(10);
             }
             libc::putchar(10);
         }
-        libc::putchar(10);
+        printf(c"%s: Exiting now (to do an equation search, omit '-S' or include\n  symbol names, for example: 'ries 3.14159 -S123456789+/')\n".as_ptr(),self.program.as_ptr());
     }
-    printf(c"%s: Exiting now (to do an equation search, omit '-S' or include\n  symbol names, for example: 'ries 3.14159 -S123456789+/')\n".as_ptr(),g_argv0);
-}
 
-// Integer mode can fall back to rational after registration. Preserve the
-// registered order and rules but apply the final per-symbol allowances.
-pub unsafe fn alphabet() -> Alphabet {
-    let reg = REGISTRY
-        .get()
-        .expect("symbols are registered before search");
-    let limits = std::array::from_fn(|i| sym_attrs[i].allowed);
-    Alphabet::new(&reg.groups, limits, MAX_ELEN, &reg.masks)
-}
+    // Integer mode can fall back to rational after registration. Preserve the
+    // registered order and rules but apply the final per-symbol allowances.
+    pub fn alphabet(&self, reg: &Registry) -> Alphabet {
+        let limits = std::array::from_fn(|i| self.symbols[i].allowed);
+        Alphabet::new(&reg.groups, limits, MAX_ELEN, &reg.masks)
+    }
 
-pub unsafe fn repeated_x() -> bool {
-    sym_attrs[b'x' as usize].allowed > 1
+    pub fn repeated_x(&self) -> bool {
+        self.symbols[b'x' as usize].allowed > 1
+    }
 }

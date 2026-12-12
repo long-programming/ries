@@ -6,13 +6,20 @@ use crate::{
     messages,
     report::{self, Output},
     scalar::Real,
-    solve, Decision, Limits, Verifier,
+    solve, Decision, Limits,
 };
 use libc::{printf, puts};
 use std::{cell::Cell, ffi::CStr};
 
-// The early-exit and allocation-limit paths can inspect a partial search
-// while the matching loop still owns the verifier.
+/// End a search without counting the incomplete pass in its summary.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Stop {
+    Match,
+    Memory,
+    Slow,
+    Allocation,
+}
+
 pub struct Outcome {
     pub reserved: Cell<usize>,
     pub comparisons: Cell<u64>,
@@ -41,11 +48,10 @@ impl Outcome {
 }
 
 pub struct Promotion<'a> {
-    pub verifier: *mut Verifier,
     pub state: &'a Outcome,
     pub memory_limit: usize,
-    pub monitor: Option<unsafe fn(usize, usize)>,
-    pub symbols: &'a display::Symbols,
+    pub monitor: Option<&'a mut dyn FnMut(usize, usize) -> bool>,
+    pub symbols: &'a display::Symbols<'a>,
     pub debug: &'a [u8; 128],
     pub weights: [i16; 256],
     pub equals: &'a [u8],
@@ -68,7 +74,6 @@ pub struct Promotion<'a> {
     pub wide: bool,
     pub favor_rhs: bool,
     pub emit: Output,
-    pub finish: unsafe fn(i32) -> !,
 }
 
 impl Promotion<'_> {
@@ -76,34 +81,27 @@ impl Promotion<'_> {
     pub fn remaining(&self) -> usize {
         self.memory_limit - self.state.reserved.get()
     }
-    /// # Safety
-    /// The search and its monitor and exit callbacks must still be live.
-    pub unsafe fn reserve(&self, bytes: usize) {
+    pub fn reserve(&mut self, bytes: usize) -> Result<(), Stop> {
         if bytes > self.remaining() {
-            self.full();
+            return Err(Stop::Memory);
         }
         let total = self.state.reserved.get() + bytes;
         self.state.reserved.set(total);
-        if let Some(monitor) = self.monitor {
-            monitor(bytes, total)
+        if self
+            .monitor
+            .as_mut()
+            .is_some_and(|monitor| monitor(bytes, total))
+        {
+            return Err(Stop::Slow);
         }
-    }
-    /// # Safety
-    /// The search and its exit callback must still be live.
-    pub unsafe fn full(&self) -> ! {
-        let message = format!(
-            "(Stopping now because the next search allocation would exceed the {}-byte limit, with {} bytes reserved.)\n",
-            self.memory_limit, self.state.reserved.get()
-        );
-        (self.emit)(message.as_bytes());
-        (self.finish)(0)
+        Ok(())
     }
 
     pub(super) fn trace(&self, flag: u8) -> bool {
         self.debug[flag as usize] != 0
     }
 
-    unsafe fn render(&self, input: &[u8], format: i32, side: usize) -> display::Rendered {
+    fn render(&self, input: &[u8], format: i32, side: usize) -> display::Rendered {
         let result = display::render(
             input,
             self.symbols,
@@ -118,7 +116,7 @@ impl Promotion<'_> {
             .set(self.state.atan.get() | result.atan_flags);
         result
     }
-    pub(super) unsafe fn show(&self, input: &[u8]) {
+    pub(super) fn show(&self, input: &[u8]) {
         let text = self.render(input, 2, 0).text;
         (self.emit)(&text);
     }
@@ -247,22 +245,22 @@ impl crate::matching::Matching<'_> {
         rhs: *const u8,
         seed: f64,
         newton: bool,
-    ) -> bool {
+    ) -> Result<bool, Stop> {
         #[cfg(all(feature = "profile-verifier", target_os = "linux"))]
         let _timer = crate::profile::start();
         let original = [lhs, rhs].map(|p| CStr::from_ptr(p.cast()));
-        let p = &mut *self.reports;
+        let p = &mut self.reports;
         let eval = &mut self.eval;
         let state = p.state;
         state.verifications.set(state.verifications.get() + 1);
-        let v = &mut *p.verifier;
+        let v = &mut self.verifier;
         let mut solved;
         let equation = if p.solve {
             solved = original.map(|s| s.to_bytes_with_nul().to_vec());
             let [left, right] = &mut solved;
             right.resize(4 * (p.max_len + 1), 0);
             if !p.solve::<N>(eval, left, right) {
-                return false;
+                return Ok(false);
             }
             solved
                 .each_ref()
@@ -283,31 +281,31 @@ impl crate::matching::Matching<'_> {
             refine: p.refine.into(),
         };
         let [Ok(l), Ok(r)] = equation.map(CStr::to_str) else {
-            return false;
+            return Ok(false);
         };
         let Some((decision, delta)) = v.consider(l, r, seed, &limits) else {
-            return false;
+            return Ok(false);
         };
         let original_key = original.map(CStr::to_bytes);
         let solved_key = equation.map(CStr::to_bytes);
         let keep_all = !p.refine;
         if keep_all {
             if delta == 0.0 && state.exact.get() {
-                return false;
+                return Ok(false);
             }
             if v.history.seen_delta(delta) {
                 p.duplicate(4, lhs, rhs);
-                return false;
+                return Ok(false);
             }
             if v.history.contains(original_key[0], original_key[1]) {
                 p.duplicate(1, lhs, rhs);
-                return false;
+                return Ok(false);
             }
         }
         p.explain::<N>(eval, original, delta, newton);
         if keep_all && p.solve && v.history.contains(solved_key[0], solved_key[1]) {
             p.duplicate(2, lhs, rhs);
-            return false;
+            return Ok(false);
         }
 
         // Historical Forth columns have distinct left and right limits.
@@ -326,7 +324,7 @@ impl crate::matching::Matching<'_> {
                 rendered[0].compact.as_ptr(),
                 rendered[1].compact.as_ptr(),
             );
-            return false;
+            return Ok(false);
         }
         if decision == Decision::Record && p.trace(b's') {
             libc::puts(c"therefore:".as_ptr());
@@ -340,10 +338,10 @@ impl crate::matching::Matching<'_> {
                 infix.then_some(compact),
                 p.remaining(),
             ) else {
-                p.full();
+                return Err(Stop::Memory);
             };
             if growth != 0 {
-                p.reserve(growth);
+                p.reserve(growth)?;
             }
         }
 
@@ -372,7 +370,7 @@ impl crate::matching::Matching<'_> {
             state.radians.set(scale == value(1.));
         }
         if decision != Decision::Record {
-            return false;
+            return Ok(false);
         }
         let target = N::load(m.variable(), m);
         if p.output {
@@ -397,8 +395,8 @@ impl crate::matching::Matching<'_> {
             && delta != 0.
             && value(p.best) * value(0.999) < value(p.minimum + self.margin);
         if messages::stop(p, delta == 0., close) {
-            (p.finish)(0);
+            return Err(Stop::Match);
         }
-        true
+        Ok(true)
     }
 }

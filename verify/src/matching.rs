@@ -6,13 +6,14 @@ use crate::messages::err_string;
 use crate::roots;
 use crate::scalar::Real;
 use crate::stack::{Operand, Raw};
-use crate::Promotion;
+use crate::{Promotion, Stop, Verifier};
 use libc::{printf, puts};
 use std::ffi::CStr;
 
 pub struct Matching<'a> {
     pub(super) eval: Evaluation<'a>,
-    pub(super) reports: &'a mut Promotion<'a>,
+    pub(super) reports: Promotion<'a>,
+    pub(super) verifier: Verifier,
     pub(super) margin: f64,
     vanished: f64,
     simplify: i32,
@@ -21,7 +22,8 @@ pub struct Matching<'a> {
 impl<'a> Matching<'a> {
     pub fn new(
         eval: Evaluation<'a>,
-        reports: &'a mut Promotion<'a>,
+        reports: Promotion<'a>,
+        verifier: Verifier,
         margin: f64,
         vanished: f64,
         simplify: bool,
@@ -29,6 +31,7 @@ impl<'a> Matching<'a> {
         Self {
             eval,
             reports,
+            verifier,
             margin,
             vanished,
             simplify: simplify.into(),
@@ -49,7 +52,7 @@ impl<'a> Matching<'a> {
 
     unsafe fn seen(&self, left: *const u8, right: *const u8) -> bool {
         !self.reports.refine
-            && (*self.reports.verifier).history.contains(
+            && self.verifier.history.contains(
                 CStr::from_ptr(left.cast()).to_bytes(),
                 CStr::from_ptr(right.cast()).to_bytes(),
             )
@@ -61,7 +64,7 @@ impl<'a> Matching<'a> {
         right: *const u8,
         dx: f64,
         existing_left: bool,
-    ) {
+    ) -> Result<(), Stop> {
         if dx.abs() < self.vanished {
             if self.reports.trace(b'q') {
                 let prefix = if existing_left { c"it->" } else { c"" };
@@ -72,8 +75,9 @@ impl<'a> Matching<'a> {
                 );
             }
         } else if !self.seen(left, right) {
-            self.report::<N>(left, right, 0., false);
+            self.report::<N>(left, right, 0., false)?;
         }
+        Ok(())
     }
 
     #[cold]
@@ -83,7 +87,7 @@ impl<'a> Matching<'a> {
         rhs: *const u8,
         estimate: f64,
         best: f64,
-    ) -> bool {
+    ) -> Result<bool, Stop> {
         let m = self.eval.machine;
         let limit = N::new(best, m) + N::new(self.margin, m);
         if N::new(estimate, m) > limit {
@@ -93,13 +97,13 @@ impl<'a> Matching<'a> {
                     estimate,
                 );
             }
-            return false;
+            return Ok(false);
         }
         if self.seen(lhs, rhs) {
             if self.reports.trace(b'o') {
                 puts(c"            already reported".as_ptr());
             }
-            return false;
+            return Ok(false);
         }
         if self.reports.trace(b'q') {
             printf(
@@ -130,7 +134,7 @@ impl<'a> Matching<'a> {
                         err_string(err),
                     );
                 }
-                return false;
+                return Ok(false);
             }
         };
         let root = N::load(result.value, m);
@@ -153,7 +157,8 @@ impl<'a> Matching<'a> {
                 delta,
             );
         }
-        N::new(delta.abs(), m) <= limit && self.report::<N>(l.as_ptr(), r.as_ptr(), delta, true)
+        Ok(N::new(delta.abs(), m) <= limit
+            && self.report::<N>(l.as_ptr(), r.as_ptr(), delta, true)?)
     }
 
     pub(super) unsafe fn insert<N: Real>(
@@ -161,17 +166,17 @@ impl<'a> Matching<'a> {
         index: &mut ExprIndex,
         top: &Operand,
         expr: &[u8],
-    ) -> i32 {
+    ) -> Result<bool, Stop> {
         let m = self.eval.machine;
         let value = N::load(top.value, m);
         let hint = value.double();
         if hint.is_nan() {
-            return 0;
+            return Ok(false);
         }
         let width = index.value_bytes;
         let symbols = width + size_of::<f64>();
         if expr.last() != Some(&0) {
-            return -1;
+            return Err(Stop::Allocation);
         }
         let previous = index.reserved();
         let (status, result) = index.probe(
@@ -202,13 +207,13 @@ impl<'a> Matching<'a> {
         }
         let growth = result.reserved - previous;
         if growth != 0 {
-            self.reports.reserve(growth);
+            self.reports.reserve(growth)?;
         }
         if status == -2 {
-            self.reports.full();
+            return Err(Stop::Memory);
         }
         if status < 0 {
-            return status;
+            return Err(Stop::Allocation);
         }
         let dx = top.dx;
         // Issue the independent slope loads together. Process the matches
@@ -233,7 +238,7 @@ impl<'a> Matching<'a> {
                 (expr.as_ptr(), neighbor, dx)
             };
             if status == 0 {
-                self.exact::<N>(lhs, rhs, slope, dx == 0.);
+                self.exact::<N>(lhs, rhs, slope, dx == 0.)?;
                 break;
             }
             let v = self.value::<N>(other);
@@ -259,7 +264,7 @@ impl<'a> Matching<'a> {
                     self.reports.minimum,
                 );
             }
-            if self.refine::<N>(lhs, rhs, score, best) && self.reports.trace(b'q') {
+            if self.refine::<N>(lhs, rhs, score, best)? && self.reports.trace(b'q') {
                 let side = if i < NEAR { c"left" } else { c"right" };
                 printf(
                     c"Matched neighbor %d on the %s\n".as_ptr(),
@@ -268,6 +273,6 @@ impl<'a> Matching<'a> {
                 );
             }
         }
-        status
+        Ok(status != 0)
     }
 }

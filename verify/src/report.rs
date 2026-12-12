@@ -87,7 +87,7 @@ pub(super) fn print_match(
 }
 
 pub struct Legend {
-    pub definitions: [*const c_char; 256],
+    pub definitions: [Option<&'static CStr>; 256],
     pub atan1: c_int,
     pub atan2: c_int,
     pub radians: c_int,
@@ -95,22 +95,21 @@ pub struct Legend {
 }
 
 impl Legend {
-    unsafe fn print(&self, out: &mut Vec<u8>) {
+    fn print(&self, out: &mut Vec<u8>) {
         let mut definitions = self.definitions;
         let atan = &mut definitions[b'A' as usize];
-        if !atan.is_null() {
+        if atan.is_some() {
             if self.atan2 == 0 {
-                *atan = std::ptr::null();
+                *atan = None;
             }
             if self.atan1 != 0 {
-                definitions[0] =
-                    c"atan2(s) = Angle of ray from origin through point (1,s)".as_ptr();
+                definitions[0] = Some(c"atan2(s) = Angle of ray from origin through point (1,s)");
             }
         }
         let mut pending: Vec<_> = definitions
             .into_iter()
-            .filter(|p| !p.is_null())
-            .map(|p| CStr::from_ptr(p).to_bytes())
+            .flatten()
+            .map(CStr::to_bytes)
             .filter(|s| !s.is_empty())
             .collect();
         // The longest definition that fits wins. Equal lengths retain symbol order.
@@ -224,9 +223,7 @@ impl SearchStats {
     }
 }
 
-/// # Safety
-/// Legend definitions must point to live, NUL-terminated strings.
-pub unsafe fn print_summary(
+pub fn print_summary(
     exact: bool,
     roundoff: bool,
     legend: Option<&Legend>,
@@ -331,19 +328,17 @@ mod tests {
     #[test]
     fn legend_packs_definitions_in_symbol_order_on_ties() {
         let mut legend = Legend {
-            definitions: [std::ptr::null(); 256],
+            definitions: [None; 256],
             atan1: 1,
             atan2: 0,
             radians: 1,
             trig_units: std::f64::consts::TAU,
         };
         for (op, def) in [(b'A', c"atan2(s,c)"), (b'C', c"cos"), (b'S', c"sin")] {
-            legend.definitions[op as usize] = def.as_ptr();
+            legend.definitions[op as usize] = Some(def);
         }
         let mut out = Vec::new();
-        unsafe {
-            legend.print(&mut out);
-        }
+        legend.print(&mut out);
         assert_eq!(out, b"\n  atan2(s) = Angle of ray from origin through point (1,s)  cos  sin\n  For the trig functions, 2 pi units are a full circle.\n");
     }
 }

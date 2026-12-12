@@ -1,4 +1,5 @@
 //! Enumerate viable postfix stack-effect sequences in registration order.
+use crate::Stop;
 use libc::{c_int, printf};
 use std::ffi::CStr;
 
@@ -20,7 +21,7 @@ struct Generator<'a, F> {
     visit: F,
 }
 
-impl<F: FnMut(&[u8], &[i16], i16, i16)> Generator<'_, F> {
+impl<F: FnMut(&[u8], &[i16], i16, i16) -> Result<(), Stop>> Generator<'_, F> {
     fn trace(&self, message: &CStr, len: usize) {
         if self.cfg.trace {
             // Every caller supplies a literal with one bounded string conversion.
@@ -28,7 +29,7 @@ impl<F: FnMut(&[u8], &[i16], i16, i16)> Generator<'_, F> {
         }
     }
 
-    fn walk(&mut self, pos: usize, stack: i16, low: i16, high: i16) -> f64 {
+    fn walk(&mut self, pos: usize, stack: i16, low: i16, high: i16) -> Result<f64, Stop> {
         self.trace(c"gf_1 [%.*s)\n", pos);
         let mut count = 0.0;
         let len = pos + 1;
@@ -68,22 +69,25 @@ impl<F: FnMut(&[u8], &[i16], i16, i16)> Generator<'_, F> {
                     self.trace(c"gf_1 [%.*s] max weight too small for expressions\n", len);
                 } else {
                     self.trace(c"gf_1 generating expressions on form [%.*s]\n", len);
-                    (self.visit)(&self.symbols[..len], &self.arg1[..len], min, max);
+                    (self.visit)(&self.symbols[..len], &self.arg1[..len], min, max)?;
                     count += 1.0;
                 }
             }
             if prune.is_none() && len < self.cfg.limit as usize {
-                count += self.walk(len, height, min, max);
+                count += self.walk(len, height, min, max)?;
             }
         }
-        count
+        Ok(count)
     }
 }
 
-pub(super) fn generate(cfg: &Config, visit: impl FnMut(&[u8], &[i16], i16, i16)) -> f64 {
+pub(super) fn generate(
+    cfg: &Config,
+    visit: impl FnMut(&[u8], &[i16], i16, i16) -> Result<(), Stop>,
+) -> Result<f64, Stop> {
     let limit = cfg.limit.max(0) as usize;
     if limit == 0 {
-        return 0.0;
+        return Ok(0.0);
     }
     Generator {
         cfg,
@@ -115,7 +119,9 @@ mod tests {
                 assert_eq!(indices, [-1, -1, 0]);
             }
             forms.push(shape.to_vec());
-        });
+            Ok(())
+        })
+        .unwrap();
         assert_eq!(count, 4.);
         assert_eq!(forms, [b"a".as_slice(), b"aac", b"ab", b"abb"]);
     }
