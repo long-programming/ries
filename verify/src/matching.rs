@@ -159,42 +159,40 @@ impl<'a> Matching<'a> {
     pub(super) unsafe fn insert<N: Real>(
         &mut self,
         index: &mut ExprIndex,
-        storage: &mut [Raw],
         top: &Operand,
         expr: &[u8],
     ) -> i32 {
         let m = self.eval.machine;
-        let hint = N::load(top.value, m).double();
+        let value = N::load(top.value, m);
+        let hint = value.double();
         if hint.is_nan() {
             return 0;
         }
-        // Reuse the pass's aligned staging record. The index copies only the
-        // prefix occupied by a unique value; the scratch record never escapes.
-        let symbols = index.value_bytes + size_of::<f64>();
-        if symbols + expr.len() > size_of_val(storage) || expr.last() != Some(&0) {
+        let width = index.value_bytes;
+        let symbols = width + size_of::<f64>();
+        if expr.last() != Some(&0) {
             return -1;
         }
-        let candidate: Expr = storage.as_mut_ptr().cast();
-        candidate.cast::<Raw>().write(top.value);
-        candidate
-            .byte_add(index.value_bytes)
-            .cast::<f64>()
-            .write_unaligned(top.dx);
-        std::ptr::copy_nonoverlapping(
-            expr.as_ptr(),
-            candidate.byte_add(symbols).cast(),
-            expr.len(),
-        );
         let previous = index.reserved();
         let (status, result) = index.probe(
             hint,
-            candidate,
+            // A record always has room for Raw. In binary64 the slope
+            // overwrites the unused upper half of the 16-byte value.
+            |dst| {
+                dst.cast::<Raw>().write_unaligned(top.value);
+                dst.byte_add(width).cast::<f64>().write_unaligned(top.dx);
+                std::ptr::copy_nonoverlapping(
+                    expr.as_ptr(),
+                    dst.byte_add(symbols).cast(),
+                    expr.len(),
+                );
+            },
             symbols + expr.len(),
             self.reports.remaining(),
-            |a, b| {
+            |a| {
                 // Numeric hints can round distinct extended values together.
                 self.value::<N>(a)
-                    .partial_cmp(&self.value::<N>(b))
+                    .partial_cmp(&value)
                     .unwrap_or(std::cmp::Ordering::Equal)
             },
         );
@@ -209,11 +207,14 @@ impl<'a> Matching<'a> {
             return status;
         }
         let dx = top.dx;
-        for (i, other) in result.near.into_iter().enumerate() {
-            if other.is_null() {
-                continue;
-            }
-            let other_dx = Self::dx(other, index.value_bytes);
+        // Issue the independent slope loads together. Process the matches
+        // in order because each can improve the incumbent.
+        let slopes = result
+            .near
+            .map(|p| (!p.is_null()).then(|| Self::dx(p, width)));
+        for (i, slope) in slopes.into_iter().enumerate() {
+            let Some(other_dx) = slope else { continue };
+            let other = result.near[i];
             if (dx == 0.) == (other_dx == 0.) {
                 continue;
             }
@@ -221,21 +222,23 @@ impl<'a> Matching<'a> {
             comparisons.set(comparisons.get() + 1);
             // A constant's derivative is zero, so the slope of the difference
             // is exactly the derivative on the variable side.
-            let (left, right, slope) = if dx == 0. {
-                (other, candidate, other_dx)
+            let neighbor = other.byte_add(symbols).cast::<u8>().cast_const();
+            let (lhs, rhs, slope) = if dx == 0. {
+                (neighbor, expr.as_ptr(), other_dx)
             } else {
-                (candidate, other, dx)
+                (expr.as_ptr(), neighbor, dx)
             };
-            let lhs = left.byte_add(symbols).cast::<u8>();
-            let rhs = right.byte_add(symbols).cast::<u8>();
             if status == 0 {
                 self.exact::<N>(lhs, rhs, slope, dx == 0.);
                 break;
             }
-            let score = self
-                .value::<N>(left)
-                .correction(self.value(right), slope, m)
-                .abs();
+            let v = self.value::<N>(other);
+            let score = if dx == 0. {
+                v.correction(value, slope, m)
+            } else {
+                value.correction(v, slope, m)
+            }
+            .abs();
             // A preceding neighbor may have tightened the verified incumbent.
             let best = self.reports.best;
             // Reject distant binary64 estimates cheaply. At the rounding
