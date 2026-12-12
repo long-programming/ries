@@ -12,8 +12,6 @@ struct ries_verifier;
 struct ries_verifier *ries_verifier_new(const char *target, int match_digits,
                                         const char *trig_scale);
 void ries_verifier_free(struct ries_verifier *verifier);
-int ries_seen_equation(const struct ries_verifier *, const unsigned char *lhs,
-                       const unsigned char *rhs);
 struct ries_display_symbols;
 struct ries_promotion {
   double minimum, maximum, delta;
