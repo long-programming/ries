@@ -19,7 +19,7 @@ pub struct Inputs {
     pub(crate) cycles: Raw,
 }
 
-fn scan(m: &Machine, text: &CStr) -> Option<Raw> {
+pub(crate) fn scan(m: &Machine, text: &CStr) -> Option<Raw> {
     if m.format == 1 {
         let mut x = 0_f64;
         let count = unsafe { libc::sscanf(text.as_ptr(), c"%lf".as_ptr(), &mut x as *mut f64) };

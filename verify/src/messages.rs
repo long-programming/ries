@@ -223,6 +223,7 @@ pub(super) fn stop(p: &crate::Promotion, exact: bool, close: bool) -> Option<cra
         6 if restricted => "-ie option was given.".into(),
         5 if restricted => "-re option was given.".into(),
         4 if restricted => "-ce option was given.".into(),
+        _ if exact && p.zero_distance && p.uses_catalog() => "the decimal inputs match.".into(),
         _ if exact && p.zero_distance => "an exact match was found.".into(),
         _ if restricted => "--min-match-distance 0 or --max-match-distance 0\n  was given.".into(),
         _ if close => format!(

@@ -201,7 +201,18 @@ fn operator<N: Real>(m: &Machine, s: &mut Stack, op: u8, dx: bool) -> Result<(),
             op,
             b'I' | b'n' | b'r' | b's' | b'q' | b'l' | b'E' | b'S' | b'C' | b'T' | b'W'
         ) {
-            return Err(UNKNOWN);
+            // Consult optional literals only after ruling out all built-ins.
+            let &(_, value) = m.extras.iter().find(|(c, _)| c.code == op).ok_or(UNKNOWN)?;
+            let literal = Operand {
+                value,
+                dx: 0.,
+                tag: NONE,
+            };
+            s.push(literal)?;
+            if m.trace != 0 {
+                trace::<N>(op, dx, false, None, Term::unpack(literal, m));
+            }
+            return Ok(());
         }
         left = Term::unpack(s.pop()?, m);
         let (mut a, da, ta) = (left.v, left.d, left.tag);

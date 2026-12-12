@@ -1,4 +1,6 @@
 //! RIES expression search and high-precision candidate verification.
+mod catalog;
+pub use catalog::{Constant, CATALOG};
 mod decimal;
 mod display;
 mod eval;

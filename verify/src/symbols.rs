@@ -231,8 +231,17 @@ impl Settings {
         }
         let mut groups = std::array::from_fn::<_, 3, _>(|_| Vec::new());
         let trig = if pi_units { PI_TRIG } else { TRIG };
-        for &(code, effect, weight, infix, forth, desc, terse, normal) in
-            VALUES_AND_UNARY.iter().chain(trig).chain(REMAINING)
+        let extra = self
+            .machine
+            .extras
+            .iter()
+            .map(|(c, _)| (c.code, b'a', 18, c.name, c.name, c.decimal, c"", c""));
+        for (code, effect, weight, infix, forth, desc, terse, normal) in VALUES_AND_UNARY
+            .iter()
+            .chain(trig)
+            .chain(REMAINING)
+            .copied()
+            .chain(extra)
         {
             let entry = &mut self.symbols[code as usize];
             entry.effect = effect;

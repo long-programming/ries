@@ -3,6 +3,7 @@
 // Rust port by long-programming, December 2026, based on the May 6 release.
 // Free software under GPL-3.0-or-later, without warranty. See COPYING.
 //! RIES process entry and search-mode dispatch.
+mod catalog;
 mod cli;
 mod options;
 mod profile;
@@ -18,6 +19,7 @@ fn parse(mut args: impl Iterator<Item = CString> + 'static) -> Options {
     let program = args.next().unwrap_or_else(|| c"ries".to_owned());
     let mut settings = Options {
         program,
+        catalog: catalog::Selection::default(),
         settings: Settings::new(cfg!(feature = "double")),
     };
     let mut args = args.peekable();
@@ -25,6 +27,12 @@ fn parse(mut args: impl Iterator<Item = CString> + 'static) -> Options {
         settings.missing_target();
     }
     for command in Cli::new(args) {
+        use cli::OptionId::*;
+        match command.option {
+            Level => settings.catalog.level = Some(command.number),
+            Threads | Constants | Relations => (),
+            _ => settings.catalog.other_options = true,
+        }
         if !settings.apply(&command) && !settings.apply_symbol(&command) {
             settings.apply_option(&command);
         }
@@ -34,6 +42,18 @@ fn parse(mut args: impl Iterator<Item = CString> + 'static) -> Options {
 
 fn run(args: impl Iterator<Item = CString> + 'static) -> c_int {
     let mut options = parse(args);
+    if options.catalog.relations {
+        return match options.catalog.search(options.settings.threads) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        };
+    }
+    for &c in &options.catalog.entries {
+        options.settings.enable_constant(c);
+    }
     let registry = options.finish();
     let settings = &mut options.settings;
     if settings.show_symbols {

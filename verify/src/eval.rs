@@ -81,7 +81,13 @@ pub(super) fn eval_with_angles(
                     _ => unreachable!(),
                 }
             }
-            _ => return Err(format!("unsupported postfix symbol {op} in {expr}")),
+            _ => {
+                let entry = crate::CATALOG
+                    .iter()
+                    .find(|c| char::from(c.code) == op)
+                    .ok_or_else(|| format!("unsupported postfix symbol {op} in {expr}"))?;
+                Float::with_val(x.prec(), Float::parse(entry.text()).unwrap())
+            }
         };
         if !value.is_finite() {
             return Err(format!("non-finite value evaluating {expr}"));

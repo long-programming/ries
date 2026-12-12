@@ -52,6 +52,31 @@ For a deeper search, start with four threads.
 
 RIES generates expressions in parallel and processes them in the same order as a single-threaded run. This preserves the sequence of matches, including ties and early stops. Short searches, debug traces and `--find-expression` run serially. The thread budget is 1–64. The memory limit covers the index and equation history. Worker stacks, arithmetic caches and bounded queues use additional memory.
 
+## Search with additional constants
+
+The [catalog](verify/constants.in) is **off by default**. List the names and sources, then choose one or more names separated by commas. Use `--constants all` for the whole set. The build and search use local data.
+
+```sh
+./ries -p --list-constants
+./ries -p --constants bstar -s --one-sided -l-1 1.37752462975164
+./ries -p --constants deadline,feigenbaum,catalan -l1 2.50631415926535897932
+```
+
+The second command finds `x = 1+bstar`. This is a known relation for the [optimal affine deadline](https://github.com/long-mathematics/deterministic-von-neumann-fair-extractor/blob/875aa01f933330717de2642ee76e8ccba36b57d4/notes/verified-constants.md). When looking for a formula for a particular constant, leave it and its known equivalents out of the selected names.
+
+### Look for relationships between constants
+
+```sh
+./ries -p --relations --constants deadline,bstar
+./ries -p --relations -l0 --threads 4
+```
+
+The first command checks the known relation in both directions. The second searches all 156 ordered pairs. Each search targets the first 14 fractional digits of one constant and adds only the other to the usual symbols. RIES checks improving one-sided matches that use that symbol against the remaining digits at 384-bit precision. It prints the first passing formula per direction. The absolute error threshold is `10^-(min(source places, 70) - 3)` using the less precise source. The search level defaults to `-l-1` and ranges from `-l-4` to `-l5`. Each extra level roughly quadruples the work per pair.
+
+These are numerical leads. A small residual can reflect rounding, a known dependency or a coincidence. The check uses finite input decimals and does not propagate uncertainty through a formula. The search can miss relations outside its budget or among equations that never improve the best match.
+
+[Catalog sources and refresh instructions](tools/README.md)
+
 ## Use RIES from Rust
 
 Add the repository as a local dependency in your project's `Cargo.toml`. Adjust the path to your checkout.
