@@ -1,6 +1,6 @@
 //! Opt-in discovery. Keep high-precision work separate from the ordinary search.
 #![forbid(unsafe_code)]
-use ries::recognize::{algebraic, linear, triples, Evidence, Number, BASIS};
+use ries::recognize::{algebraic, linear, nonlinear, triples, Evidence, Number, BASIS};
 use std::{collections::BTreeMap, process::ExitCode};
 
 const HELP: &str =
@@ -8,9 +8,12 @@ const HELP: &str =
   --algebraic VALUE       Try polynomials of degree 1 through N (default 8, max 8)
   --pslq VALUE,TERM,...   Integer relation involving VALUE (2–9 terms total)
   --catalog               Scan catalog polynomials, basis relations and triples
+  --nonlinear             Search sums of transforms, products and quadratics
+  --focus NAME            Limit nonlinear discovery to one catalog input
   --height N              PSLQ coefficient limit (default 64, max 10000)
   --triple-height N       Catalog triple coefficient limit (default 12, max 32)
 VALUE is a catalog or basis name, or a fixed-point decimal with 30–100 places.
+Terms include a*b, a/b, a^2, a^3, 1/a, sqrt(a), ln(a), exp(a), W(a), gamma(a), exp2inv(a).
 Results are numerical candidates. No proof of identity or minimality.";
 
 fn formula(names: &[&str], row: &[i32]) -> String {
@@ -59,6 +62,7 @@ fn run() -> Result<(), String> {
     let mut tsv = false;
     let mut explicit = Vec::new();
     let mut mode = None;
+    let mut focus = None;
     while let Some(opt) = args.next() {
         if matches!(opt.as_str(), "--height" | "--degree" | "--triple-height") {
             explicit.push(opt.clone());
@@ -68,8 +72,8 @@ fn run() -> Result<(), String> {
                 .ok_or_else(|| format!("Missing argument to {opt}"))
         };
         match opt.as_str() {
-            "--catalog" | "--pslq" | "--algebraic" if mode.is_none() => {
-                let input = if opt == "--catalog" {
+            "--catalog" | "--nonlinear" | "--pslq" | "--algebraic" if mode.is_none() => {
+                let input = if matches!(opt.as_str(), "--catalog" | "--nonlinear") {
                     String::new()
                 } else {
                     next()?
@@ -79,6 +83,7 @@ fn run() -> Result<(), String> {
             "--height" => height = next()?.parse().map_err(|_| "Invalid height")?,
             "--degree" => degree = next()?.parse().map_err(|_| "Invalid degree")?,
             "--triple-height" => th = next()?.parse().map_err(|_| "Invalid triple height")?,
+            "--focus" => focus = Some(next()?),
             "--tsv" => tsv = true,
             "--help" | "-h" => {
                 println!(
@@ -92,14 +97,23 @@ fn run() -> Result<(), String> {
     }
     let (mode, input) = mode.ok_or(HELP)?;
     let catalog = mode == "--catalog";
+    let nonlinear_mode = mode == "--nonlinear";
+    if focus.is_some() && !nonlinear_mode
+        || nonlinear_mode && explicit.iter().any(|o| o == "--degree")
+    {
+        return Err("Use --focus only with --nonlinear and --degree only with polynomials".into());
+    }
     if !catalog
+        && !nonlinear_mode
         && explicit
             .iter()
             .any(|o| o == "--triple-height" || (mode == "--pslq" && o == "--degree"))
     {
         return Err("Option does not apply to this mode".into());
     }
-    let values = if catalog {
+    let mut values = if nonlinear_mode {
+        Vec::new()
+    } else if catalog {
         Number::catalog()
     } else {
         input
@@ -108,7 +122,17 @@ fn run() -> Result<(), String> {
             .collect::<Result<Vec<_>, _>>()?
     };
     let mut hits = BTreeMap::new();
+    let mut derived = BTreeMap::new();
     let mut record = |method: &str, vs: &[&Number], hit: Evidence| {
+        if tsv {
+            for (v, &k) in vs.iter().zip(&hit.coefficients) {
+                if k != 0 && v.operands().next().is_some() {
+                    derived
+                        .entry(v.name().to_owned())
+                        .or_insert_with(|| (*v).clone());
+                }
+            }
+        }
         let mut terms: Vec<_> = vs
             .iter()
             .map(|v| v.name())
@@ -128,7 +152,9 @@ fn run() -> Result<(), String> {
         hits.entry(equation)
             .or_insert((data, hit.residual, hit.bound));
     };
-    if mode == "--pslq" {
+    if nonlinear_mode {
+        values = nonlinear(focus.as_deref(), height, th, &mut record)?;
+    } else if mode == "--pslq" {
         let vs: Vec<_> = values.iter().collect();
         if let Some(hit) = linear(&vs, height)? {
             record("pslq", &vs, hit)
@@ -176,6 +202,18 @@ fn run() -> Result<(), String> {
         }
     }
     if tsv {
+        for x in values.iter().filter(|v| v.operands().next().is_some()) {
+            derived.insert(x.name().to_owned(), x.clone());
+        }
+        values.retain(|v| v.operands().next().is_none());
+        for x in derived.into_values() {
+            for name in x.operands() {
+                if !values.iter().any(|v| v.name() == name) {
+                    values.push(Number::parse(name)?);
+                }
+            }
+            values.push(x);
+        }
         for x in &values {
             let (text, places, source) = x.provenance();
             println!("value\t{}\t{text}\t{places}\t{source}", x.name());

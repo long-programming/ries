@@ -70,6 +70,33 @@ To record a review, use `python3 tools/discover.py review results.sqlite omega i
 
 Screening uses at most 42 fractional places and holds back at least 12. For a linear combination, the acceptance budget is the sum of each absolute coefficient times the corresponding input unit. For a polynomial the reported budget is the larger absolute change from the center to either endpoint. These tests assume the source precision. They cannot check whether the original source digits are correct. A search with no matches gives no evidence of transcendence or independence.
 
+### Nonlinear discovery
+
+```sh
+./ries-recognize --nonlinear
+./ries-recognize --nonlinear --focus deadline --height 10000 --triple-height 32
+./ries-recognize --pslq 'deadline,beta,bzero,beta*bzero,beta/bzero,bzero/beta,1'
+./ries-recognize --pslq 'ln(dimer_growth),catalan/pi'
+```
+
+A term can use one operation on positive atomic inputs. The syntax is `x^2`, `x^3`, `1/x`, `sqrt(x)`, `ln(x)`, `exp(x)`, `W(x)` (principal Lambert W), `gamma(x)` (Euler’s gamma function), `exp2inv(x)` (2 raised to 1/x), `x*y` or `x/y`. Products and quotients require distinct non-unit operands. Quote expressions in the shell. Keep related basis terms out of the same PSLQ vector unless testing the dependency itself.
+
+The automated scan uses the catalog and nine primitive basis terms, omitting precomputed powers and products. It tries the following families.
+
+* A sorted index of small multiples finds proportional matches between a raw input and a transform, sums of three terms with distinct parents, and products of two inputs proportional to a third term. Sums must include a transform and, on a full scan, a raw input. The index uses `--triple-height`. It drops transforms proportional to raw inputs after the direct check, including aliases such as W(e) = 1. Sums skip proportional pairs.
+* PSLQ tries `x,y,x*y,x^2,y^2,1` on pairs of non-unit inputs. Both variables and a nonlinear term must participate. The search suppresses pairs with a detected linear relation. Use `--height` for PSLQ.
+* A focused run requires the chosen input in each result and also tries sums anchored on its transforms. It tests quadratics involving the focus. For each other pair it tries `focus,x,y,x*y,x/y,y/x,1` and requires a product or quotient. Focusing on either `deadline` or `bstar` removes its known affine counterpart. The Rust callback can receive equivalent rows from different search paths. The CLI coalesces normalized equations.
+
+Each operation is evaluated separately on the prefixes and on the full decimals. The uncertainty estimate rounds the maximum endpoint change up to a decimal unit, capped at the precision of the least precise input. Gamma intervals crossing its minimum are excluded. The scan skips unsupported unary arguments (including exp or gamma above 12 and exp2inv below 1/32), tiny or large outputs and results with fewer than 25 supported decimal places. The binary64 index, bounded PSLQ and alias filtering can miss relations. The residual check is a numerical test, even when it returns zero.
+
+```sh
+python3 tools/discover.py recognize nonlinear.sqlite --nonlinear
+python3 tools/discover.py identities nonlinear.sqlite --name gauss
+python3 tools/check_transforms.py nonlinear.sqlite > replay.tsv
+```
+
+The archive stores each derived term with its parent names in `source` after `derived:`. The name filter includes parents. The optional replay requires mpmath. It recomputes terms from the archived parent decimals at 170 digits, checks endpoint changes, and checks each equation against its recorded precision budget. Use `--study ID` to select an earlier study. Source digits and mathematical identities still require independent review.
+
 ### Archive and cross-check
 
 ```sh

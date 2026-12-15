@@ -107,9 +107,13 @@ Build the optional Rust recognizer with `make ries-recognize`. It works directly
 ./ries-recognize --pslq euler_1_4,euler_gamma,pi,ln2
 ./ries-recognize --pslq deadline,bstar,1
 ./ries-recognize --catalog
+./ries-recognize --nonlinear --focus deadline
+./ries-recognize --pslq 'du_bois_reymond_4,du_bois_reymond_2^2,du_bois_reymond_2,1'
 ```
 
 The first command finds `x^3 - x - 1 = 0`. The second recovers the relation `8*euler_1_4 = pi + 2*ln2 + 2*euler_gamma`. Replace the first name with your own fixed-point decimal (30–100 places) to test a conjecture. Run `./ries-recognize --help` for available basis terms and limits.
+
+Use [nonlinear discovery](tools/README.md#nonlinear-discovery) to search products, powers, logarithms and other functions. Omit `--focus` to scan the whole catalog. The last command above recovers an example directly from the [second](https://oeis.org/A062546) and [fourth](https://oeis.org/A207528) du Bois-Reymond constants, named D₂ and D₄ here. It finds 2D₄ = D₂² + 5D₂ − 1.
 
 To save a catalog scan and look up every relation involving a particular constant, use the same SQLite file as a pair search or start a new one.
 
