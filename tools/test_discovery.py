@@ -29,6 +29,12 @@ class Discovery(unittest.TestCase):
             "AND class='known family' AND postfix='xr' AND weight=25"
         ).fetchone(), (2,))
 
+        discover.review(self.db, run, 'omega', 'inverse_omega', 'one')
+        discover.review(self.db, run, 'inverse_omega', 'omega', 'updated')
+        self.assertEqual(self.db.execute('SELECT note FROM reviews').fetchall(), [('updated',)])
+        with self.assertRaises(ValueError):
+            discover.review(self.db, run, 'omega', 'omega', 'invalid')
+
     def test_reject_incomplete_second_pass(self):
         original = discover.output
 

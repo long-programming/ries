@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS evidence (
     PRIMARY KEY (run, mode, target, input),
     FOREIGN KEY (run,target) REFERENCES constants, FOREIGN KEY (run,input) REFERENCES constants
 );
+CREATE TABLE IF NOT EXISTS reviews (
+    run INTEGER REFERENCES runs, a TEXT, b TEXT, note TEXT, PRIMARY KEY (run,a,b)
+);
 CREATE VIEW IF NOT EXISTS equations AS
     SELECT run, equation, class, count(DISTINCT mode) AS modes, count(DISTINCT target) AS directions,
            min(weight) AS weight, min(places) AS places
@@ -106,17 +109,32 @@ def scan(db, level, threads, bins=BINS):
         return run
 
 
+def review(db, run, first, second, note):
+    a, b = sorted((first, second))
+    if not db.execute('SELECT 1 FROM evidence WHERE run=? AND min(target,input)=? '
+                      'AND max(target,input)=?', (run, a, b)).fetchone():
+        raise ValueError('no evidence for this pair in the selected run')
+    with db:
+        db.execute('INSERT OR REPLACE INTO reviews VALUES (?,?,?,?)',
+                   (run, a, b, ' '.join(note.split())))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    for op in ('scan', 'list', 'runs'):
+    for op in ('scan', 'list', 'runs', 'review'):
         cmd = commands.add_parser(op)
         cmd.add_argument('database', type=Path)
         if op == 'scan':
             cmd.add_argument('-l', '--level', type=int, choices=range(-4, 6), default=-1)
             cmd.add_argument('-j', '--threads', type=int, default=1)
-        elif op == 'list':
+        if op in ('list', 'review'):
             cmd.add_argument('--run', type=int, help='run number (default latest)')
+        if op == 'review':
+            cmd.add_argument('first')
+            cmd.add_argument('second')
+            cmd.add_argument('note', help='record or replace the review note for this pair')
+        if op == 'list':
             cmd.add_argument('--name', help='show all evidence involving this constant')
             cmd.add_argument('--all', action='store_true', help='include controls and known families')
     args = parser.parse_args()
@@ -139,13 +157,22 @@ def main():
         run = args.run if args.run is not None else db.execute('SELECT max(id) FROM runs').fetchone()[0]
         if not db.execute('SELECT 1 FROM runs WHERE id=?', (run,)).fetchone():
             parser.error('no such run')
+        if args.command == 'review':
+            if not args.note.strip():
+                parser.error('review note cannot be empty')
+            try:
+                review(db, run, args.first, args.second, args.note)
+            except ValueError as error:
+                parser.error(str(error))
+            return
         rows = db.execute("""
             SELECT e.class,q.modes,e.mode,e.target,e.formula,e.weight,e.places,e.residual,
-                   t.source AS target_source,s.source AS input_source
+                   t.source AS target_source,s.source AS input_source,ifnull(r.note,'') AS review
             FROM evidence e JOIN equations q USING(run,equation,class)
             JOIN constants t ON t.run=e.run AND t.name=e.target
             JOIN constants s ON s.run=e.run AND s.name=e.input
-            WHERE e.run=? AND (e.class='candidate' OR ? OR ? IN (e.input,e.target))
+            LEFT JOIN reviews r ON r.run=e.run AND r.a=min(e.target,e.input) AND r.b=max(e.target,e.input)
+            WHERE e.run=? AND ((e.class='candidate' AND r.note IS NULL) OR ? OR ? IN (e.input,e.target))
               AND (? IS NULL OR ? IN (e.input,e.target))
             ORDER BY q.modes DESC,q.places DESC,q.weight,e.equation,e.target,e.mode
             """, (run, args.all, args.name, args.name, args.name))
