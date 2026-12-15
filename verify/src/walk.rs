@@ -246,11 +246,9 @@ impl<'m> Walker<'_, 'm, '_> {
                 return Ok(1.);
             }
             Sink::Worker(worker) => {
-                worker.push(
-                    value,
-                    expr,
-                    N::load(value.value, self.machine).double() as f32,
-                )?;
+                worker.push(value, expr, || {
+                    N::load(value.value, self.machine).double() as f32
+                })?;
                 return Ok(1.);
             }
         };

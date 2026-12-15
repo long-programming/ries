@@ -235,10 +235,11 @@ pub(crate) struct Directory {
 }
 
 impl Directory {
-    pub fn route(&self, hint: f32) -> Route {
+    pub fn route(&self, hint: impl FnOnce() -> f32) -> Route {
         if self.bins.is_empty() {
             return Route::ROOT;
         }
+        let hint = hint();
         let b = bucket(hint);
         let start = self.bins[b] as usize;
         let range = &self.leaves[start..self.bins[b + 1] as usize];
@@ -259,9 +260,12 @@ struct Neighbors {
 }
 
 impl ExprIndex {
-    pub(crate) fn directory(&self) -> Directory {
+    pub(crate) fn directory(&self, workers: usize) -> Directory {
         let mut dir = Directory::default();
-        if !self.unrestricted || self.pages.len < 4096 {
+        // With few generators a small directory costs more to build and
+        // query than it saves the coordinator. Defer until larger passes.
+        let minimum = if workers == 1 { 8192 } else { 4096 };
+        if !self.unrestricted || self.pages.len < minimum {
             return dir;
         }
         fn visit(pages: &Pages, id: Id, upper: f32, depth: u8, leaves: &mut Vec<(f32, Id)>) {
@@ -469,6 +473,7 @@ impl ExprIndex {
         }
     }
 
+    #[inline(always)]
     unsafe fn insert(
         &mut self,
         (hint, route): (f32, Route),
@@ -563,6 +568,7 @@ impl ExprIndex {
 
     // Compare against the candidate in place. Only a unique key needs
     // storage. Its writer must initialize the record within `used` bytes.
+    #[inline(always)]
     unsafe fn probe(
         &mut self,
         (hint, route): (f64, Route),
@@ -839,15 +845,15 @@ mod tests {
             let key = 3 * i;
             assert_eq!(probe(&mut index, key, key as f64, usize::MAX).0, 1);
         }
-        let directory = index.directory();
+        let directory = index.directory(4);
         assert!(!directory.leaves.is_empty());
         for &(bound, _) in &directory.leaves {
-            assert_eq!(directory.route(bound).0, NONE);
+            assert_eq!(directory.route(|| bound).0, NONE);
         }
         let mut stale = 0;
         for i in 0..160000 {
             let key = (i * 7919 % 80000) * 3 + 1 + i / 80000;
-            let route = directory.route(key as f32);
+            let route = directory.route(|| key as f32);
             assert_ne!(route.0, NONE);
             stale += usize::from(index.pages[route.0].next != route.1);
             let (status, r) = routed_probe(&mut index, key, key as f64, usize::MAX, route);

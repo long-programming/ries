@@ -44,7 +44,13 @@ impl Worker<'_> {
             .map_err(|_| Stop::WorkerUnavailable)
     }
 
-    pub(super) fn push(&mut self, value: Operand, expr: &[u8], hint: f32) -> Result<(), Stop> {
+    #[inline(always)]
+    pub(super) fn push(
+        &mut self,
+        value: Operand,
+        expr: &[u8],
+        hint: impl FnOnce() -> f32,
+    ) -> Result<(), Stop> {
         self.batch
             .values
             .push((value.value, value.dx, self.directory.route(hint)));
@@ -65,7 +71,7 @@ impl Task<'_> {
     ) -> Result<Pass, Stop> {
         let cache =
             self.machine.mantissa_bits() != 53 && matching.reports.memory_limit == usize::MAX;
-        let directory = &index.directory();
+        let directory = &index.directory(workers);
         std::thread::scope(|scope| {
             let mut queues = Vec::with_capacity(workers);
             for skip in 0..workers {
