@@ -92,3 +92,53 @@ fn indexed_search_rejects_rational_multiples_and_recovers_a_real_triple() {
     assert_eq!(hits[0].0, [3, 4, 5]);
     assert_eq!(hits[0].1.coefficients, [-2, -1, 1]);
 }
+
+#[test]
+fn nonlinear_terms_use_source_accuracy() {
+    for (names, row) in [
+        (
+            "du_bois_reymond_4,du_bois_reymond_2^2,du_bois_reymond_2,1",
+            vec![2, -1, -5, 1],
+        ),
+        ("catalan/pi,dimer", vec![-1, 1]),
+        ("ln(dimer_growth),dimer", vec![-1, 1]),
+        ("exp2inv(ln2),e", vec![-1, 1]),
+        ("W(neg_madelung_c4),ln2", vec![-1, 2]),
+        (
+            "gamma(0.5000000000000000000000000000000000000000),sqrt(pi)",
+            vec![-1, 1],
+        ),
+    ] {
+        let ns: Vec<_> = names.split(',').map(number).collect();
+        let hit = linear(&ns.iter().collect::<Vec<_>>(), 100).unwrap();
+        assert_eq!(hit.map(|r| r.coefficients), Some(row), "{names}");
+    }
+    let near = number("gamma(0.5000000000000000000000000000000000090000)");
+    assert!(linear(&[&near, &number("sqrt(pi)")], 100)
+        .unwrap()
+        .is_none());
+    let d = number("exp2inv(deadline)");
+    assert!(d.provenance().1 <= 40);
+    assert_eq!(d.operands().collect::<Vec<_>>(), ["deadline"]);
+}
+
+#[test]
+fn nonlinear_grammar_and_aliases() {
+    for s in [
+        "pi*pi",
+        "1*e",
+        "ln(1)",
+        "pi/ln(2)",
+        "exp(pi^2)",
+        "a**b",
+        "ln(-1.000000000000000000000000000000)",
+    ] {
+        assert!(Number::parse(s).is_err(), "{s}");
+    }
+    for (x, y) in [("pi^2", "pi2"), ("pi*ln2", "pi_ln2"), ("pi*e", "e*pi")] {
+        assert!(linear(&[&number(x), &number(y)], 10).is_err());
+    }
+    for name in ["1", "unknown", "pi^2"] {
+        assert!(ries::recognize::nonlinear(Some(name), 10, 2, |_, _, _| unreachable!()).is_err());
+    }
+}

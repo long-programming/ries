@@ -68,6 +68,21 @@ class Discovery(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM terms WHERE name='plastic'").fetchone(), (4,))
         self.assertFalse(self.db.execute('PRAGMA foreign_key_check').fetchall())
 
+    def test_nonlinear_search_and_provenance(self):
+        study = discover.recognize(self.db, ['--nonlinear', '--height', '2', '--triple-height', '1'])
+        self.assertEqual(self.db.execute(
+            "SELECT source FROM study_values WHERE study=? AND name='gauss*pi'", (study,)
+        ).fetchone(), ('derived:gauss,pi',))
+        self.assertIn(('product', 'lemniscate - gauss*pi = 0'), self.db.execute(
+            'SELECT method,equation FROM identities WHERE study=?', (study,)).fetchall())
+        self.assertFalse(self.db.execute("SELECT name FROM terms WHERE name='W(e)'").fetchall())
+        self.assertFalse(self.db.execute('PRAGMA foreign_key_check').fetchall())
+
+    def test_nonlinear_missing_operand(self):
+        text = 'value\tx^2\t2\t25\tderived:x\n#\t1\t0\n'
+        with patch('subprocess.check_output', return_value=text), self.assertRaises(ValueError):
+            discover.recognize(self.db, ['--nonlinear'])
+
     def test_bad_evidence_rolls_back(self):
         text = ('value\tx\t1.4\t30\tuser\nhit\tpolynomial\tx\t-2,0,1\t0\t1e-30\tfake\n#\t1\t1\n')
         with patch('subprocess.check_output', return_value=text), self.assertRaises(ValueError):

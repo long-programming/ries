@@ -1,6 +1,8 @@
 //! Bounded integer relations on decimal inputs. Screening uses only a prefix.
 //! A match is numerical evidence, even when the recorded residual rounds to zero.
+mod nonlinear;
 mod pslq;
+pub use nonlinear::nonlinear;
 use ries_verify::{eval, Float, CATALOG, DISCOVERY};
 use rug::Assign;
 
@@ -46,8 +48,12 @@ pub struct Number {
 }
 
 impl Number {
-    /// Resolve a catalog name, a basis name or a signed fixed-point decimal.
+    /// Resolve an atomic name, signed fixed-point decimal or shallow expression.
     pub fn parse(name: &str) -> Result<Self, String> {
+        Self::expression(name)
+    }
+
+    fn atom(name: &str) -> Result<Self, String> {
         let (text, places, source) = if let Some(c) = CATALOG
             .iter()
             .chain(DISCOVERY)
@@ -180,11 +186,22 @@ pub fn linear(values: &[&Number], height: i32) -> Result<Option<Evidence>, Strin
     if !(2..=9).contains(&values.len()) || !(1..=10000).contains(&height) {
         return Err("Use 2–9 terms and a coefficient limit of 1–10000".into());
     }
-    if values
-        .iter()
-        .enumerate()
-        .any(|(i, v)| values[..i].iter().any(|w| v.full == w.full))
-    {
+    // A basis term and the same expression evaluated from its operands
+    // may differ by a few rounding bits in their stored decimals.
+    fn key(v: &Number) -> &str {
+        match v.name() {
+            "pi^2" => "pi2",
+            "pi^3" => "pi3",
+            "ln2^2" => "ln2_sq",
+            "ln2*pi" => "pi_ln2",
+            _ => v.name(),
+        }
+    }
+    if values.iter().enumerate().any(|(i, v)| {
+        values[..i]
+            .iter()
+            .any(|w| v.full == w.full || key(v) == key(w))
+    }) {
         return Err("Duplicate value in PSLQ basis".into());
     }
     let sample: Vec<_> = values.iter().map(|v| v.sample.clone()).collect();

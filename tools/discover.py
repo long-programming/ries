@@ -201,6 +201,11 @@ def recognize(db, options, binary=RECOGNIZER):
             raise ValueError('unexpected recognizer record')
     if not values or lines[-1] != f'#\t{len(values)}\t{len(rows)}':
         raise ValueError('incomplete recognition results')
+    for name, (_, _, source) in values.items():
+        if source.startswith('derived:'):
+            for parent in source[8:].split(','):
+                if parent not in values or values[parent][2].startswith('derived:'):
+                    raise ValueError(f'invalid operand {parent} for {name}')
     exact = {n: (Fraction(x), Fraction(1, 10**p)) for n, (x, p, _) in values.items()}
     key = hashlib.sha256(repr((digest, options, text)).encode()).hexdigest()
     db.executescript(STUDIES)
@@ -246,6 +251,8 @@ def main():
     cmd = commands.add_parser('recognize', help='archive a high-precision recognition search')
     cmd.add_argument('database', type=Path)
     modes = cmd.add_mutually_exclusive_group()
+    modes.add_argument('--nonlinear', action='store_true', help='products, transforms and quadratics')
+    cmd.add_argument('--focus', help='limit nonlinear search to one input')
     modes.add_argument('--pslq', metavar='VALUE,TERM,...')
     modes.add_argument('--algebraic', metavar='VALUE')
     cmd.add_argument('--degree', type=int)
@@ -262,7 +269,13 @@ def main():
     db.execute('PRAGMA foreign_keys=ON')
     if args.command == 'recognize':
         options = ['--catalog']
-        if args.pslq is not None:
+        if args.focus and not args.nonlinear:
+            parser.error('--focus requires --nonlinear')
+        if args.nonlinear:
+            options = ['--nonlinear']
+            if args.focus:
+                options.extend(['--focus', args.focus])
+        elif args.pslq is not None:
             options = ['--pslq', args.pslq]
         elif args.algebraic is not None:
             options = ['--algebraic', args.algebraic]
@@ -285,8 +298,10 @@ def main():
             parser.error('no such study')
         rows = db.execute('''SELECT status,method,equation,residual,budget FROM identities
             WHERE study=? AND (? IS NULL OR equation IN
-                (SELECT equation FROM terms WHERE study=? AND name=?))
-            ORDER BY status,method,equation''', (study, args.name, study, args.name))
+                (SELECT equation FROM terms JOIN study_values USING(study,name)
+                 WHERE study=? AND (name=? OR (source LIKE 'derived:%' AND
+                     instr(',' || substr(source,9) || ',', ',' || ? || ',') > 0))))
+            ORDER BY status,method,equation''', (study, args.name, study, args.name, args.name))
         print(*(c[0] for c in rows.description), sep='\t')
         for row in rows:
             print(*row, sep='\t')
