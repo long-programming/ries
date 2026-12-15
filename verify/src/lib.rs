@@ -1,6 +1,6 @@
 //! RIES expression search and high-precision candidate verification.
 mod catalog;
-pub use catalog::{Constant, CATALOG};
+pub use catalog::{Constant, Relation, CATALOG, DISCOVERY, SLOTS};
 mod decimal;
 mod display;
 mod eval;
@@ -76,6 +76,7 @@ pub struct Verifier {
     last: [Vec<u8>; 2],
     target: Float,
     angles: Angles,
+    extras: Vec<Constant>,
     trig_scale: Option<Float>,
     match_radius: Option<Float>,
     best: Option<(Float, i32)>,
@@ -120,6 +121,7 @@ impl Verifier {
         Some(Self {
             target,
             angles: Angles::default(),
+            extras: Vec::new(),
             trig_scale,
             match_radius,
             history: history::History::default(),
@@ -134,7 +136,14 @@ impl Verifier {
 
     fn offset_at(&mut self, lhs: &str, rhs: &str, seed: f64, bits: u32) -> Option<Float> {
         let mut eval = |expr, x: &Float| {
-            eval_with_angles(expr, x, self.trig_scale.as_ref(), Some(&mut self.angles)).ok()
+            eval_with_angles(
+                expr,
+                x,
+                self.trig_scale.as_ref(),
+                Some(&mut self.angles),
+                &self.extras,
+            )
+            .ok()
         };
         let target = &self.target;
         let constant = !rhs.contains('x');

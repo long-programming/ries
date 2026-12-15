@@ -286,7 +286,8 @@ Target value is required and may be any number. Options include:
   -l3   Search further (``level-3 search'')
   --list-constants   List optional constants, digits, codes and sources
   --constants NAMES  Add comma-separated names or all (default none)
-  --relations        Search selected pairs or the whole catalog (default -l-1)
+  --relations        Search selected pairs (default core set, -l-1)
+  --relations-tsv    Tab-separated evidence. Use --constants catalog for all pairs
   --threads N   Use up to N threads for expression generation (default 1)
   -x    Show matched values as ``x = value'' rather than ``x = T + epsilon''
   -s    (Sort of) solve by transforming to ``x = ...'' form

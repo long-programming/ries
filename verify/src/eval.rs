@@ -33,7 +33,7 @@ fn pop(stack: &mut Vec<Float>) -> Result<Float, String> {
 }
 
 pub fn eval(expr: &str, x: &Float, trig_scale: Option<&Float>) -> Result<Float, String> {
-    eval_with_angles(expr, x, trig_scale, None)
+    eval_with_angles(expr, x, trig_scale, None, &[])
 }
 
 pub(super) fn eval_with_angles(
@@ -41,6 +41,7 @@ pub(super) fn eval_with_angles(
     x: &Float,
     trig_scale: Option<&Float>,
     mut angles: Option<&mut Angles>,
+    extras: &[crate::Constant],
 ) -> Result<Float, String> {
     let mut stack = Vec::new();
     for op in expr.chars() {
@@ -82,8 +83,9 @@ pub(super) fn eval_with_angles(
                 }
             }
             _ => {
-                let entry = crate::CATALOG
+                let entry = extras
                     .iter()
+                    .chain(crate::CATALOG)
                     .find(|c| char::from(c.code) == op)
                     .ok_or_else(|| format!("unsupported postfix symbol {op} in {expr}"))?;
                 Float::with_val(x.prec(), Float::parse(entry.text()).unwrap())

@@ -30,7 +30,7 @@ pub struct Machine {
     pub(crate) default_scale: u8,
     pub(crate) format: u8,
     pub(crate) trace: u8,
-    pub(crate) extras: Vec<(&'static crate::Constant, Raw)>,
+    pub(crate) extras: Vec<(crate::Constant, Raw)>,
 }
 
 impl Machine {

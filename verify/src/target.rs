@@ -134,7 +134,10 @@ impl Settings {
             };
             Verifier::new(text.to_str().ok()?, shifted, scale)
         })();
-        let verifier = verifier.ok_or(SearchError::InvalidTarget)?;
+        let mut verifier = verifier.ok_or(SearchError::InvalidTarget)?;
+        verifier
+            .extras
+            .extend(self.machine.extras.iter().map(|(c, _)| *c));
         if self.anagram {
             self.one_sided = true;
         }
