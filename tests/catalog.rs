@@ -103,3 +103,25 @@ fn invalid_selection_and_ignored_constraints_are_errors() {
         cli(args, false);
     }
 }
+
+#[test]
+fn relation_order_is_independent_of_threads_and_selection_size() {
+    let run = |n| {
+        cli(
+            &[
+                "--relations",
+                "--threads",
+                n,
+                "--constants",
+                "beta,deadline,catalan,bstar",
+                "-l-1",
+            ],
+            true,
+        )
+    };
+    let serial = run("1");
+    assert!(serial.contains("12 directed pairs searched, 2 numerical matches"));
+    for n in ["2", "3", "16"] {
+        assert_eq!(run(n), serial);
+    }
+}

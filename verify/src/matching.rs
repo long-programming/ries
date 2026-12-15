@@ -160,6 +160,7 @@ impl<'a> Matching<'a> {
     pub(super) fn insert<N: Real>(
         &mut self,
         index: &mut ExprIndex,
+        route: crate::index::Route,
         top: &Operand,
         expr: &[u8],
     ) -> Result<bool, Stop> {
@@ -170,7 +171,7 @@ impl<'a> Matching<'a> {
             return Ok(false);
         }
         let (status, growth, near) =
-            index.store(hint, top, expr, self.reports.remaining(), |raw| {
+            index.store((hint, route), top, expr, self.reports.remaining(), |raw| {
                 // Numeric hints can round distinct extended values together.
                 N::load(raw, m)
                     .partial_cmp(&value)

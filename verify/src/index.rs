@@ -220,6 +220,38 @@ impl Record<'_> {
     }
 }
 
+// Only numeric separators and leaf IDs cross the thread boundary. The
+// coordinator owns all pages and all packed records throughout the pass.
+#[derive(Clone, Copy)]
+pub(crate) struct Route(Id, Id);
+impl Route {
+    pub const ROOT: Self = Self(NONE, NONE);
+}
+
+#[derive(Default)]
+pub(crate) struct Directory {
+    leaves: Vec<(f32, Id)>,
+    bins: Vec<Id>,
+}
+
+impl Directory {
+    pub fn route(&self, hint: f32) -> Route {
+        if self.bins.is_empty() {
+            return Route::ROOT;
+        }
+        let b = bucket(hint);
+        let start = self.bins[b] as usize;
+        let range = &self.leaves[start..self.bins[b + 1] as usize];
+        let i = start + range.partition_point(|&(bound, _)| bound < hint);
+        let (bound, id) = self.leaves[i];
+        // A rounded tie with a separator requires native comparison.
+        if bound == hint || hint.is_nan() {
+            return Route::ROOT;
+        }
+        Route(id, self.leaves.get(i + 1).map_or(NONE, |&(_, next)| next))
+    }
+}
+
 struct Neighbors {
     pub near: [Expr; NEAR * 2],
     pub stored: Expr,
@@ -227,6 +259,41 @@ struct Neighbors {
 }
 
 impl ExprIndex {
+    pub(crate) fn directory(&self) -> Directory {
+        let mut dir = Directory::default();
+        if !self.unrestricted || self.pages.len < 4096 {
+            return dir;
+        }
+        fn visit(pages: &Pages, id: Id, upper: f32, depth: u8, leaves: &mut Vec<(f32, Id)>) {
+            let p = &pages[id];
+            for (i, &child) in p.children[..=p.len].iter().enumerate() {
+                let bound = if i == p.len { upper } else { p.hints[i] };
+                if depth == 2 {
+                    leaves.push((bound, child));
+                } else {
+                    visit(pages, child, bound, depth - 1, leaves);
+                }
+            }
+        }
+        if dir.leaves.try_reserve_exact(self.pages.len).is_err()
+            || dir.bins.try_reserve_exact(2 * HALF + 1).is_err()
+        {
+            return Directory::default();
+        }
+        visit(
+            &self.pages,
+            self.root,
+            f32::INFINITY,
+            self.depth,
+            &mut dir.leaves,
+        );
+        for (i, &(hint, _)) in dir.leaves.iter().enumerate() {
+            dir.bins.resize(bucket(hint) + 1, i as Id);
+        }
+        dir.bins.push(dir.leaves.len() as Id);
+        dir
+    }
+
     // Find the parent slot only when splitting. Splitting an ancestor
     // can move this page to a different parent, so read the link again.
     fn split(&mut self, left: Id, remaining: &mut Option<usize>) -> Option<Id> {
@@ -365,8 +432,19 @@ impl ExprIndex {
     }
 
     #[inline]
-    fn locate(&self, hint: f32, compare: impl Fn(Expr) -> Ordering) -> Result<Expr, (Id, usize)> {
-        let mut id = self.routes.get(bucket(hint)).copied().unwrap_or(NONE);
+    fn locate(
+        &self,
+        hint: f32,
+        route: Route,
+        compare: impl Fn(Expr) -> Ordering,
+    ) -> Result<Expr, (Id, usize)> {
+        // A leaf can only lose keys by splitting, which permanently changes
+        // its successor. A split since the snapshot invalidates this shortcut.
+        let mut id = if route.0 != NONE && self.pages[route.0].next == route.1 {
+            route.0
+        } else {
+            self.routes.get(bucket(hint)).copied().unwrap_or(NONE)
+        };
         if id == NONE {
             id = self.root;
         }
@@ -393,7 +471,7 @@ impl ExprIndex {
 
     unsafe fn insert(
         &mut self,
-        hint: f32,
+        (hint, route): (f32, Route),
         write: impl FnOnce(Expr),
         used: usize,
         out: &mut Neighbors,
@@ -406,7 +484,7 @@ impl ExprIndex {
         }
         #[cfg(feature = "bench-index")]
         let start = self.timings.enabled.then(std::time::Instant::now);
-        let found = self.locate(hint, compare);
+        let found = self.locate(hint, route, compare);
         #[cfg(feature = "bench-index")]
         if let Some(start) = start {
             self.timings.record(start.elapsed(), found.is_ok());
@@ -487,7 +565,7 @@ impl ExprIndex {
     // storage. Its writer must initialize the record within `used` bytes.
     unsafe fn probe(
         &mut self,
-        hint: f64,
+        (hint, route): (f64, Route),
         write: impl FnOnce(Expr),
         used: usize,
         available: usize,
@@ -500,7 +578,7 @@ impl ExprIndex {
         };
         let mut remaining = Some(available);
         let status = self.insert(
-            hint as f32,
+            (hint as f32, route),
             write,
             used,
             &mut result,
@@ -517,7 +595,7 @@ impl ExprIndex {
     #[inline]
     pub(super) fn store(
         &mut self,
-        hint: f64,
+        hint: (f64, Route),
         top: &Operand,
         expr: &[u8],
         available: usize,
@@ -594,9 +672,19 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn probe(index: &mut ExprIndex, key: i32, hint: f64, budget: usize) -> (i32, Neighbors) {
+        routed_probe(index, key, hint, budget, Route::ROOT)
+    }
+
+    fn routed_probe(
+        index: &mut ExprIndex,
+        key: i32,
+        hint: f64,
+        budget: usize,
+        route: Route,
+    ) -> (i32, Neighbors) {
         unsafe {
             index.probe(
-                hint,
+                (hint, route),
                 |p| p.cast::<i32>().write(key),
                 size_of::<i32>(),
                 budget,
@@ -666,7 +754,7 @@ mod tests {
                         tag: 0,
                     };
                     let (status, _, near) =
-                        index.store(i as f64, &top, b"xq\0", usize::MAX, |raw| {
+                        index.store((i as f64, Route::ROOT), &top, b"xq\0", usize::MAX, |raw| {
                             N::load(raw, &machine).partial_cmp(&value).unwrap()
                         });
                     assert_eq!(status, 1);
@@ -741,6 +829,45 @@ mod tests {
                 assert!(index.routes.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn pass_snapshot_survives_splits_and_rounded_separator_ties() {
+        let mut index = ExprIndex::allocate(4, 4, 4096, usize::MAX);
+        // Leave two gaps after every existing key, then force leaf splits.
+        for i in 0..100000 {
+            let key = 3 * i;
+            assert_eq!(probe(&mut index, key, key as f64, usize::MAX).0, 1);
+        }
+        let directory = index.directory();
+        assert!(!directory.leaves.is_empty());
+        for &(bound, _) in &directory.leaves {
+            assert_eq!(directory.route(bound).0, NONE);
+        }
+        let mut stale = 0;
+        for i in 0..160000 {
+            let key = (i * 7919 % 80000) * 3 + 1 + i / 80000;
+            let route = directory.route(key as f32);
+            assert_ne!(route.0, NONE);
+            stale += usize::from(index.pages[route.0].next != route.1);
+            let (status, r) = routed_probe(&mut index, key, key as f64, usize::MAX, route);
+            assert_eq!(status, 1);
+            assert_eq!(
+                r.near[0],
+                probe(&mut index, key - 1, (key - 1) as f64, usize::MAX)
+                    .1
+                    .near[0]
+            );
+            let right = key + 2 - i / 80000;
+            assert_eq!(
+                r.near[NEAR],
+                probe(&mut index, right, right as f64, usize::MAX).1.near[0]
+            );
+            let (status, dup) = routed_probe(&mut index, key, key as f64, usize::MAX, route);
+            assert_eq!(status, 0);
+            assert_eq!(dup.near[0], r.stored);
+        }
+        assert!(stale > 0);
     }
 
     fn check_map(half: i32, limit: usize, project: impl Fn(i32) -> f64) -> ExprIndex {

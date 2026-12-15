@@ -1,7 +1,6 @@
 //! Explicit catalog selection and pairwise searches with held-out target digits.
 #![forbid(unsafe_code)]
-use ries_verify::{diag, Constant, Destination, Float, Settings, CATALOG};
-use std::ffi::CString;
+use ries_verify::{diag, Constant, CATALOG};
 
 #[derive(Default)]
 pub struct Selection {
@@ -56,8 +55,6 @@ pub fn list() {
     }
 }
 
-// Hold back all target digits after the first 14 fractional places. The
-// independent check evaluates the original RHS with all source digits.
 fn relations(entries: &[&'static Constant], level: f64, threads: usize) -> Result<(), String> {
     if entries.len() < 2 {
         return Err("Select at least two constants for --relations.".into());
@@ -65,50 +62,48 @@ fn relations(entries: &[&'static Constant], level: f64, threads: usize) -> Resul
     if !level.is_finite() || !(-4.0..=5.0).contains(&level) {
         return Err("Choose a relation search level between -4 and 5.".into());
     }
-    let mut hits = 0;
-    for &a in entries {
-        let prefix = CString::new(&a.text()[..16]).unwrap();
-        let full = Float::with_val(384, Float::parse(a.text()).unwrap());
-        for &b in entries {
-            if a.code == b.code {
-                continue;
-            }
-            let mut options = Settings::new(cfg!(feature = "double"));
-            options.one_sided = true;
-            options.level = level;
-            options.threads = threads;
-            options.enable_constant(b);
-            let run = (|| {
-                options.read_target(&prefix)?;
-                options.configure_machine();
-                let registry = options.registry()?;
-                options.run(&registry, Destination::Collect)
-            })()
-            .map_err(|e| e.to_string())?;
-            let places = a.places.min(b.places).min(70) - 3;
-            let tolerance = Float::with_val(256, Float::parse(format!("1e-{places}")).unwrap());
-            for m in run.matches {
-                if !m.rhs.as_bytes().contains(&b.code) || m.lhs != "x" || m.rhs.contains('x') {
-                    continue;
-                }
-                let residual = (ries_verify::eval(&m.rhs, &full, None)? - &full).abs();
-                if residual > tolerance {
-                    continue;
-                }
-                let label = if matches!((a.code, b.code), (b'D', b'B') | (b'B', b'D')) {
-                    "known control"
-                } else {
-                    "candidate"
-                };
-                diag(format!(
-                    "[{label}] {} {}  (absolute residual <= 1e-{places})\n",
-                    a.name.to_string_lossy(),
-                    m.equation.trim_start_matches("x ")
-                ));
-                hits += 1;
-                break;
+    let count = threads.min(entries.len());
+    let search = |start: usize| {
+        let mut rows = Vec::new();
+        for j in (start..entries.len()).step_by(count) {
+            for (i, rhs, places) in
+                entries[j].relations(entries, cfg!(feature = "double"), level)?
+            {
+                rows.push((i, j, rhs, places));
             }
         }
+        Ok::<_, String>(rows)
+    };
+    // One independent search per input. Restore the original target-major
+    // order after all workers finish, even when their costs differ.
+    let mut rows = std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for i in 1..count {
+            workers.push(
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, move || search(i))
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        let mut rows = search(0)?;
+        for worker in workers {
+            rows.extend(worker.join().map_err(|_| "relation worker failed")??);
+        }
+        Ok::<_, String>(rows)
+    })?;
+    let hits = rows.len();
+    rows.sort_unstable_by_key(|r| (r.0, r.1));
+    for (i, j, rhs, places) in rows {
+        let (a, b) = (entries[i], entries[j]);
+        let label = if matches!((a.code, b.code), (b'D', b'B') | (b'B', b'D')) {
+            "known control"
+        } else {
+            "candidate"
+        };
+        diag(format!(
+            "[{label}] {} = {rhs}  (absolute residual <= 1e-{places})\n",
+            a.name.to_string_lossy()
+        ));
     }
     diag(format!("{} directed pairs searched, {hits} numerical matches including controls. No proof of identity.\n", entries.len() * (entries.len() - 1)));
     Ok(())

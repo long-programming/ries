@@ -1,26 +1,32 @@
 //! A bounded queue per generator preserves the serial order of forms and
 //! candidates. Workers never borrow the index or the verifier.
 use super::{Pass, Sink, Task};
-use crate::{scalar::Real, stack::Operand, ExprIndex, Matching, Stack, Stop};
+use crate::index::{Directory, Route};
+use crate::{
+    scalar::Real,
+    stack::{Operand, Raw},
+    ExprIndex, Matching, Stack, Stop,
+};
 use std::ffi::c_long;
 use std::sync::mpsc::{sync_channel, SyncSender};
 
 #[derive(Default)]
 struct Batch {
-    values: Vec<Operand>,
+    values: Vec<(Raw, f64, Route)>,
     expressions: Vec<u8>,
     // The last batch of each form carries its prune count, even for empty forms.
     end: Option<f64>,
 }
 
-pub(super) struct Worker {
+pub(super) struct Worker<'a> {
+    directory: &'a Directory,
     skip: usize,
     stride: usize,
-    send: SyncSender<Option<Batch>>,
+    send: &'a SyncSender<Option<Batch>>,
     batch: Batch,
 }
 
-impl Worker {
+impl Worker<'_> {
     pub(super) fn assigned(&mut self) -> bool {
         if self.skip > 0 {
             self.skip -= 1;
@@ -38,8 +44,10 @@ impl Worker {
             .map_err(|_| Stop::WorkerUnavailable)
     }
 
-    pub(super) fn push(&mut self, value: Operand, expr: &[u8]) -> Result<(), Stop> {
-        self.batch.values.push(value);
+    pub(super) fn push(&mut self, value: Operand, expr: &[u8], hint: f32) -> Result<(), Stop> {
+        self.batch
+            .values
+            .push((value.value, value.dx, self.directory.route(hint)));
         self.batch.expressions.extend_from_slice(expr);
         if self.batch.values.len() == 1024 || self.batch.expressions.len() >= 32768 {
             self.flush(None)?;
@@ -57,6 +65,7 @@ impl Task<'_> {
     ) -> Result<Pass, Stop> {
         let cache =
             self.machine.mantissa_bits() != 53 && matching.reports.memory_limit == usize::MAX;
+        let directory = &index.directory();
         std::thread::scope(|scope| {
             let mut queues = Vec::with_capacity(workers);
             for skip in 0..workers {
@@ -69,9 +78,10 @@ impl Task<'_> {
                             stack.cache_powers();
                         }
                         let mut worker = Worker {
+                            directory,
                             skip,
                             stride: workers,
-                            send,
+                            send: &send,
                             batch: Batch::default(),
                         };
                         // Only an explicit end marker completes a pass. A disconnected
@@ -80,7 +90,7 @@ impl Task<'_> {
                             .walk::<N>(&mut stack, None, Sink::Worker(&mut worker))
                             .is_ok()
                         {
-                            let _ = worker.send.send(None);
+                            let _ = send.send(None);
                         }
                     })
                     .map_err(|_| Stop::WorkerUnavailable)?;
@@ -95,8 +105,10 @@ impl Task<'_> {
                     };
                     pass.generated += batch.values.len() as f64;
                     let expressions = batch.expressions.split_inclusive(|&b| b == 0);
-                    for (top, expr) in batch.values.iter().zip(expressions) {
-                        pass.inserted += c_long::from(matching.insert::<N>(index, top, expr)?);
+                    for ((value, dx, route), expr) in batch.values.into_iter().zip(expressions) {
+                        let top = Operand { value, dx, tag: 0 };
+                        pass.inserted +=
+                            c_long::from(matching.insert::<N>(index, route, &top, expr)?);
                     }
                     if let Some(pruned) = batch.end {
                         pass.pruned += pruned;
