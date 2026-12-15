@@ -67,7 +67,8 @@ struct Task<'a> {
 
 enum Sink<'a, 'm> {
     Direct(&'a mut ExprIndex, &'a mut Matching<'m>),
-    Worker(&'a mut parallel::Worker),
+    Worker(&'a mut parallel::Worker<'a>),
+    Screen(&'a mut dyn FnMut(f64, &[u8])),
 }
 
 struct Walker<'a, 'm, 's> {
@@ -96,7 +97,7 @@ impl<'m> Walker<'_, 'm, '_> {
     fn reports(&self) -> &crate::Promotion<'m> {
         match self.sink {
             Sink::Direct(_, ref matching) => &matching.reports,
-            Sink::Worker(_) => unreachable!("traces run serially"),
+            Sink::Worker(_) | Sink::Screen(_) => unreachable!("traces run serially"),
         }
     }
 
@@ -237,9 +238,17 @@ impl<'m> Walker<'_, 'm, '_> {
         };
         let expr = &self.expr[..=end];
         let inserted = match self.sink {
-            Sink::Direct(index, matching) => matching.insert::<N>(index, &value, expr)?,
+            Sink::Direct(index, matching) => {
+                matching.insert::<N>(index, crate::index::Route::ROOT, &value, expr)?
+            }
+            Sink::Screen(visit) => {
+                visit(x.double(), &expr[..end]);
+                return Ok(1.);
+            }
             Sink::Worker(worker) => {
-                worker.push(value, expr)?;
+                worker.push(value, expr, || {
+                    N::load(value.value, self.machine).double() as f32
+                })?;
                 return Ok(1.);
             }
         };
@@ -467,6 +476,64 @@ impl<'m> Walker<'_, 'm, '_> {
     }
 }
 
+impl Config {
+    fn pass(alphabet: &Alphabet, target: i16, x_weight: Option<i16>, trace: bool) -> Self {
+        Self {
+            // A left-hand form must start with x. Using the full constant
+            // range charges impossible forms against the dead-end budget.
+            first_weight: if let Some(x) = x_weight {
+                [x; 2]
+            } else {
+                alphabet.weight[0]
+            },
+            target,
+            limit: alphabet.limit,
+            min_symbol: alphabet.weight.iter().map(|w| w[0]).min().unwrap(),
+            weight: alphabet.weight,
+            unary: alphabet.filters[1].all != 0,
+            binary: alphabet.filters[2].all != 0,
+            trace,
+        }
+    }
+}
+
+// One-sided catalog searches have no variable subtree. Stream every complete
+// constant expression to the shared target index without building a second tree.
+pub(crate) fn screen(
+    settings: &crate::Settings,
+    alphabet: &Alphabet,
+    mut visit: impl FnMut(f64, &[u8]),
+) -> Result<(), Stop> {
+    let machine = &settings.machine;
+    let checks = settings.checks(&[]);
+    let mut stack = Stack::new(alphabet.limit as usize, None);
+    if machine.mantissa_bits() != 53 {
+        stack.cache_powers();
+    }
+    let budget = settings.budget();
+    let (mut generated, mut pruned) = (1., 0.); // one x on the left
+    for target in 2..=alphabet.max_complexity() {
+        let task = Task {
+            cfg: Config::pass(alphabet, target, None, false),
+            lhs: false,
+            alphabet,
+            checks: &checks,
+            machine,
+        };
+        let pass = native_precision!(
+            machine,
+            N,
+            task.walk::<N>(&mut stack, None, Sink::Screen(&mut visit))?
+        );
+        generated += pass.generated;
+        pruned += pass.pruned;
+        if generated >= budget || pruned >= budget * 15. {
+            break;
+        }
+    }
+    Ok(())
+}
+
 impl Engine<'_> {
     pub(crate) fn generate(
         &mut self,
@@ -478,22 +545,12 @@ impl Engine<'_> {
         let machine = self.matching.eval.machine;
         assert_eq!(machine.value_bytes(), self.index.value_bytes);
         self.checks.side = if lhs { 2 } else { 1 };
-        let cfg = Config {
-            // A left-hand form must start with x. Using the full constant
-            // range charges impossible forms against the dead-end budget.
-            first_weight: if lhs {
-                [self.matching.reports.weights[b'x' as usize]; 2]
-            } else {
-                alphabet.weight[0]
-            },
+        let cfg = Config::pass(
+            alphabet,
             target,
-            limit: alphabet.limit,
-            min_symbol: alphabet.weight.iter().map(|w| w[0]).min().unwrap(),
-            weight: alphabet.weight,
-            unary: alphabet.filters[1].all != 0,
-            binary: alphabet.filters[2].all != 0,
-            trace: self.checks.debug[b'w' as usize] != 0,
-        };
+            lhs.then_some(self.matching.reports.weights[b'x' as usize]),
+            self.checks.debug[b'w' as usize] != 0,
+        );
         let task = Task {
             cfg,
             lhs,

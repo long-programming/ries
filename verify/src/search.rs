@@ -239,6 +239,22 @@ impl Settings {
         })
     }
 
+    pub(crate) fn checks<'a>(&'a self, names: &'a [&'a CStr]) -> Checks<'a> {
+        let (min, max) = self.inputs.bounds();
+        Checks {
+            min,
+            max,
+            overflow: self.overflow,
+            vanished: self.vanished_dx,
+            restriction: self.restrict_subexpr,
+            canon: self.canon_ops as i16,
+            side: 0,
+            debug: &self.debug,
+            names,
+            nominal: self.nominal_digits,
+        }
+    }
+
     fn passes(
         &self,
         registry: &Registry,
@@ -319,20 +335,8 @@ impl Settings {
         let eval = self.evaluation(false, outcome, symbols);
         let machine = eval.machine;
         let debug = eval.debug;
-        let (min, max) = self.inputs.bounds();
         let names: Vec<_> = self.expressions.iter().map(|s| s.as_c_str()).collect();
-        let checks = Checks {
-            min,
-            max,
-            overflow: self.overflow,
-            vanished: self.vanished_dx,
-            restriction: self.restrict_subexpr,
-            canon: self.canon_ops as i16,
-            side: 0,
-            debug,
-            names: &names,
-            nominal: self.nominal_digits,
-        };
+        let checks = self.checks(&names);
         let mut stack = Stack::new(
             eval.max_length,
             (debug[b'm' as usize] != 0).then_some(machine),
