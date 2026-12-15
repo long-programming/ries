@@ -97,6 +97,31 @@ python3 tools/check_transforms.py nonlinear.sqlite > replay.tsv
 
 The archive stores each derived term with its parent names in `source` after `derived:`. The name filter includes parents. The optional replay requires mpmath. It recomputes terms from the archived parent decimals at 170 digits, checks endpoint changes, and checks each equation against its recorded precision budget. Use `--study ID` to select an earlier study. Source digits and mathematical identities still require independent review.
 
+### Affine deadline geometry
+
+```sh
+./ries-recognize --geometry deadline --height 10000
+./ries-recognize --pslq 'deadline,corner(deadline),tau(deadline),1'
+python3 tools/discover.py recognize geometry.sqlite --geometry 1.500000000000000000000000000000
+python3 tools/check_transforms.py geometry.sqlite
+```
+
+Use a catalog or basis name or a fixed-point decimal for a slope C strictly between 1 and 2. The scan tries polynomial recognition on C and each of eleven derived values. It also tries PSLQ with C, every pair of derived values and 1, requiring C and at least one geometric term to participate. Use `--tsv` to inspect the values even when the search finds no equation. A control at C = 3/2 recovers U³ − 2U² + U − 4 = 0 from the endpoint equation. The library exposes `ries::recognize::geometry`.
+
+The [boundary parametrization](https://github.com/long-mathematics/deterministic-von-neumann-fair-extractor/blob/1a37f266e3d2272502b0769c2da10c5fd6b0e30f/notes/entropy-and-capacity.md) gives A = 2^(1/C) and (U − 1) U^(C − 1) = 2. The cross-ratio suggests a family of elliptic tests. It does not establish that the domain is an elliptic quadrilateral.
+
+| Term on C | Definition |
+| --- | --- |
+| `extent` | U, the largest boundary sum of branch moduli |
+| `corner`, `alpha` | θ = atan(C √(A² − 1))/π and 1/(2 − 2θ) |
+| `cross` | m = (1 − U⁻²)(1 − A⁻²) |
+| `Kpi`, `Epi` | Complete elliptic integrals K(m)/π and E(m)/π, using parameter m |
+| `Kcpi`, `Ecpi` | The same integrals at 1 − m |
+| `tau`, `nome` | Positive ratio T = K(1 − m)/K(m) and exp(−πT) |
+| `klein` | j(iT)/1728 = 4(1 − p)³/(27p²), with p = m(1 − m) |
+
+The Rust implementation uses [arithmetic-geometric means](https://dlmf.nist.gov/19.8) for the periods. The independent replay uses mpmath, including its nome and Klein functions. As with other transforms, endpoint changes give numerical sensitivity estimates. This command assumes the input digits and does not certify a capacity threshold.
+
 ### Archive and cross-check
 
 ```sh

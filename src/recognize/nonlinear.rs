@@ -9,6 +9,11 @@ const UNARY: &[&str] = &[
 
 impl Number {
     pub(super) fn expression(name: &str) -> Result<Self, String> {
+        if let Some((op, arg)) = name.strip_suffix(')').and_then(|s| s.split_once('(')) {
+            if let Some(i) = super::GEOMETRY.iter().position(|&k| k == op) {
+                return Ok(super::geometry(&Self::atom(arg)?)?.swap_remove(i));
+            }
+        }
         for &op in UNARY {
             let arg = match op {
                 "^2" | "^3" => name.strip_suffix(op),
@@ -36,7 +41,7 @@ impl Number {
             .flat_map(|s| s.split(','))
     }
 
-    fn derived(
+    pub(super) fn derived(
         name: String,
         operands: &[&Number],
         sample: Float,

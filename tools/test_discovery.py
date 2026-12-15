@@ -83,6 +83,15 @@ class Discovery(unittest.TestCase):
         with patch('subprocess.check_output', return_value=text), self.assertRaises(ValueError):
             discover.recognize(self.db, ['--nonlinear'])
 
+    def test_geometry_study(self):
+        c = '1.5'+'0'*29
+        study = discover.recognize(self.db, ['--geometry', c, '--degree', '3'])
+        self.assertEqual(self.db.execute(
+            'SELECT count(*) FROM study_values WHERE study=? AND source=?',
+            (study, 'derived:'+c)).fetchone(), (11,))
+        self.assertIn((f'x^3 - 2*x^2 + x - 4 = 0 (x = extent({c}))',), self.db.execute(
+            'SELECT equation FROM identities WHERE study=?', (study,)).fetchall())
+
     def test_bad_evidence_rolls_back(self):
         text = ('value\tx\t1.4\t30\tuser\nhit\tpolynomial\tx\t-2,0,1\t0\t1e-30\tfake\n#\t1\t1\n')
         with patch('subprocess.check_output', return_value=text), self.assertRaises(ValueError):

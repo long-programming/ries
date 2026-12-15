@@ -7,6 +7,18 @@ import sqlite3
 from mpmath import mp
 
 
+def geometry(c):
+    u = mp.findroot(lambda t: (t-1)*t**(c-1)-2, (2, 3))
+    a2 = 2**(2/c)
+    corner = mp.atan(c*mp.sqrt(a2-1))/mp.pi
+    m = (1-u**-2)*(1-1/a2)
+    k, kc = mp.ellipk(m), mp.ellipk(1-m)
+    return dict(extent=u, corner=corner, cross=m, alpha=1/(2-2*corner),
+                Kpi=k/mp.pi, Kcpi=kc/mp.pi, Epi=mp.ellipe(m)/mp.pi,
+                Ecpi=mp.ellipe(1-m)/mp.pi, tau=kc/k, nome=mp.qfrom(m=m),
+                klein=mp.kleinj(1j*kc/k).real)
+
+
 def transform(term, parents):
     if len(parents) == 2:
         a, b = parents
@@ -16,6 +28,9 @@ def transform(term, parents):
             return lambda x, y: x/y
     else:
         a, = parents
+        op = term.split('(')[0]
+        if term == f'{op}({a})' and op not in ('sqrt','ln','exp','W','gamma','exp2inv'):
+            return lambda x: geometry(x)[op]
         return {a+'^2': lambda x: x*x, a+'^3': lambda x: x**3, '1/'+a: lambda x: 1/x,
                 f'sqrt({a})': mp.sqrt, f'ln({a})': mp.log, f'exp({a})': mp.exp,
                 f'W({a})': mp.lambertw, f'gamma({a})': mp.gamma,
@@ -54,9 +69,18 @@ def main():
         terms = db.execute('SELECT name,power,coefficient FROM terms WHERE study=? AND equation=?',
                            (study, equation)).fetchall()
         if any(p != 1 for _, p, _ in terms):
-            parser.error('use check_polynomials.py for polynomial studies')
-        residual = abs(mp.fsum(k*computed[n] for n, _, k in terms))
-        budget = mp.fsum(abs(k)*values[n][1] for n, _, k in terms)
+            name = terms[0][0]
+            def poly(x):
+                return mp.fsum(k*x**p for _, p, k in terms)
+            x, delta = computed[name], values[name][1]
+            lo, hi = poly(x-delta), poly(x+delta)
+            if lo*hi >= 0:
+                raise ValueError(f'no sign change for {equation}')
+            y = poly(x)
+            residual, budget = abs(y), max(abs(lo-y), abs(hi-y))
+        else:
+            residual = abs(mp.fsum(k*computed[n] for n, _, k in terms))
+            budget = mp.fsum(abs(k)*values[n][1] for n, _, k in terms)
         if residual > budget:
             raise ValueError(f'failed replay of {equation}')
         print(equation, mp.nstr(residual, 12), mp.nstr(budget, 12), sep='\t')

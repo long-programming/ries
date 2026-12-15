@@ -1,5 +1,7 @@
 //! Bounded integer relations on decimal inputs. Screening uses only a prefix.
 //! A match is numerical evidence, even when the recorded residual rounds to zero.
+mod geometry;
+pub use geometry::{geometry, GEOMETRY};
 mod nonlinear;
 mod pslq;
 pub use nonlinear::nonlinear;

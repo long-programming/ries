@@ -142,3 +142,35 @@ fn nonlinear_grammar_and_aliases() {
         assert!(ries::recognize::nonlinear(Some(name), 10, 2, |_, _, _| unreachable!()).is_err());
     }
 }
+
+#[test]
+fn deadline_geometry() {
+    use ries::recognize::{geometry, GEOMETRY};
+    let inputs = geometry(&number("deadline")).unwrap();
+    assert_eq!(inputs.len(), GEOMETRY.len());
+    for v in &inputs {
+        assert_eq!(v.operands().collect::<Vec<_>>(), ["deadline"]);
+        assert!(v.provenance().1 <= 40);
+    }
+    let m = number("cross(deadline)");
+    assert!(m.provenance().0.starts_with("5.27037745816598009437"));
+    assert!(number("Epi(deadline)")
+        .provenance()
+        .0
+        .starts_with("4.2554969536270854413"));
+    // At slope 3/2 the outer extent U solves (U-1)^2 U = 4.
+    let u = number("extent(1.500000000000000000000000000000)");
+    assert_eq!(
+        algebraic(&u, 3, 4).unwrap().unwrap().coefficients,
+        [-4, 1, -2, 1]
+    );
+    for name in [
+        "cross(1)",
+        "extent(bstar)",
+        "Kpi(pi)",
+        "tau(ln(deadline))",
+        "alpha(2.000000000000000000000000000000)",
+    ] {
+        assert!(Number::parse(name).is_err(), "{name}");
+    }
+}
