@@ -1,0 +1,94 @@
+use ries::recognize::{algebraic, linear, Number};
+fn number(s: &str) -> Number {
+    Number::parse(s).unwrap()
+}
+
+#[test]
+fn polynomials() {
+    for (name, c) in [
+        ("sqrt2", vec![-2, 0, 1]),
+        ("phi", vec![-1, -1, 1]),
+        ("plastic", vec![-1, -1, 0, 1]),
+        ("tribonacci", vec![-1, -1, -1, 1]),
+        ("heptanacci", vec![-1, -1, -1, -1, -1, -1, -1, 1]),
+        ("calabi", vec![2, -3, -2, 2]),
+    ] {
+        let result = algebraic(&number(name), 8, 100).unwrap();
+        assert_eq!(result.map(|r| r.coefficients), Some(c), "{name}");
+    }
+}
+#[test]
+fn simultaneous() {
+    for (names, row) in [
+        ("deadline,bstar,1", vec![-1, 1, 1]),
+        ("euler_1_4,euler_gamma,pi,ln2", vec![-8, 2, 1, 2]),
+        ("euler_1_2,euler_gamma,ln2", vec![-2, 1, 1]),
+    ] {
+        let ns: Vec<_> = names.split(',').map(number).collect();
+        let hit = linear(&ns.iter().collect::<Vec<_>>(), 100).unwrap();
+        assert_eq!(hit.map(|r| r.coefficients), Some(row), "{names}");
+    }
+}
+
+#[test]
+fn holdout_is_not_used_for_search_but_can_veto_a_hit() {
+    for x in [
+        "1.41421356237309504880168872420969807856967187537694",
+        "-1.41421356237309504880168872420969807856967187537695",
+    ] {
+        assert_eq!(
+            algebraic(&number(x), 2, 2).unwrap().unwrap().coefficients,
+            [-2, 0, 1]
+        );
+    }
+    let almost = number("1.41421356237309504880168872420969807856967187537994");
+    assert!(algebraic(&almost, 8, 100).unwrap().is_none());
+    let almost = number("1.37752462975164157858584725700187001967215");
+    assert!(linear(&[&almost, &number("bstar"), &number("1")], 100)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn bounds_duplicates_and_unrelated_subsets() {
+    for s in [
+        "0",
+        "1.2",
+        "not_a_constant",
+        "0.000000000000000000000000000000",
+        "NaN",
+        "10000.000000000000000000000000000000",
+    ] {
+        assert!(Number::parse(s).is_err(), "{s}");
+    }
+    let pi = number("pi");
+    assert!(linear(&[&pi, &pi], 2).is_err());
+    assert!(linear(
+        &[&pi, &number("deadline"), &number("bstar"), &number("1")],
+        64
+    )
+    .unwrap()
+    .is_none());
+    assert!(algebraic(&pi, 9, 100).is_err());
+    assert!(algebraic(&pi, 8, 100).unwrap().is_none());
+    assert!(algebraic(&number("sqrt2"), 2, 1).unwrap().is_none());
+    assert!(algebraic(&number("plastic"), 2, 100).unwrap().is_none());
+}
+
+#[test]
+fn indexed_search_rejects_rational_multiples_and_recovers_a_real_triple() {
+    use ries::recognize::triples;
+    let inputs = [
+        "lemniscate",
+        "double_lemniscate",
+        "lemniscate_a",
+        "neg_madelung_zns",
+        "neg_madelung_cscl",
+        "neg_madelung_caf2",
+    ]
+    .map(number);
+    let hits = triples(&inputs, 12).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].0, [3, 4, 5]);
+    assert_eq!(hits[0].1.coefficients, [-2, -1, 1]);
+}

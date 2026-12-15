@@ -1,4 +1,5 @@
 """Offline integration tests for the release binaries and catalog tools."""
+from fractions import Fraction
 import sqlite3
 import unittest
 from unittest.mock import patch
@@ -46,6 +47,43 @@ class Discovery(unittest.TestCase):
         with patch.object(discover, 'output', truncated), self.assertRaises(ValueError):
             discover.scan(self.db, -2, 1)
         self.assertFalse(self.db.execute('SELECT * FROM runs').fetchall())
+
+    def test_full_recognition_study_preserves_the_pair_archive(self):
+        run = discover.scan(self.db, -2, 2)
+        study = discover.recognize(self.db, ['--catalog'])
+        self.assertEqual(self.db.execute('SELECT id FROM runs').fetchall(), [(run,)])
+        self.assertEqual(self.db.execute('SELECT DISTINCT method FROM identities ORDER BY method').fetchall(),
+                         [('indexed',), ('polynomial',), ('pslq',)])
+        self.assertEqual(self.db.execute('SELECT equation FROM terms WHERE study=? AND name=?',
+                                         (study, 'deadline')).fetchall(), [('deadline - bstar - 1 = 0',)])
+        self.assertFalse(self.db.execute('PRAGMA foreign_key_check').fetchall())
+
+    def test_recognition_and_replay(self):
+        opts = ['--pslq', 'euler_1_4,euler_gamma,pi,ln2']
+        study = discover.recognize(self.db, opts)
+        self.assertEqual(discover.recognize(self.db, opts), study)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM terms').fetchone(), (4,))
+        self.assertEqual(self.db.execute("SELECT coefficient FROM terms WHERE name='euler_1_4'").fetchone(), (-8,))
+        discover.recognize(self.db, ['--algebraic', 'plastic'])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM terms WHERE name='plastic'").fetchone(), (4,))
+        self.assertFalse(self.db.execute('PRAGMA foreign_key_check').fetchall())
+
+    def test_bad_evidence_rolls_back(self):
+        text = ('value\tx\t1.4\t30\tuser\nhit\tpolynomial\tx\t-2,0,1\t0\t1e-30\tfake\n#\t1\t1\n')
+        with patch('subprocess.check_output', return_value=text), self.assertRaises(ValueError):
+            discover.recognize(self.db, ['--catalog'])
+        self.assertFalse(self.db.execute('SELECT * FROM studies').fetchall())
+        exact = {'x': (Fraction(1), Fraction(1, 100)), 'y': (Fraction(2), Fraction(1, 100))}
+        with self.assertRaises(ValueError):
+            discover.replay(exact, ['x', 'y'], [1, -1], False)
+
+    def test_exact_rank(self):
+        pivots = {}
+        def classify(row):
+            return discover.classify([(n, 1, k) for n, k in zip('abc', row)], pivots)
+        self.assertEqual(classify([2, -1, 0]), 'basis row')
+        self.assertEqual(classify([1, 0, -1]), 'basis row')
+        self.assertEqual(classify([0, 1, -2]), 'dependent row')
 
     def test_inverse_keys(self):
         for expr, inverse in [('xr', 'xr'), ('x1+', 'x1-'), ('px*', 'xp/'), ('xq', 'xs'),

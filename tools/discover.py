@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Run both RIES builds and archive complete, reproducible pair searches."""
+"""Run both RIES builds and archive pair and integer-relation searches."""
 import argparse
 import hashlib
+from fractions import Fraction
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -28,6 +29,26 @@ CREATE VIEW IF NOT EXISTS equations AS
     SELECT run, equation, class, count(DISTINCT mode) AS modes, count(DISTINCT target) AS directions,
            min(weight) AS weight, min(places) AS places
     FROM evidence GROUP BY run, equation, class;
+"""
+STUDIES = """
+CREATE TABLE IF NOT EXISTS studies (
+    id INTEGER PRIMARY KEY, created TEXT DEFAULT CURRENT_TIMESTAMP, options TEXT,
+    binary_sha256 TEXT, fingerprint TEXT UNIQUE
+);
+CREATE TABLE IF NOT EXISTS study_values (
+    study INTEGER REFERENCES studies, name TEXT, decimal TEXT, places INTEGER, source TEXT,
+    PRIMARY KEY (study,name)
+);
+CREATE TABLE IF NOT EXISTS identities (
+    study INTEGER REFERENCES studies, equation TEXT, method TEXT, status TEXT,
+    residual TEXT, budget TEXT, PRIMARY KEY (study,equation)
+);
+CREATE TABLE IF NOT EXISTS terms (
+    study INTEGER, equation TEXT, name TEXT, power INTEGER, coefficient INTEGER,
+    PRIMARY KEY (study,equation,name,power),
+    FOREIGN KEY (study,equation) REFERENCES identities, FOREIGN KEY (study,name) REFERENCES study_values
+);
+CREATE INDEX IF NOT EXISTS term_name ON terms(study,name);
 """
 HERE = Path(__file__).resolve().parent
 INSTALLED = HERE.name == 'bin'
@@ -119,6 +140,91 @@ def review(db, run, first, second, note):
                    (run, a, b, ' '.join(note.split())))
 
 
+RECOGNIZER = (HERE if INSTALLED else HERE.parent) / 'ries-recognize'
+
+
+def replay(values, names, coefficients, polynomial):
+    """Check stored decimals with exact rational arithmetic independent of MPFR."""
+    if polynomial:
+        name, = names
+        x, unit = values[name]
+
+        def evaluate(y):
+            total = 0
+            for k in reversed(coefficients):
+                total = total*y + k
+            return total
+
+        lo, hi = evaluate(x-unit), evaluate(x+unit)
+        if not coefficients[0] or not coefficients[-1] or lo*hi >= 0:
+            raise ValueError('polynomial has no strict sign change')
+        return [(name, power, k) for power, k in enumerate(coefficients)]
+    if len(set(names)) != len(names) or len(names) < 2 or not all(coefficients):
+        raise ValueError('invalid linear relation')
+    terms = list(zip(names, coefficients, strict=True))
+    if abs(sum(values[n][0]*k for n, k in terms)) > sum(values[n][1]*abs(k) for n, k in terms):
+        raise ValueError('linear residual exceeds input uncertainty')
+    return [(n, 1, k) for n, k in terms]
+
+
+def classify(terms, pivots):
+    """Sparse elimination identifies redundant rows, without discarding evidence."""
+    row = {n: Fraction(k) for n, _, k in terms}
+    while any(row.values()):
+        pivot = min(n for n in row if row[n])
+        scale = row[pivot]
+        if pivot not in pivots:
+            pivots[pivot] = {n: v/scale for n, v in row.items() if v}
+            return 'basis row'
+        for n, v in pivots[pivot].items():
+            row[n] = row.get(n, 0) - scale*v
+    return 'dependent row'
+
+
+def recognize(db, options, binary=RECOGNIZER):
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    text = subprocess.check_output([binary, '--tsv', *options], text=True)
+    if digest != hashlib.sha256(binary.read_bytes()).hexdigest():
+        raise ValueError('recognizer changed during scan')
+    lines = text.splitlines()
+    values, rows = {}, []
+    for line in lines[:-1]:
+        kind, *data = line.split('\t')
+        if kind == 'value':
+            name, decimal, places, source = data
+            values[name] = decimal, int(places), source
+        elif kind == 'hit':
+            method, names, coeff, residual, budget, formula = data
+            rows.append((method, names.split(','), list(map(int, coeff.split(','))),
+                         residual, budget, formula))
+        else:
+            raise ValueError('unexpected recognizer record')
+    if not values or lines[-1] != f'#\t{len(values)}\t{len(rows)}':
+        raise ValueError('incomplete recognition results')
+    exact = {n: (Fraction(x), Fraction(1, 10**p)) for n, (x, p, _) in values.items()}
+    key = hashlib.sha256(repr((digest, options, text)).encode()).hexdigest()
+    db.executescript(STUDIES)
+    with db:
+        previous = db.execute('SELECT id FROM studies WHERE fingerprint=?', (key,)).fetchone()
+        if previous:
+            return previous[0]
+        study = db.execute('INSERT INTO studies(options,binary_sha256,fingerprint) VALUES(?,?,?)',
+                           (' '.join(options), digest, key)).lastrowid
+        db.executemany('INSERT INTO study_values VALUES(?,?,?,?,?)',
+                       ((study, name, *data) for name, data in values.items()))
+        pivots = {}
+        for method, names, coeff, residual, budget, formula in sorted(
+                rows, key=lambda r: (len(r[1]), sum(map(abs, r[2])), r[-1])):
+            poly = method == 'polynomial'
+            terms = replay(exact, names, coeff, poly)
+            status = 'bracketed root' if poly else classify(terms, pivots)
+            db.execute('INSERT INTO identities VALUES(?,?,?,?,?,?)',
+                       (study, formula, method, status, residual, budget))
+            db.executemany('INSERT INTO terms VALUES(?,?,?,?,?)',
+                           ((study, formula, *term) for term in terms))
+        return study
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -137,12 +243,54 @@ def main():
         if op == 'list':
             cmd.add_argument('--name', help='show all evidence involving this constant')
             cmd.add_argument('--all', action='store_true', help='include controls and known families')
+    cmd = commands.add_parser('recognize', help='archive a high-precision recognition search')
+    cmd.add_argument('database', type=Path)
+    modes = cmd.add_mutually_exclusive_group()
+    modes.add_argument('--pslq', metavar='VALUE,TERM,...')
+    modes.add_argument('--algebraic', metavar='VALUE')
+    cmd.add_argument('--degree', type=int)
+    cmd.add_argument('--height', type=int)
+    cmd.add_argument('--triple-height', type=int)
+    cmd = commands.add_parser('identities', help='show a recognition study')
+    cmd.add_argument('database', type=Path)
+    cmd.add_argument('--study', type=int, help='study number (default latest)')
+    cmd.add_argument('--name')
     args = parser.parse_args()
-    if args.command != 'scan' and not args.database.is_file():
+    if args.command not in ('scan', 'recognize') and not args.database.is_file():
         parser.error('database does not exist')
     db = sqlite3.connect(args.database)
     db.execute('PRAGMA foreign_keys=ON')
-    if args.command == 'scan':
+    if args.command == 'recognize':
+        options = ['--catalog']
+        if args.pslq is not None:
+            options = ['--pslq', args.pslq]
+        elif args.algebraic is not None:
+            options = ['--algebraic', args.algebraic]
+        for param in ('degree', 'height', 'triple_height'):
+            if (limit := getattr(args, param)) is not None:
+                options.extend(['--' + param.replace('_', '-'), str(limit)])
+        try:
+            study = recognize(db, options)
+        except (ValueError, OSError, subprocess.CalledProcessError) as error:
+            parser.error(str(error))
+        print(f'Study {study}. Numerical evidence only.')
+        for status, count in db.execute('SELECT status,count(*) FROM identities WHERE study=? '
+                                        'GROUP BY status ORDER BY status', (study,)):
+            print(status, count, sep='\t')
+    elif args.command == 'identities':
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='studies'").fetchone():
+            parser.error('run recognize first')
+        study = args.study if args.study is not None else db.execute('SELECT max(id) FROM studies').fetchone()[0]
+        if not db.execute('SELECT 1 FROM studies WHERE id=?', (study,)).fetchone():
+            parser.error('no such study')
+        rows = db.execute('''SELECT status,method,equation,residual,budget FROM identities
+            WHERE study=? AND (? IS NULL OR equation IN
+                (SELECT equation FROM terms WHERE study=? AND name=?))
+            ORDER BY status,method,equation''', (study, args.name, study, args.name))
+        print(*(c[0] for c in rows.description), sep='\t')
+        for row in rows:
+            print(*row, sep='\t')
+    elif args.command == 'scan':
         db.executescript(SCHEMA)
         run = scan(db, args.level, args.threads)
         pairs, = db.execute('SELECT pairs FROM runs WHERE id=?', (run,)).fetchone()

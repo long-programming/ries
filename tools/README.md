@@ -59,3 +59,30 @@ The `runs` table records UTC time, level, directed pair count, binary hashes and
 For an independent numerical check, install mpmath (tested with 1.4.1) and run `python3 tools/audit.py results.sqlite > audit.tsv`. This replays the latest run's postfix expressions at 140 decimal digits. It samples the input at its stored value and one unit of its last supported place to either side, adds one target unit to the largest sampled error, and exits unsuccessfully if any result exceeds its threshold. The samples give a sensitivity check. They cannot bound errors between samples or validate source digits.
 
 To record a review, use `python3 tools/discover.py review results.sqlite omega inverse_omega 'Reciprocal by definition, OEIS A030797'`. This saves or replaces a note for both directions of the pair in the latest run. Use `--run ID` for an earlier run. Reviewed pairs leave the default queue and remain available through `list --all` and `list --name`. A review never changes the original evidence or suppresses a match in a different run.
+
+## Integer relations and polynomial candidates
+
+`make ries-recognize` builds the optional Rust CLI. The same operations are available from Rust through [ries::recognize](../src/recognize.rs). The solver uses 512-bit MPFR independently of the normal search precision. It takes input from catalog names, [basis names](../src/recognize.rs) or signed fixed-point decimals with 30–100 fractional places and absolute value in [10⁻⁸, 10⁴). Supply only digits you trust. Appending zeros changes the stated uncertainty.
+
+* **PSLQ** searches two to nine inputs for an integer linear combination close to zero. The first term must participate. Include `1` to allow an integer offset. The solver follows the [real PSLQ algorithm](https://www.davidhbailey.com/dhbpapers/pslq-comp-alg.pdf), retaining the integer transformation with checked arithmetic. It can stop at a relation among other terms, the norm cutoff, a numerical or integer limit, or 2,000 iterations. If a basis contains a known dependency, remove a redundant term and retry. Each vector yields at most one candidate.
+* **Algebraic recognition** applies PSLQ to 1, x, …, xᵈ in increasing degree through `--degree` (default and maximum 8). The primitive polynomial must change sign between the input minus and plus one unit of its last supported place. Both searches use `--height` for the largest absolute coefficient (default 64, maximum 10,000). The search can miss roots and does not guarantee a minimal polynomial.
+* **Catalog mode** tries polynomials on 213 catalog inputs. It also runs PSLQ against [four fixed bases](../src/bin/ries-recognize.rs) and checks three-term sums across the catalog and 14 basis values. Sorting positive multiples lets the search look up each sum without trying every third operand. `--triple-height` limits each multiplier (default 12, maximum 32). The index uses a wide binary64 window and filters out rationally proportional pairs within this bound. Only the full-precision check can accept a match. The automated linear search retains equations with at least three participating terms.
+
+Screening uses at most 42 fractional places and holds back at least 12. For a linear combination, the acceptance budget is the sum of each absolute coefficient times the corresponding input unit. For a polynomial the reported budget is the larger absolute change from the center to either endpoint. These tests assume the source precision. They cannot check whether the original source digits are correct. A search with no matches gives no evidence of transcendence or independence.
+
+### Archive and cross-check
+
+```sh
+python3 tools/discover.py recognize results.sqlite --degree 8 --height 512 --triple-height 16
+python3 tools/discover.py identities results.sqlite --study 1 --name plastic
+python3 tools/discover.py recognize results.sqlite --pslq deadline,bstar,1
+python3 tools/discover.py recognize results.sqlite --algebraic plastic
+```
+
+Each study stores its own options, executable digest and fingerprint in `studies`. Run identical commands to reuse an ID. A study can share a database with the pair runs. It uses the catalog embedded in the current recognizer. Study numbers are separate from pair run IDs. `identities` shows the latest study by default.
+
+The [Ramanujan Library](https://proceedings.iclr.cc/paper_files/paper/2025/hash/6782c18960808848174cfe60742b415a-Abstract-Conference.html) represents a relation by linking all participating constants. Here the `terms` table connects each `identities` row to its `study_values` through names, integer coefficients and powers. A linear term has power 1. A polynomial includes every coefficient starting at power 0. `study_values` stores decimals, fractional places and either a source URL, a RIES postfix expression for basis values, or `user`.
+
+Before committing, Python replays each relation using exact rational arithmetic on those finite decimals. It checks the linear budget or the strict polynomial sign change. Exact elimination gives priority to fewer terms and smaller coefficient sums. A `dependent row` is a linear combination of earlier `basis row` coefficient vectors within the study. This classification says nothing about the algebraic independence of the constants themselves.
+
+For optional independent polynomial checks, run `sage -python tools/check_polynomials.py results.sqlite --study 1` with SageMath (tested with 10.9). It counts distinct real roots inside each rational bracket by Sturm's theorem and tests irreducibility over the rationals. Neither result certifies the source value. The database and the ordinary search require no SageMath installation.
