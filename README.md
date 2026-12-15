@@ -50,7 +50,7 @@ For a deeper search, start with four threads.
 ./ries -p --threads 4 -l4 2.50631415926535897932
 ```
 
-RIES generates expressions in parallel and processes them in the same order as a single-threaded run. This preserves the sequence of matches, including ties and early stops. Short searches, debug traces and `--find-expression` run serially. The thread budget is 1–64. The memory limit covers the index and equation history. Worker stacks, arithmetic caches and bounded queues use additional memory.
+RIES generates expressions in parallel. In large searches, workers also look up likely index pages. The coordinator checks each page and processes matches in the same order as a single-threaded run. This preserves the sequence of matches, including ties and early stops. Short searches, debug traces and `--find-expression` run serially. The thread budget is 1–64. The memory limit covers the index and equation history. Worker stacks, arithmetic caches and bounded queues use additional memory. An explicit memory limit disables the optional parallel index directory.
 
 ## Search with additional constants
 
@@ -71,9 +71,11 @@ The second command finds `x = 1+bstar`. This is a known relation for the [optima
 ./ries -p --relations -l0 --threads 4
 ```
 
-The first command checks the known relation in both directions. The second searches all 156 ordered pairs. Each search targets the first 14 fractional digits of one constant and adds only the other to the usual symbols. RIES checks improving one-sided matches that use that symbol against the remaining digits at 384-bit precision. It prints the first passing formula per direction. The absolute error threshold is `10^-(min(source places, 70) - 3)` using the less precise source. The search level defaults to `-l-1` and ranges from `-l-4` to `-l5`. Each extra level roughly quadruples the work per pair.
+The first command checks the known relation in both directions. The second searches all 156 ordered pairs. RIES generates formulas once for each selected input constant and compares them with every other target. Use up to one thread per input, including the caller. With the current 13 constants, try `--threads 13` for a deeper search.
 
-These are numerical leads. A small residual can reflect rounding, a known dependency or a coincidence. The check uses finite input decimals and does not propagate uncertainty through a formula. The search can miss relations outside its budget or among equations that never improve the best match.
+RIES screens formulas that use the selected input and come within 10⁻⁸ of a target's first 14 fractional digits. It checks those formulas against the full decimal at 384-bit precision and prints the first passing formula per direction. The absolute error threshold is `10^-(min(source places, 70) - 3)` using the less precise source. The search level defaults to `-l-1` and ranges from `-l-4` to `-l5`. Each extra level roughly quadruples the work per pair.
+
+These are numerical leads. A small residual can reflect rounding, a known dependency or a coincidence. The check uses finite input decimals and does not propagate uncertainty through a formula. A limited budget or numerical error large enough to miss the initial screening window can hide a relation.
 
 [Catalog sources and refresh instructions](tools/README.md)
 

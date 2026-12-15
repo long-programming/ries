@@ -430,6 +430,51 @@ With the catalog off, `e4e0260` passed 8,704 strict comparisons against `9da1cbc
 
 Timing varied substantially. The initial slowdown reversed on recheck, with no consistent penalty relative to the packed index alone. Peak RSS fell about 20% extended and 11% double relative to the original parallel build in both series. The catalog adds 25,120 bytes to the stripped extended executable and 231 production Rust lines. The generated data, maintenance script and tests are counted separately from production Rust.
 
+### Parallel lookup and scaling
+
+On a Ryzen 9 5950X, per-thread CPU timer sampling of extended deep on `d46443c` put 75% of coordinator samples in the index probe and 18% in matching at four threads. At 16 threads the proportions were 74% and 18%. The two profiles had 2653 and 2533 coordinator samples. The release build already used eight packed four-lane comparisons for the 32 hints in a page, as confirmed with `objdump`. No processor-specific compiler flags are required.
+
+In `bb922f7`, the coordinator copies the separator hints and leaf IDs from internal pages at the beginning of large passes. Workers search this read-only directory in parallel and return a likely leaf ID and its expected successor in the space previously occupied by a type tag and padding. No expression pointers cross threads. A rounded separator tie takes the ordinary native lookup path. If a leaf splits, its successor changes permanently, so the coordinator can detect stale routes and fall back to the live tree. It retains the final comparisons, mutations, verification and stopping decisions in the original order. A stress test forces splits under one snapshot and checks the adjacent records and duplicate keys.
+
+The directory is optional. It skips budgeted searches and falls back if reservation fails. It uses up to eight bytes per page and a 128 KiB bin table shared across workers. This is temporary workspace outside the reported index size. An experiment that tracked the side of each key with a bit mask in each leaf gave mixed results in extended precision and was dropped.
+
+[Raw scaling data](baselines/2026-12-14-scaling.csv) compares `d46443c` (before) and `bb922f7` (next) on CPUs 0–15, one logical CPU per physical core. Each trial ran one process at a time at thread budgets 1, 2, 4, 8 and 16, alternating builds at each budget. The next trial reversed the entire sequence. Times include startup, CPU sums user and system time across threads, and RSS is the process peak. The 300 runs used `-p -F0` and agreed on output, including all work counters and reserved bytes, after removing elapsed time. Gaussian and default use six trials and deep uses three. Small differences can reflect noise.
+
+To run a fresh comparison with two Linux release binaries of the same precision, use the following commands. The script checks output on every run and exits on differences. It uses GNU time for peak RSS and CPU seconds (0.01 s resolution per counter), so CPU times can round to zero on short runs. The recorded data used a native wait4 timer with microsecond CPU counters. Choose a CPU set appropriate for your machine.
+
+```sh
+taskset -c 0-15 python3 harness/scale.py /path/to/previous/ries ./ries --case deep
+taskset -c 0-15 python3 harness/scale.py /path/to/previous/ries ./ries --case relations --threads 4 16 --trials 2
+```
+
+| Deep median wall time in ms | 1 thread | 2 threads | 4 threads | 8 threads | 16 threads |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Extended before | 4243 | 2640 | 2552 | 2280 | 2407 |
+| Extended next | 4291 | 2688 | 2206 | 1992 | 2183 |
+| Double before | 3282 | 2635 | 2297 | 2368 | 2600 |
+| Double next | 3456 | 2138 | 1909 | 1885 | 1895 |
+
+All deep pairs with four or more threads improved in wall time. At eight threads, peak RSS increased by 1616 KiB extended and 1896 KiB double. Total CPU changed by +2.8% extended and −4.5% double. Extended Gaussian median wall time changed by less than 4% across thread budgets. Double Gaussian terminates before any worker starts. Some small runs slowed down, particularly two-thread extended default (167 → 179 ms, slower in all six pairs). Serial deep double also took longer in two of three pairs.
+
+[Follow-up runs](baselines/2026-12-14-recheck.csv) investigated the two-thread regression. The adaptive prototype postponed routing below 8192 pages for fewer than four generators. This reduced the extended default slowdown but also lost the four-thread double improvement. The final build (`3485a33`, inline) uses an 8192-page threshold for one generator and 4096 for more, defers hint conversion until needed and inlines the hot paths. The inline series compares five default trials and the test series two level-3 trials. Background load increased substantially during these checks. Compare within each series only. Extended two-thread default medians were 276 → 275 ms. Double serial level 3 was slower in the two-trial median, so the serial effect remains uncertain.
+
+With the final build, about 21% of worker samples were in directory lookup on both the four-thread and 16-thread extended deep profiles. The inlined index probe and matching code together still accounted for about 89% of coordinator samples. This is a remaining limit on single-target scaling.
+
+### Shared catalog searches
+
+`--relations` enumerates a stream of constant right-hand sides per input. It probes a sorted array of the other targets, each truncated to 14 fractional places. It never inserts all those expressions into a value tree. A native result within 10⁻⁸ of a prefix goes to the 384-bit evaluator if the expression uses the selected input. Removing a matched target leaves the first passing expression in increasing complexity order. The CLI sorts successful pairs into the user's target and input order after joining the workers. A test distinguishes two targets that agree past the 14th place but diverge before the required 37th place.
+
+The search space changed. Earlier versions ran a two-sided index with only `x` on the left for each pair and checked only improving matches. The shared walk uses one overflow cutoff of 10¹¹, covering the target-specific bounds for this catalog, with one level budget per input. This can change pruning and coverage. The absolute window can miss ill-conditioned expressions. The final check retains the original precision and residual threshold. The [raw measurements](baselines/2026-12-14-relations.csv) include unchanged ordered output checks for all 156 directions at levels 0 and 2. Both builds found only the two known controls.
+
+| Level 2, thread budget | Median wall ms before → after | Speedup | CPU ms before → after | Peak RSS KiB before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Extended, 4 | 15431 → 498 | 31.0× | 36070 → 1636 | 13760 → 4220 |
+| Extended, 16 | 12127 → 139 | 87.0× | 40092 → 1722 | 17834 → 3952 |
+| Double, 4 | 11468 → 268 | 42.7× | 26421 → 867 | 12514 → 4306 |
+| Double, 16 | 10827 → 97 | 111.7× | 28161 → 1028 | 16080 → 4060 |
+
+Each comparison uses two paired trials with the second order reversed. The new search can use at most 13 workers for 13 inputs, including the caller. In a separate four-trial series with budgets of 1, 2, 8 and 13, the new extended medians were 1569, 852, 264 and 156 ms. Double medians were 851, 470, 144 and 94 ms. These are specific to the catalog workload.
+
 ### Production source measurements
 
 | Revision | Physical lines | Bytes | Lines excluding comments and blanks |
@@ -443,5 +488,6 @@ Timing varied substantially. The initial slowdown reversed on recheck, with no c
 | Rust with deterministic parallel generation (`9cee4c5`) | 8,699 | 291,448 | 8,031 |
 | Rust with packed records and branch-only child directories (`9da1cbc`) | 8,715 | 292,412 | 8,047 |
 | Rust with optional constant catalog and relationship search (`e4e0260`) | 8,963 | 300,943 | 8,278 |
+| Rust with parallel routing and shared catalog searches (`3485a33`) | 9,195 | 308,937 | 8,485 |
 
 The C count includes the historical header. Rust counts include the build scripts, verifier and both extended arithmetic backends. All counts exclude tests, the benchmark harness and third-party code.
