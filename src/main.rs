@@ -30,7 +30,7 @@ fn parse(mut args: impl Iterator<Item = CString> + 'static) -> Options {
         use cli::OptionId::*;
         match command.option {
             Level => settings.catalog.level = Some(command.number),
-            Threads | Constants | Relations => (),
+            Threads | Constants | Relations | RelationsTsv => (),
             _ => settings.catalog.other_options = true,
         }
         if !settings.apply(&command) && !settings.apply_symbol(&command) {
@@ -52,7 +52,10 @@ fn run(args: impl Iterator<Item = CString> + 'static) -> c_int {
         };
     }
     for &c in &options.catalog.entries {
-        options.settings.enable_constant(c);
+        if let Err(e) = options.settings.enable_constant(c) {
+            eprintln!("{e}");
+            return 1;
+        }
     }
     let registry = options.finish();
     let settings = &mut options.settings;

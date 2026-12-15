@@ -197,7 +197,7 @@ impl Options {
                 let names = value.and_then(|v| v.to_str().ok()).unwrap_or_default();
                 if let Err(e) = self.catalog.add(names) { invalid!(e); }
             }
-            Relations => self.catalog.relations = true,
+            Relations | RelationsTsv => { self.catalog.relations = true; self.catalog.tsv |= matches!(cmd.option, RelationsTsv); }
             Threads => {
                 let count = value.and_then(|s| s.to_str().ok()?.parse::<usize>().ok());
                 let Some(n) = count.filter(|n| (1..=ries_verify::MAX_THREADS).contains(n)) else {

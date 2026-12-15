@@ -54,7 +54,7 @@ RIES generates expressions in parallel. In large searches, workers also look up 
 
 ## Search with additional constants
 
-The [catalog](verify/constants.in) is **off by default**. List the names and sources, then choose one or more names separated by commas. Use `--constants all` for the whole set. The build and search use local data.
+The optional catalog is **off by default**. Choose names from 13 [core constants](verify/constants.in) and 200 [OEIS entries](verify/oeis.in). Ordinary searches accept the core set (`--constants all`) plus up to six additional entries at a time. The build and search use local data.
 
 ```sh
 ./ries -p --list-constants
@@ -71,9 +71,28 @@ The second command finds `x = 1+bstar`. This is a known relation for the [optima
 ./ries -p --relations -l0 --threads 4
 ```
 
-The first command checks the known relation in both directions. The second searches all 156 ordered pairs. RIES generates formulas once for each selected input constant and compares them with every other target. Use up to one thread per input, including the caller. With the current 13 constants, try `--threads 13` for a deeper search.
+The first command checks the known relation in both directions. The second checks all 156 ordered pairs in the core set. To search all 45,156 pairs in the expanded catalog, run the following command.
 
-RIES screens formulas that use the selected input and come within 10⁻⁸ of a target's first 14 fractional digits. It checks those formulas against the full decimal at 384-bit precision and prints the first passing formula per direction. The absolute error threshold is `10^-(min(source places, 70) - 3)` using the less precise source. The search level defaults to `-l-1` and ranges from `-l-4` to `-l5`. Each extra level roughly quadruples the work per pair.
+```sh
+./ries -p --relations --constants catalog --threads 8 -l2
+```
+
+RIES generates expressions once per input and compares each with all other targets. It labels the deadline control and [known families](verify/families.txt) separately. A candidate means that the pair needs review. The classification is incomplete.
+
+### Archive and inspect a discovery run
+
+Use Python 3.10+ with SQLite and both release binaries. The archive retains the actual input digits, sources, precision modes, formulas and residuals.
+
+```sh
+make ries harness/target/ries-double
+python3 tools/discover.py scan results.sqlite -j 8 -l 2
+python3 tools/discover.py list results.sqlite
+python3 tools/discover.py list results.sqlite --name deadline
+```
+
+The first list shows candidates in the latest run and may be empty. Use `--all` to include known matches. A name filter also includes known matches.
+
+RIES screens formulas that use the selected input and come within 10⁻⁸ of a target's first 14 fractional digits. It checks those formulas against the full decimal at 384-bit precision and prints the first passing formula per direction. It also perturbs the input to screen out expressions like `x/x`. The absolute error threshold is `10^-(min(source places, 70) - 3)` using the less precise source. The search level defaults to `-l-1` and ranges from `-l-4` to `-l5`. Each extra level roughly quadruples the work per pair.
 
 These are numerical leads. A small residual can reflect rounding, a known dependency or a coincidence. The check uses finite input decimals and does not propagate uncertainty through a formula. A limited budget or numerical error large enough to miss the initial screening window can hide a relation.
 
@@ -126,7 +145,7 @@ With `--match-all-digits`, trailing zeros matter. For example, `.120` specifies 
 
 ## Development
 
-Run `make test` to build and test both precision modes. The [harness guide](harness/README.md) covers benchmarks, [comparisons with the original C release](harness/README.md#seeded-search-comparisons) and known differences. The [original C source](https://github.com/long-programming/ries/blob/a50fa1f54ca10c760554b9f31499bb33da8baac0/ries.c) is preserved in the first commit.
+Run `make test` to build and test both precision modes, including the Python 3.10+ archive tests. The [harness guide](harness/README.md) covers benchmarks, [comparisons with the original C release](harness/README.md#seeded-search-comparisons) and known differences. The [original C source](https://github.com/long-programming/ries/blob/a50fa1f54ca10c760554b9f31499bb33da8baac0/ries.c) is preserved in the first commit.
 
 ## License
 

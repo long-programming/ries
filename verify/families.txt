@@ -1,0 +1,16 @@
+unassessed feigenbaum inverse_feigenbaum
+unassessed euler_gamma binary_euler divisor_linear gamma_squared inverse_gamma euler_1_2 euler_1_4 euler_2_4 neg_euler_3_4 neg_euler_4_4 neg_euler_3_3
+unassessed catalan dimer dimer_growth double_catalan
+unassessed khinchin log_khinchin
+unassessed glaisher log_glaisher neg_kinkelin
+unassessed twinprime double_twinprime
+unassessed gauss inverse_gauss_sqrt2 lemniscate double_lemniscate lemniscate_a lemniscate_b
+lambert_w omega inverse_omega
+unassessed tribonacci feller_alpha feller_beta
+unassessed sierpinski sierpinski_s
+unassessed one_ninth varga
+unassessed hall_montgomery neg_granville_s
+unassessed shapiro_mu shapiro_drinfeld
+unassessed digital_tree pell
+unassessed mrb mrb_tower
+elementary continued_fraction lochs levy log_levy buffon alternating_euler chandrasekhar_2 open_tube van_der_pauw neg_madelung_c4 magic_angle devicci_5

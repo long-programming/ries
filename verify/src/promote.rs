@@ -83,7 +83,9 @@ impl Promotion<'_> {
     pub(super) fn uses_catalog(&self) -> bool {
         crate::CATALOG
             .iter()
-            .any(|c| self.symbols.effects[c.code as usize] == b'a')
+            .map(|c| c.code)
+            .chain(crate::SLOTS.iter().copied())
+            .any(|code| self.symbols.effects[code as usize] == b'a')
     }
 
     /// The value index and equation history draw from a single budget.
