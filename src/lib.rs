@@ -15,6 +15,7 @@
 //! It does not certify that a root exists.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+pub mod recognize;
 
 use ries_verify::{Destination, Settings};
 use std::{ffi::CString, time::Duration};

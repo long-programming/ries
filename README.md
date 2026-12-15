@@ -98,6 +98,28 @@ These are numerical leads. A small residual can reflect rounding, a known depend
 
 [Catalog sources and refresh instructions](tools/README.md)
 
+## Recognize integer relations and algebraic numbers
+
+Build the optional Rust recognizer with `make ries-recognize`. It works directly from high-precision decimals and ignores CLI profiles.
+
+```sh
+./ries-recognize --algebraic plastic
+./ries-recognize --pslq euler_1_4,euler_gamma,pi,ln2
+./ries-recognize --pslq deadline,bstar,1
+./ries-recognize --catalog
+```
+
+The first command finds `x^3 - x - 1 = 0`. The second recovers the relation `8*euler_1_4 = pi + 2*ln2 + 2*euler_gamma`. Replace the first name with your own fixed-point decimal (30–100 places) to test a conjecture. Run `./ries-recognize --help` for available basis terms and limits.
+
+To save a catalog scan and look up every relation involving a particular constant, use the same SQLite file as a pair search or start a new one.
+
+```sh
+python3 tools/discover.py recognize results.sqlite
+python3 tools/discover.py identities results.sqlite --name deadline
+```
+
+The archive rechecks the stored decimals using exact fractions. A polynomial root in a decimal interval gives a candidate. Proving that it equals the intended number requires additional mathematics. See [search bounds, evidence and independent checks](tools/README.md#integer-relations-and-polynomial-candidates).
+
 ## Use RIES from Rust
 
 Add the repository as a local dependency in your project's `Cargo.toml`. Adjust the path to your checkout.
