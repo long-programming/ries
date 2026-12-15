@@ -251,6 +251,7 @@ def main():
     cmd = commands.add_parser('recognize', help='archive a high-precision recognition search')
     cmd.add_argument('database', type=Path)
     modes = cmd.add_mutually_exclusive_group()
+    modes.add_argument('--geometry', metavar='SLOPE', help='affine deadline geometry')
     modes.add_argument('--nonlinear', action='store_true', help='products, transforms and quadratics')
     cmd.add_argument('--focus', help='limit nonlinear search to one input')
     modes.add_argument('--pslq', metavar='VALUE,TERM,...')
@@ -275,6 +276,8 @@ def main():
             options = ['--nonlinear']
             if args.focus:
                 options.extend(['--focus', args.focus])
+        elif args.geometry is not None:
+            options = ['--geometry', args.geometry]
         elif args.pslq is not None:
             options = ['--pslq', args.pslq]
         elif args.algebraic is not None:

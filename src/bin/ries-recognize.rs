@@ -1,6 +1,8 @@
 //! Opt-in discovery. Keep high-precision work separate from the ordinary search.
 #![forbid(unsafe_code)]
-use ries::recognize::{algebraic, linear, nonlinear, triples, Evidence, Number, BASIS};
+use ries::recognize::{
+    algebraic, geometry, linear, nonlinear, triples, Evidence, Number, BASIS, GEOMETRY,
+};
 use std::{collections::BTreeMap, process::ExitCode};
 
 const HELP: &str =
@@ -8,6 +10,7 @@ const HELP: &str =
   --algebraic VALUE       Try polynomials of degree 1 through N (default 8, max 8)
   --pslq VALUE,TERM,...   Integer relation involving VALUE (2–9 terms total)
   --catalog               Scan catalog polynomials, basis relations and triples
+  --geometry SLOPE        Test deadline geometry for a slope between 1 and 2
   --nonlinear             Search sums of transforms, products and quadratics
   --focus NAME            Limit nonlinear discovery to one catalog input
   --height N              PSLQ coefficient limit (default 64, max 10000)
@@ -72,7 +75,9 @@ fn run() -> Result<(), String> {
                 .ok_or_else(|| format!("Missing argument to {opt}"))
         };
         match opt.as_str() {
-            "--catalog" | "--nonlinear" | "--pslq" | "--algebraic" if mode.is_none() => {
+            "--catalog" | "--nonlinear" | "--geometry" | "--pslq" | "--algebraic"
+                if mode.is_none() =>
+            {
                 let input = if matches!(opt.as_str(), "--catalog" | "--nonlinear") {
                     String::new()
                 } else {
@@ -90,6 +95,7 @@ fn run() -> Result<(), String> {
                     "{HELP}\nBasis terms: {}",
                     BASIS.iter().map(|v| v.0).collect::<Vec<_>>().join(", ")
                 );
+                println!("Geometry terms: {}", GEOMETRY.join(", "));
                 return Ok(());
             }
             _ => return Err(format!("Unknown or conflicting option: {opt}")),
@@ -97,6 +103,7 @@ fn run() -> Result<(), String> {
     }
     let (mode, input) = mode.ok_or(HELP)?;
     let catalog = mode == "--catalog";
+    let geometric = mode == "--geometry";
     let nonlinear_mode = mode == "--nonlinear";
     if focus.is_some() && !nonlinear_mode
         || nonlinear_mode && explicit.iter().any(|o| o == "--degree")
@@ -163,6 +170,9 @@ fn run() -> Result<(), String> {
         if !catalog && values.len() != 1 {
             return Err("Expected one value".into());
         }
+        if geometric {
+            values.extend(geometry(&values[0])?);
+        }
         let count = if catalog {
             values.len() - BASIS.len()
         } else {
@@ -173,6 +183,20 @@ fn run() -> Result<(), String> {
                 record("polynomial", &[x], hit)
             }
         }
+    }
+    if geometric {
+        let one = Number::parse("1")?;
+        for (i, x) in values.iter().enumerate().skip(1) {
+            for y in &values[i + 1..] {
+                let vs = [&values[0], x, y, &one];
+                if let Some(hit) = linear(&vs, height)? {
+                    if hit.coefficients[1] != 0 || hit.coefficients[2] != 0 {
+                        record("geometry", &vs, hit)
+                    }
+                }
+            }
+        }
+        values.push(one);
     }
     if catalog {
         for basis in [
